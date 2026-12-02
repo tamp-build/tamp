@@ -12,51 +12,51 @@ auto-propagates — upgrades are always deliberate.
 
 ## Now
 
-### 1.15.x — adopter-friction hardening *(current line)*
+### 1.21.x — .NET 11 line *(current)*
 
-Stabilization from the first wave of real 1.15 agent-first adoption (two dogfood adopters). Fixes
-and small additions land here as patches; see the changelog for each.
+`net10.0;net11.0` on every first-party assembly, `global.json` pinned to SDK 11.0.100. Fixes and
+small additions land here as patches; see the [changelog](CHANGELOG.md) for each.
 
-- **1.15.1** — Produces coverage advisory (#63); imperative tool dispatch now on the canonical
-  event stream + `ProcessRunner.Run` (#66); `--reporter=json` emits the canonical envelope
-  **(breaking)** (#68); argument parsing fails closed + `--help` **(breaking)** (#70); `tamp mcp`
-  entrypoint guidance + capability fluent-API docs (#71); `--verify-redaction` self-test (#72);
-  exit-code / Produces-glob docs (#62, #64).
+Adopters still on `net8.0` / `net9.0` stay on the **1.20.x** line — 1.21.0 carries no assets they can
+resolve. 1.20.1 backports the SARIF absent-`level` fix ([#166](https://github.com/tamp-build/tamp/issues/166))
+and is the floor worth pinning on that line.
+
+**Open on this line:** documentation catch-up for the four minors that shipped between 1.17 and 1.21
+— the Module Catalog's missing packages ([#144](https://github.com/tamp-build/tamp/issues/144)) and a
+guide for long-running services and interrupts ([#145](https://github.com/tamp-build/tamp/issues/145))
+— plus a release runbook covering the trusted-publishing conversion
+([#146](https://github.com/tamp-build/tamp/issues/146)) and a wall-clock-flaky cancellation test
+([#153](https://github.com/tamp-build/tamp/issues/153)).
 
 ## Next
 
-### 1.17.0 — Tamp.Components + Attestation evidence contract
+### NUKE → Tamp migration, out of preview
 
-*(1.16 skipped — Components was complete and unreleased; bundled into 1.17 with the attestation
-contract to avoid a redundant release push.)*
+`tamp migrate nuke` shipped as a **preview** in 1.19.0: it rewrites the build class and the build
+project, and markers every site it will not touch. Taking it out of preview means closing the gap
+inventory the first NSwag dogfood opened
+([`docs/nuke-migration/dogfood-nswag.md`](docs/nuke-migration/dogfood-nswag.md)) and the agentic
+guided migration ADR 0021 describes.
 
-**Tamp.Components.** Reusable targets via interface mixins — `class Build : TampBuild, ICompile, ITest, IPack` — so the
-~60 satellites stop hand-copying the same `Restore → Compile → Test → Pack → Ci` shape and instead
-pick up improvements by a package bump. Also gives every tamp-built repo a **uniform, agent-facing
-target topology** (predictable `Compile`/`Test`/`Pack`/`Ci` under `tamp mcp`).
-
-- Plan of record: [ADR 0020](docs/adr/0020-tamp-components.md) · Tracking: epic
-  [#57](https://github.com/tamp-build/tamp/issues/57)
-
-**Attestation evidence contract.** Additive `BuildEvent` surface for compliance evidence: a
-`conformance.evaluated` event (four-valued verdict + structured reason), a reusable `Provenance`
-sub-record, and optional `ControlRefs` (control mapping). The wire contract that downstream
-`tamp-findings` ingests as attestation-grade evidence; the ADR-conformance review tooling that
-produces it lives in a separate satellite.
-
-- Plan of record: [ADR 0023](docs/adr/0023-attestation-evidence-contract.md)
-
-### 1.19.0 — NUKE → Tamp assisted migration
-
-*(Moved from 1.18: 1.18.0 shipped long-running services — build cancellation, `ManagedProcess`, `service.*` events, [#125](https://github.com/tamp-build/tamp/issues/125).)*
-
-Tooling to convert an existing NUKE build to Tamp: the mapping reference (shipped) plus a converter
-**and** an agentic guided migration that walks a repo through the move, using the coverage/gap
-inventory to be honest about what can and can't be auto-converted.
-
-- Plan of record: [ADR 0021](docs/adr/0021-nuke-to-tamp-migration.md) (Phase 2 design: a separate
-  `Tamp.Migrate` tool behind `tamp migrate nuke`) · Tracking: epic
+- Plan of record: [ADR 0021](docs/adr/0021-nuke-to-tamp-migration.md) · Tracking: epic
   [#58](https://github.com/tamp-build/tamp/issues/58)
+
+*No minor slot is claimed for it yet — a slot's number is firm once it is listed here, so it gets one
+when the scope is settled.*
+
+## Shipped milestones
+
+For the full notes see the [changelog](CHANGELOG.md). Milestones, newest first:
+
+| Minor | Shipped | What |
+|---|---|---|
+| **1.21.0** | 2026-11-20 | `net10.0;net11.0`; `Tamp.NetCli.V11` + `Tamp.Components.NetCli.V11`; SARIF absent-`level` reads as `Warning` on every TFM ([#166](https://github.com/tamp-build/tamp/issues/166)) |
+| **1.20.0** | 2026-11-05 | Security pipeline staged collect → publish → enforce; `EnforceSecurityPolicy`; evidence receipt; SARIF dedup key selectors + `tamp.alsoReportedBy` |
+| **1.19.0** | 2026-11-04 | `tamp migrate nuke` (preview); absolute-path command resolution; one shared regex match timeout |
+| **1.18.0** | 2026-11-04 | Long-running services — build cancellation, `ManagedProcess`, `service.*` events ([#125](https://github.com/tamp-build/tamp/issues/125)) |
+| **1.17.0** | 2026-09-28 | `Tamp.Components` ([ADR 0020](docs/adr/0020-tamp-components.md)); attestation evidence contract ([ADR 0023](docs/adr/0023-attestation-evidence-contract.md)). *(1.16 skipped — Components was complete and unreleased, bundled into 1.17 to avoid a redundant release push.)* |
+| **1.15.0** | 2026-09-27 | Agent-first toolchain ([ADR 0019](docs/adr/0019-agent-first-toolchain.md)) — canonical `BuildEvent` stream, `tamp mcp`, typed results + remedies, capability tiers |
+| **1.11.0** | 2026-05 | Security chain — SBOM → SAST → SCA → secrets → Dependency-Track / DefectDojo behind one import |
 
 ## Backlog *(planned, not yet scheduled to a minor)*
 
