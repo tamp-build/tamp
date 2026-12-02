@@ -15,10 +15,17 @@ It is also **agent-first**: the build emits a canonical machine channel (a typed
 
 ## Try it
 
+Needs the **.NET 10 SDK or newer**. (As of Tamp 1.21.0 first-party assemblies target
+`net10.0;net11.0` — .NET 8 and .NET 9 reached end of support on 2026-11-10. Still on those? Pin
+Tamp **1.20.1**.)
+
 ```bash
 dotnet tool install -g Tamp.Cli         # then: tamp ci
 # or
 dotnet tool install -g dotnet-tamp      # then: dotnet tamp ci
+
+cd your-repo && tamp init               # scaffold build/Build.cs
+dotnet tool restore && tamp Test
 ```
 
 → **[5-minute Getting Started ↗](https://github.com/tamp-build/tamp/wiki/Getting-Started)**

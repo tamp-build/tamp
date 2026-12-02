@@ -50,7 +50,7 @@ dotnet tamp init                          # writes build/Build.cs, build/Build.c
 dotnet tool restore && dotnet tamp Test
 ```
 
-`tamp init` works offline (template embedded in the CLI) and won't overwrite an existing scaffold. The global tool ships as two NuGet packages — `Tamp.Cli` (bare command: `tamp ci`) and `dotnet-tamp` (verb form: `dotnet tamp ci`) — same code, pick whichever you prefer.
+Needs the **.NET 10 SDK or newer** — the scaffolded `build/Build.csproj` targets `net10.0`, so SDK 11 is only required if your own projects target `net11.0`. `tamp init` won't overwrite an existing scaffold (`--force` does). Its templates are embedded in the CLI, so the only network call is a nuget.org lookup for the version to pin — which falls back to the CLI's own version after 5s, leaving the on-ramp working offline. The global tool ships as two NuGet packages — `Tamp.Cli` (bare command: `tamp ci`) and `dotnet-tamp` (verb form: `dotnet tamp ci`) — same code, pick whichever you prefer.
 
 ---
 
