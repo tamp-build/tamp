@@ -127,12 +127,35 @@ public sealed class MinimalTemplate : IScaffoldTemplate
 
         """;
 
+    /// <summary>
+    /// Renders <c>build/Build.csproj</c>. Shared by <see cref="LibraryTemplate"/> and
+    /// <see cref="MonorepoTemplate"/> — neither has its own, so this is the single place
+    /// the generated build project's properties are decided.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <c>Nullable</c> and <c>ImplicitUsings</c> are both <c>enable</c> deliberately
+    /// (tamp#174). Tamp's own <c>build/Build.csproj</c> does not set them either — it
+    /// inherits both from the repo's <c>Directory.Build.props</c> — and the Build.cs this
+    /// template renders was derived from that codebase, so it is written in nullable style
+    /// (<c>[Solution] readonly Solution Solution = null!;</c>). A consumer repo has no such
+    /// props file, so without these two properties the scaffold hands them nullable-style
+    /// code with no nullable context: any <c>?</c> annotation they add raises CS8632, and
+    /// any <c>System</c> type they reference raises CS0246.
+    /// </para>
+    /// <para>
+    /// Deliberately NOT retrofitted to existing repos: this file is
+    /// <see cref="WriteMode.Create"/>, so an already-scaffolded build keeps its own csproj.
+    /// </para>
+    /// </remarks>
     internal static string RenderBuildCsproj(ScaffoldContext ctx)
         => $$"""
         <Project Sdk="Microsoft.NET.Sdk">
           <PropertyGroup>
             <OutputType>Exe</OutputType>
             <TargetFramework>net10.0</TargetFramework>
+            <Nullable>enable</Nullable>
+            <ImplicitUsings>enable</ImplicitUsings>
             <IsPackable>false</IsPackable>
             <RootNamespace>Build</RootNamespace>
           </PropertyGroup>
