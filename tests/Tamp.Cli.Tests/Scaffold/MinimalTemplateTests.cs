@@ -166,6 +166,69 @@ public sealed class MinimalTemplateTests
         Assert.Contains("<OutputType>Exe</OutputType>", rendered);
     }
 
+    // tamp#174. The generated csproj must enable both, and the two failures are
+    // different: without Nullable, a `?` annotation the adopter adds raises CS8632;
+    // without ImplicitUsings, anything in System is unresolvable — CS0246 for a type
+    // reference (`throw new InvalidOperationException(...)`) and CS0103 for a simple
+    // name (`Environment.MachineName`, `DateTime.UtcNow`). Both verified against a
+    // real `tamp init` output.
+    // Tamp's own build/Build.csproj sets neither and inherits both from the repo's
+    // Directory.Build.props, which is exactly why this gap was invisible in-tree.
+    [Fact]
+    public void Build_Csproj_Enables_Nullable_And_Implicit_Usings()
+    {
+        var rendered = MinimalTemplate.RenderBuildCsproj(FakeContext());
+
+        Assert.Contains("<Nullable>enable</Nullable>", rendered);
+        Assert.Contains("<ImplicitUsings>enable</ImplicitUsings>", rendered);
+    }
+
+    // The csproj is shared: LibraryTemplate and MonorepoTemplate have no renderer of
+    // their own and both call MinimalTemplate.RenderBuildCsproj. Asserted rather than
+    // assumed, because a future template that rendered its own csproj would silently
+    // reintroduce #174 for that template alone.
+    [Theory]
+    [InlineData("library")]
+    [InlineData("monorepo")]
+    public void Every_Template_Renders_The_Same_Nullable_Enabled_Csproj(string templateName)
+    {
+        IScaffoldTemplate template = templateName switch
+        {
+            "library" => new LibraryTemplate(),
+            "monorepo" => new MonorepoTemplate(),
+            _ => throw new System.ArgumentOutOfRangeException(nameof(templateName)),
+        };
+
+        var csproj = template.Render(FakeContext())
+            .Single(spec => spec.Path.Value.EndsWith("Build.csproj", System.StringComparison.Ordinal));
+
+        Assert.Contains("<Nullable>enable</Nullable>", csproj.Content);
+        Assert.Contains("<ImplicitUsings>enable</ImplicitUsings>", csproj.Content);
+    }
+
+    // The invariant behind #174, in the direction that actually protects adopters:
+    // the rendered Build.cs is written in nullable style, so whatever csproj ships
+    // beside it has to supply a nullable context. Checked for BOTH settings styles,
+    // since each renders its own Build.cs body.
+    [Theory]
+    [InlineData(SettingsStyle.Fluent)]
+    [InlineData(SettingsStyle.Init)]
+    public void Nullable_Style_Build_Cs_Ships_With_A_Nullable_Context(SettingsStyle style)
+    {
+        var ctx = FakeContext() with { SettingsStyle = style };
+
+        var buildCs = MinimalTemplate.RenderBuildCs(ctx);
+        var csproj = MinimalTemplate.RenderBuildCsproj(ctx);
+
+        // `null!` is only legal-and-meaningful inside a nullable annotations context;
+        // outside one it is a no-op the compiler warns about reaching for.
+        Assert.Contains("null!", buildCs);
+        Assert.True(
+            csproj.Contains("<Nullable>enable</Nullable>", System.StringComparison.Ordinal),
+            $"Build.cs ({style}) uses nullable-style `null!` but the generated csproj does not "
+            + "enable nullable — adopters get CS8632 on any `?` they add (tamp#174).");
+    }
+
     [Fact]
     public void Tools_Json_Registers_Dotnet_Tamp_At_Context_Version()
     {
