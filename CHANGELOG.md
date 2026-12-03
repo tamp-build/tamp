@@ -8,6 +8,16 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
 
 ## [Unreleased]
 
+## [1.21.1] - 2026-12-03 - `tamp init` scaffolds a build project with nullable and implicit usings on
+
+### Fixed
+
+- **`tamp init` now generates a `build/Build.csproj` with `<Nullable>enable</Nullable>` and `<ImplicitUsings>enable</ImplicitUsings>`** ([#174](https://github.com/tamp-build/tamp/issues/174)). The generated `Build.cs` is written nullable-style (`null!` on injected members) but the project it shipped in had no nullable context, so the first `?` an adopter added produced CS8632, and the first unqualified `Environment` / `DateTime` / `InvalidOperationException` produced CS0103 or CS0246. All three templates (`minimal`, `library`, `monorepo`) share the one csproj renderer and all get the fix. The gap was invisible inside this repo because Tamp's own build project inherits both properties from `Directory.Build.props`.
+
+  **Existing scaffolded repos are deliberately not touched.** `Build.csproj` is written with `WriteMode.Create`, so this only affects new `tamp init` runs. A repo scaffolded before 1.21.1 that wants the same behaviour adds the two lines to `build/Build.csproj` by hand; nothing else changes.
+
+- `tamp init`'s "build/Build.cs already exists" refusal is written synchronously with `CancellationToken.None`, so a cancelled `init` can no longer truncate the explanation of why it refused ([#169](https://github.com/tamp-build/tamp/pull/169)). Same message, same exit code.
+
 ## [1.21.0] - 2026-11-20 - .NET 11 in, .NET 8 and .NET 9 out — and the SARIF default-severity bug the move exposed
 
 ### Changed
