@@ -7,7 +7,7 @@ description: Pack the build down tight.
 
 > Pack the build down tight.
 
-A small-core, plugin-driven build automation framework for **.NET 8, 9, and 10**. Cross-platform. Honest about resources. Forkable.
+A small-core, plugin-driven build automation framework for **.NET 10 and .NET 11**. Cross-platform. Honest about resources. Forkable.
 
 Tamp is the architectural rethink of the .NET build-tool ecosystem's monolith problem: every tool wrapper ships as an independently-versioned NuGet package, the host environment is a first-class concept, and the architecture is the resilience strategy.
 
@@ -15,10 +15,17 @@ It is also **agent-first**: the build emits a canonical machine channel (a typed
 
 ## Try it
 
+Needs the **.NET 10 SDK or newer**. (As of Tamp 1.21.0 first-party assemblies target
+`net10.0;net11.0` — .NET 8 and .NET 9 reached end of support on 2026-11-10. Still on those? Pin
+Tamp **1.20.1**.)
+
 ```bash
 dotnet tool install -g Tamp.Cli         # then: tamp ci
 # or
 dotnet tool install -g dotnet-tamp      # then: dotnet tamp ci
+
+cd your-repo && tamp init               # scaffold build/Build.cs
+dotnet tool restore && tamp Test
 ```
 
 → **[5-minute Getting Started ↗](https://github.com/tamp-build/tamp/wiki/Getting-Started)**
@@ -63,6 +70,14 @@ Every load-bearing design choice is recorded as an ADR. Read these before propos
 - [ADR 0016 — Decision-maker silence within scope timeframe forfeits the right to weigh in](adr/0016-decision-silence-forfeits)
 - [ADR 0017 — Pull-request staleness: auto-close after author silence on review feedback](adr/0017-pr-staleness-autoclose)
 - [ADR 0018 — Diagnostics emission contract](adr/0018-diagnostics-emission-contract)
+- [ADR 0019 — Agent-first toolchain](adr/0019-agent-first-toolchain)
+- [ADR 0020 — `Tamp.Components`: reusable targets via interface mixins](adr/0020-tamp-components)
+- [ADR 0021 — NUKE → Tamp assisted migration](adr/0021-nuke-to-tamp-migration)
+- [ADR 0022 — Versioning policy: milestone minors, compatibility-first patches](adr/0022-versioning-policy)
+- [ADR 0023 — Attestation evidence contract](adr/0023-attestation-evidence-contract)
+- [ADR 0024 — OS-native credential store as a secret-resolution leg](adr/0024-os-secret-store)
+- [ADR 0025 — `Tamp.Security.Pipeline`: a curated one-import bundle](adr/0025-security-pipeline-bundle)
+- [ADR 0026 — Satellite repositories for first-party tool wrappers](adr/0026-satellite-repositories-for-wrappers)
 
 → [Full ADR index](adr/)
 
@@ -70,9 +85,9 @@ Every load-bearing design choice is recorded as an ADR. Read these before propos
 
 ## Releases
 
-`Tamp.Core 1.15.0` is live, the `Tamp.*` NuGet prefix is reserved to the project, and 70+ first-party packages are shipping. See the [changelog ↗](https://github.com/tamp-build/tamp/blob/main/CHANGELOG.md) and the [main README ↗](https://github.com/tamp-build/tamp#readme) for the current package matrix.
+`Tamp.Core 1.21.1` is live, the `Tamp.*` NuGet prefix is reserved to the project, and 89 first-party packages are shipping. See the [changelog ↗](https://github.com/tamp-build/tamp/blob/main/CHANGELOG.md) and the [main README ↗](https://github.com/tamp-build/tamp#readme) for the current package matrix.
 
-Tamp is actively maintained and in daily production use across several private client projects. Current focus: **reporting and attestation**.
+Tamp is actively maintained and in daily production use across several private client projects. Current focus: **evidence integrity** — security-pipeline staging and the attestation evidence contract ([ADR 0023](adr/0023-attestation-evidence-contract)).
 
 ## Project meta
 

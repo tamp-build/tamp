@@ -5,19 +5,19 @@ namespace Tamp;
 /// <summary>
 /// Resolves <c>[Secret]</c>-annotated members on a <see cref="TampBuild"/>
 /// subclass. Walks the same resolution chain promised by the
-/// <see cref="SecretAttribute"/> docstring: environment variable first,
-/// then interactive prompt when a TTY is attached and the attribute opts
-/// in. Future legs (CI vendor store, OS keychain) bolt on at the
-/// declared insertion points without breaking the API.
+/// <see cref="SecretAttribute"/> docstring: environment variable first
+/// (which covers every CI vendor's store, since they all expose secrets
+/// as env vars), then the OS-native credential store, then an
+/// interactive prompt when a TTY is attached and the attribute opts in.
 /// </summary>
 /// <remarks>
 /// <para>
 /// Unlike <see cref="ParameterBinder"/>, secret resolution is split
 /// across two phases:
 /// <list type="bullet">
-///   <item><b>Bind (eager)</b> — resolves from environment + CI store
-///         immediately. Cheap; happens once at startup. Sets the field
-///         and registers the value for redaction.</item>
+///   <item><b>Bind (eager)</b> — resolves from the environment, then the
+///         OS credential store. Cheap; happens once at startup. Sets the
+///         field and registers the value for redaction.</item>
 ///   <item><b>EnsureRequired (lazy)</b> — called by the executor just
 ///         before a target that <c>.Requires(...)</c> the secret runs.
 ///         If still unset, prompts (TTY) or fails preflight with a
@@ -25,9 +25,12 @@ namespace Tamp;
 /// </list>
 /// </para>
 /// <para>
-/// Today only the env-var leg of Bind is implemented (TAM-78). The
-/// interactive-prompt leg of EnsureRequired ships with TAM-79. The OS
-/// keychain leg is deferred to a future ticket.
+/// All three legs are implemented. Bind does env var then
+/// <see cref="OsSecretStore"/>, gated by
+/// <see cref="SecretAttribute.UseKeychain"/> (default <c>true</c>);
+/// EnsureResolved prompts on a TTY, gated by
+/// <see cref="SecretAttribute.AllowInteractivePrompt"/> (default
+/// <c>true</c>). ADR 0024 records the keychain decision.
 /// </para>
 /// </remarks>
 public static class SecretBinder
