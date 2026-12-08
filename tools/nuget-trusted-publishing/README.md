@@ -6,8 +6,10 @@ days. The org secret every satellite release used is dead, so each repo has to m
 (OIDC) before it can publish again. That means **one policy per repo**, and nuget.org
 offers **no API** for creating one — the Trusted Publishing page is the only way in.
 
-With ~60 satellites all needing to release for the net11 TFM rollover, that is ~60 web
-forms. This drives them.
+This drove the fleet conversion for the net11 TFM rollover: 57 satellites in one wave,
+first published on 2026-11-20. **That conversion is complete** — as of 2026-12-08 all 67
+publishing repos authenticate this way, each proven by a successful tag release
+(`fleet-status.mjs`, below). What's left is the occasional new satellite.
 
 ## How it works
 
@@ -25,7 +27,7 @@ npm install
 node list.mjs                                        # what already exists
 node create.mjs --repos tamp-trivy --dry-run         # fill + verify + cancel
 node create.mjs --repos tamp-trivy,tamp-zap          # create
-node create.mjs --file repos-unconverted.txt         # or work from a list
+node create.mjs --file repos.txt                     # or work from a list, one repo per line
 ```
 
 `TP_CDP` overrides the endpoint (default `http://127.0.0.1:9222`). Pick the port of the
@@ -37,7 +39,7 @@ These repos are public and a token is optional, but anonymous calls are capped a
 60/hour and each repo costs two — so for a wave of any size:
 
 ```bash
-GITHUB_TOKEN=$(gh auth token) node create.mjs --file repos-unconverted.txt
+GITHUB_TOKEN=$(gh auth token) node create.mjs --file repos.txt
 ```
 
 ## What it writes
@@ -95,5 +97,18 @@ Per repo the full sequence is:
 3. `Tamp.*` pin bump **and** TFM swap in one commit (NU1202 otherwise)
 4. release, verify on NuGet
 
-`repos-unconverted.txt` is the remaining set: repos whose `release.yml` still has no
-`NuGet/login` step.
+## Where the fleet stands
+
+```bash
+GITHUB_TOKEN=$(gh auth token) node fleet-status.mjs
+```
+
+Reads every repo's `release.yml` through the GitHub contents API — no browser, no
+dependencies — and reports which repos publish, whether each uses `NuGet/login` pinned
+to a commit with `environment: release` and a job-scoped `id-token`, whether any still
+references a nuget API-key secret, and whether a tag release has succeeded since the keys
+expired (which proves its policy works). Exits 1 on any configuration problem.
+
+It replaces `repos-unconverted.txt`, a hand-kept list of 59 repos still to convert that
+was resolved by 2026-11-20 and went on claiming otherwise. GitHub code search is no
+substitute: it indexes only a fraction of this org.
