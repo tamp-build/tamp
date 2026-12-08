@@ -41,14 +41,26 @@ internal sealed class BuildInterrupt : IDisposable
     private readonly Action<int> _exit;
     private readonly Action<string, int>? _onForcedExit;
     private readonly object _gate = new();
-    private Timer? _forceTimer;
+    private readonly TimeProvider _time;
+    private ITimer? _forceTimer;
     private DateTimeOffset _deadline;
     private int _forced;
 
-    internal BuildInterrupt(TimeSpan gracePeriod, TextWriter log, bool handleSignals, Action<string, int>? onForcedExit = null, Action<int>? exit = null)
+    /// <param name="gracePeriod">How long cleanup targets get after the first interrupt.</param>
+    /// <param name="log">Where the interrupt's own messages go.</param>
+    /// <param name="handleSignals">Register SIGINT / SIGTERM / SIGHUP handlers for this run.</param>
+    /// <param name="onForcedExit">Records the forced exit (reason, exit code) before the process ends.</param>
+    /// <param name="exit">Ends the process on a forced exit; <see cref="Environment.Exit"/> unless a test replaces it.</param>
+    /// <param name="time">
+    /// The clock the grace period runs on: the deadline, the cleanup token's timeout and the forced-exit timer all
+    /// read it. <see cref="TimeProvider.System"/> outside tests; a test passes a virtual one so it can assert the
+    /// deadlines themselves instead of timing a runner (#153).
+    /// </param>
+    internal BuildInterrupt(TimeSpan gracePeriod, TextWriter log, bool handleSignals, Action<string, int>? onForcedExit = null, Action<int>? exit = null, TimeProvider? time = null)
     {
         if (gracePeriod < TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(gracePeriod), gracePeriod, "The grace period can't be negative.");
         GracePeriod = gracePeriod;
+        _time = time ?? TimeProvider.System;
         _log = log;
         _onForcedExit = onForcedExit;
         _exit = exit ?? Environment.Exit;
@@ -63,6 +75,9 @@ internal sealed class BuildInterrupt : IDisposable
 
     /// <summary>The shutdown grace period.</summary>
     internal TimeSpan GracePeriod { get; }
+
+    /// <summary>How long past the grace deadline a forced exit waits.</summary>
+    internal static TimeSpan ForcedExitSlack => ForceSlack;
 
     /// <summary>True once a signal (or <see cref="RequestInterrupt"/>) has cancelled the build.</summary>
     internal bool IsInterrupted => _build.IsCancellationRequested;
@@ -117,8 +132,8 @@ internal sealed class BuildInterrupt : IDisposable
     /// </summary>
     internal IDisposable EnterCleanup()
     {
-        var remaining = _deadline - DateTimeOffset.UtcNow;
-        var cts = remaining > TimeSpan.Zero ? new CancellationTokenSource(remaining) : new CancellationTokenSource();
+        var remaining = _deadline - _time.GetUtcNow();
+        var cts = remaining > TimeSpan.Zero ? new CancellationTokenSource(remaining, _time) : new CancellationTokenSource();
         if (remaining <= TimeSpan.Zero) cts.Cancel();
         var previous = _cleanup.Value;
         _cleanup.Value = cts;
@@ -139,7 +154,7 @@ internal sealed class BuildInterrupt : IDisposable
             {
                 Signal = signal;
                 ExitCode = 128 + signalNumber;
-                _deadline = DateTimeOffset.UtcNow + GracePeriod;
+                _deadline = _time.GetUtcNow() + GracePeriod;
             }
         }
 
@@ -150,7 +165,7 @@ internal sealed class BuildInterrupt : IDisposable
         }
 
         WriteLine($"tamp: {signal} received; stopping (cleanup targets get {GracePeriod.TotalSeconds:0.#}s). Press Ctrl+C again to force.");
-        _forceTimer = new Timer(_ => ForceExit($"the {GracePeriod.TotalSeconds:0.#}s shutdown grace period ran out"), null, GracePeriod + ForceSlack, Timeout.InfiniteTimeSpan);
+        _forceTimer = _time.CreateTimer(_ => ForceExit($"the {GracePeriod.TotalSeconds:0.#}s shutdown grace period ran out"), null, GracePeriod + ForceSlack, Timeout.InfiniteTimeSpan);
         // Token callbacks (ProcessRunner's tree kills) run synchronously here; they're quick.
         try { _build.Cancel(); }
         catch (ObjectDisposedException) { }
