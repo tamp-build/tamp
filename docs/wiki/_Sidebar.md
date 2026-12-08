@@ -8,20 +8,30 @@
 - [Paths & Filesystem](Paths-And-Filesystem)
 
 **Modules**
-- [Module Catalog](Module-Catalog) (canonical list, 89 packages)
+- [Module Catalog](Module-Catalog) (every package, checked nightly against nuget.org)
 - *.NET toolchain*
   - [Tamp.NetCli](Tamp-NetCli)
+- *Go toolchain*
+  - [Tamp.Go](Tamp-Go)
 - *Containers*
   - [Tamp.Docker](Tamp-Docker)
 - *JS toolchain*
   - [Tamp.Yarn](Tamp-Yarn)
+  - [Tamp.Pnpm](Tamp-Pnpm)
   - [Tamp.Turbo](Tamp-Turbo)
   - [Tamp.Vite](Tamp-Vite)
   - [Tamp.GraphQLCodegen](Tamp-GraphQLCodegen)
   - [Tamp.Playwright](Tamp-Playwright)
+- *SharePoint Framework*
+  - [Tamp.Spfx](Tamp-Spfx)
+  - [Tamp.SpfxCli](Tamp-SpfxCli)
+  - [Tamp.Heft](Tamp-Heft)
+- *ADR conformance*
+  - [Tamp.Conformance](Tamp-Conformance)
 - *Supply-chain security*
   - [Tamp.TruffleHog](Tamp-TruffleHog)
   - [Tamp.CodeQL](Tamp-CodeQL)
+  - [Tamp.McpScanner](Tamp-McpScanner)
 - *Runtime security (DAST)*
   - [Tamp.Zap](Tamp-Zap)
   - [Tamp.Nuclei](Tamp-Nuclei)

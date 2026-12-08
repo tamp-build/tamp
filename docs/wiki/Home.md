@@ -15,17 +15,17 @@ This wiki is the developer-facing reference. The [main README](https://github.co
 
 ## Modules
 
-- **[Module Catalog](Module-Catalog)** — the canonical list of all `Tamp.*` packages + the version-pin convention. **89 first-party packages currently published**, plus the typed contract packages (`Tamp.Sarif`, `Tamp.Sbom`) and the `Tamp.Security.Pipeline` one-import meta-package.
+- **[Module Catalog](Module-Catalog)** — every published `Tamp.*` package with its live version, checked nightly against nuget.org, plus the version-pin convention. It includes the typed contract packages (`Tamp.Sarif`, `Tamp.Sbom`) and the `Tamp.Security.Pipeline` one-import meta-package.
   - **.NET toolchain**: [Tamp.NetCli.V8 / V9 / V10 / V11](Tamp-NetCli), Tamp.DotNetCoverage.V18, Tamp.Coverlet.V6, Tamp.ReportGenerator.V5, Tamp.EFCore.V8/V9/V10, Tamp.GitVersion.V6.
   - **Containers / cluster ops**: [Tamp.Docker.V27](Tamp-Docker) (incl. compose + buildx), Tamp.Helm.V3, Tamp.Kubectl, Tamp.Sccache, Tamp.AdjacentContainer (+ `.Local`, `.Provisioning`), Tamp.Testcontainers.V4.
-  - **JS toolchain**: [Tamp.Yarn.V4](Tamp-Yarn), Tamp.Npm.V10, Tamp.Pnpm.V12, [Tamp.Turbo.V2](Tamp-Turbo), [Tamp.Vite.V5](Tamp-Vite), [Tamp.GraphQLCodegen.V5](Tamp-GraphQLCodegen), [Tamp.Playwright.V1](Tamp-Playwright), Tamp.Eslint.V9.
+  - **JS toolchain**: [Tamp.Yarn.V4](Tamp-Yarn), Tamp.Npm.V10, [Tamp.Pnpm.V12](Tamp-Pnpm), [Tamp.Turbo.V2](Tamp-Turbo), [Tamp.Vite.V5](Tamp-Vite), [Tamp.GraphQLCodegen.V5](Tamp-GraphQLCodegen), [Tamp.Playwright.V1](Tamp-Playwright), Tamp.Eslint.V9.
   - **Rust + Microsoft Store ship chain**: Tamp.Cargo → Tamp.Tauri.V2 → Tamp.Msix → Tamp.MicrosoftStoreCli.
   - **Azure / ADO ops**: Tamp.AzureCli.V2, Tamp.Bicep, Tamp.Kudu, Tamp.AzureAppService, Tamp.PostgresFlex, Tamp.AzureFunctionsCoreTools.V4, Tamp.AzureStaticWebApps.V2, Tamp.ServiceBus.V7, Tamp.AdoGit, Tamp.AdoRest.V7, Tamp.AdoServiceConnection.V1, Tamp.YouTrack.
   - **Classic Windows deploy chain (Wave 4)**: Tamp.SqlPackage, Tamp.SqlCmd, Tamp.MSBuildClassic, Tamp.MsDeploy. For hybrid / modernized .NET stacks doing `.dacpac` publish + on-prem IIS payload sync.
-  - **Supply-chain security**: foundation contracts (Tamp.Sarif, Tamp.Sbom); SBOM producers (Tamp.CycloneDx.V6, Tamp.Syft); scanners ([Tamp.TruffleHog.V3](Tamp-TruffleHog) secrets, [Tamp.CodeQL.V2](Tamp-CodeQL) SAST, Tamp.OpenGrep pattern-SAST, Tamp.OsvScanner.V2 SCA, Tamp.Trivy container/IaC, Tamp.Grype dep-CVE, Tamp.SonarScanner.V10 quality, Tamp.Eslint.V9 TS/JS); Tamp.McpScanner MCP-server scanning); **runtime scanners (DAST)** ([Tamp.Zap](Tamp-Zap) OWASP ZAP, [Tamp.Nuclei](Tamp-Nuclei) template-driven active scanning); triage sinks (Tamp.DependencyTrack.V1, Tamp.DefectDojo.V2); one-import meta-package **Tamp.Security.Pipeline**.
-  - **Go**: Tamp.Go (env-driven cross-compile + `-ldflags` version stamping).
-  - **SharePoint Framework**: Tamp.Spfx, Tamp.SpfxCli, Tamp.Heft.V1 (SPFx 1.24 Heft build + `.sppkg` deploy gate).
-  - **ADR conformance (agentic)**: Tamp.Conformance + BYOK model adapters (.Anthropic / .Bedrock / .OpenAiCompatible) and Tamp.Conformance.Quality.
+  - **Supply-chain security**: foundation contracts (Tamp.Sarif, Tamp.Sbom); SBOM producers (Tamp.CycloneDx.V6, Tamp.Syft); scanners ([Tamp.TruffleHog.V3](Tamp-TruffleHog) secrets, [Tamp.CodeQL.V2](Tamp-CodeQL) SAST, Tamp.OpenGrep pattern-SAST, Tamp.OsvScanner.V2 SCA, Tamp.Trivy container/IaC, Tamp.Grype dep-CVE, Tamp.SonarScanner.V10 quality, Tamp.Eslint.V9 TS/JS); [Tamp.McpScanner](Tamp-McpScanner) MCP-server scanning); **runtime scanners (DAST)** ([Tamp.Zap](Tamp-Zap) OWASP ZAP, [Tamp.Nuclei](Tamp-Nuclei) template-driven active scanning); triage sinks (Tamp.DependencyTrack.V1, Tamp.DefectDojo.V2); one-import meta-package **Tamp.Security.Pipeline**.
+  - **Go**: [Tamp.Go](Tamp-Go) (env-driven cross-compile + `-ldflags` version stamping).
+  - **SharePoint Framework**: [Tamp.Spfx](Tamp-Spfx), [Tamp.SpfxCli](Tamp-SpfxCli), [Tamp.Heft.V1](Tamp-Heft) (SPFx 1.22+ Heft build + `.sppkg` deploy gate).
+  - **ADR conformance (agentic)**: [Tamp.Conformance](Tamp-Conformance) + BYOK model adapters (.Anthropic / .Bedrock / .OpenAiCompatible) and Tamp.Conformance.Quality.
   - **Accessibility**: Tamp.AxeCore (axe-core scan + SARIF emit — feeds the same security pipeline).
   - **Observability**: Tamp.Telemetry (OTel emit-side bridge), Tamp.Ingest.V1 (typed client for the `tamp-ingest-v1` egress contract).
   - **Notifications**: Tamp.Telegram (Slack + Discord siblings planned).
