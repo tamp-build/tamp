@@ -87,6 +87,11 @@ public sealed class Executor
     /// <summary>Test seam (#125): replaces <see cref="Environment.Exit"/> for a forced exit.</summary>
     internal Action<int>? ForcedExitOverride { get; set; }
 
+    /// <summary>
+    /// Test seam (#153): the clock the shutdown grace period runs on. Null means <see cref="TimeProvider.System"/>.
+    /// </summary>
+    internal TimeProvider? GraceClockOverride { get; set; }
+
     public Executor(
         TargetGraph graph,
         ExecutionMode mode = ExecutionMode.Run,
@@ -575,7 +580,8 @@ public sealed class Executor
                     ExitCode = exitCode,
                     Reason = $"{reason}; forced exit",
                 }),
-            exit: ForcedExitOverride);
+            exit: ForcedExitOverride,
+            time: GraceClockOverride);
         _interrupt = interrupt;
         using var interruptScope = interrupt.Activate();
 

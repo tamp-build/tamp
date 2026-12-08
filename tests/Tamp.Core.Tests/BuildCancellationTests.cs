@@ -24,14 +24,18 @@ public sealed class BuildCancellationTests
     }
 
     internal static (ExecutionResult Result, List<BuildEvent> Events, List<int> ForcedExits) Run(
-        TampBuild build, string target, TimeSpan? shutdownTimeout = null, bool handleSignals = false)
+        TampBuild build, string target, TimeSpan? shutdownTimeout = null, bool handleSignals = false, TimeProvider? clock = null,
+        Action? afterForcedExit = null)
     {
         var graph = new TargetGraph(TampBuild.CollectTargets(build));
         var sink = new CapturingSink();
         var forced = new List<int>();
         var ex = new Executor(graph, output: TextWriter.Null, eventSink: sink, handleSignals: handleSignals, shutdownTimeout: shutdownTimeout)
         {
-            ForcedExitOverride = code => { lock (forced) forced.Add(code); },
+            // Stands in for Environment.Exit, so it runs last in a forced exit: after the forced build.finished is on
+            // the stream. afterForcedExit is therefore the point at which the forced exit is completely recorded.
+            ForcedExitOverride = code => { lock (forced) forced.Add(code); afterForcedExit?.Invoke(); },
+            GraceClockOverride = clock,
         };
         var result = ex.Run(target);
         return (result, sink.Snapshot(), forced);
@@ -214,12 +218,31 @@ public sealed class BuildCancellationTests
             .Executes(async ct => await Task.Delay(Timeout.Infinite, ct));
     }
 
+    // How long a test waits for a build it is driving on a ManualClock. A hang guard, not a timing assertion: it only
+    // trips if the build never finishes, so a slow runner makes these tests slower but never red (#153).
+    private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(60);
+
     [Fact]
-    public void A_Cleanup_Target_Is_Cancelled_When_The_Grace_Period_Runs_Out()
+    public async Task A_Cleanup_Target_Is_Cancelled_When_The_Grace_Period_Runs_Out()
     {
-        var clock = Stopwatch.StartNew();
-        var (result, events, forced) = Run(new SlowCleanupBuild(), nameof(SlowCleanupBuild.Cleanup), shutdownTimeout: TimeSpan.FromMilliseconds(300));
-        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(2), $"cleanup should end at the grace deadline (took {clock.Elapsed})");
+        var grace = TimeSpan.FromMilliseconds(300);
+        var forcedAt = grace + BuildInterrupt.ForcedExitSlack;
+        var clock = new ManualClock();
+        var run = Task.Run(() => Run(new SlowCleanupBuild(), nameof(SlowCleanupBuild.Cleanup), shutdownTimeout: grace, clock: clock));
+
+        // The interrupt at t=0 puts two deadlines on the build's clock: the cleanup token's, at exactly the grace
+        // period, and the forced exit's, the grace period plus its slack. Asserting the deadlines themselves is what
+        // "cleanup ends at the grace deadline" means, with no runner speed in it. This was a Stopwatch < 2s check
+        // that a loaded Windows runner could fail on its own (#153).
+        Assert.Equal(new[] { grace, forcedAt }, await clock.WaitForPendingAsync(count: 2, orUntil: run));
+
+        // Short of the deadline the cleanup target is still waiting: only the clock reaching it can end the wait.
+        clock.Advance(grace - TimeSpan.FromMilliseconds(1));
+        Assert.False(run.IsCompleted, "cleanup must not end before its grace deadline");
+
+        clock.Advance(TimeSpan.FromMilliseconds(1));
+        // WaitAsync throws TimeoutException only if the build hangs; see HangGuard.
+        var (result, events, forced) = await run.WaitAsync(HangGuard);
         Assert.Empty(forced); // it honoured its token, so no forced exit
         Assert.Equal(130, result.ExitCode);
         var cleanup = Finished(events, nameof(SlowCleanupBuild.Cleanup));
@@ -249,24 +272,46 @@ public sealed class BuildCancellationTests
 
     private sealed class StubbornBuild : TampBuild
     {
-        public static bool SecondInterrupt;
+        public bool SecondInterrupt { get; init; }
+
+        /// <summary>Set once the forced exit has been recorded in full (see <c>afterForcedExit</c> on Run).</summary>
+        public ManualResetEventSlim ForcedExitRecorded { get; } = new();
+
         public Target Run => _ => _.Executes(() =>
         {
             Interrupt();
             if (SecondInterrupt) Interrupt();
-            // Ignore the token until the grace timer (0.2s + 2s slack) forces the exit. Wait for that rather than a
-            // fixed sleep: on a loaded runner the timer can fire late.
-            else SpinWait.SpinUntil(() => BuildInterrupt.Active!.HasForcedExit, TimeSpan.FromSeconds(20));
+            // Ignore the token until the forced exit is over. In production Environment.Exit ends the process here; in
+            // a test it doesn't, so the target must not return while the forced exit is still being recorded. Waiting
+            // on HasForcedExit did exactly that: it flips at the START of ForceExit, so the build could finish and
+            // hand back its results before the forced exit reached them, and the test read an empty list (#153, seen
+            // on ubuntu and windows). The 60s bound is a hang guard.
+            else ForcedExitRecorded.Wait(TimeSpan.FromSeconds(60));
         });
     }
 
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void A_Second_Interrupt_Or_The_Grace_Period_Forces_The_Exit(bool secondInterrupt)
+    public async Task A_Second_Interrupt_Or_The_Grace_Period_Forces_The_Exit(bool secondInterrupt)
     {
-        StubbornBuild.SecondInterrupt = secondInterrupt;
-        var (_, events, forced) = Run(new StubbornBuild(), nameof(StubbornBuild.Run), shutdownTimeout: TimeSpan.FromMilliseconds(200));
+        var build = new StubbornBuild { SecondInterrupt = secondInterrupt };
+        var grace = TimeSpan.FromMilliseconds(200);
+        var clock = new ManualClock();
+        var run = Task.Run(() => Run(build, nameof(StubbornBuild.Run), shutdownTimeout: grace, clock: clock,
+            afterForcedExit: () => build.ForcedExitRecorded.Set()));
+
+        if (!secondInterrupt)
+        {
+            // The grace period forces the exit at exactly grace + slack on the build's clock, and not before.
+            var forcedAt = grace + BuildInterrupt.ForcedExitSlack;
+            Assert.Equal(new[] { forcedAt }, await clock.WaitForPendingAsync(count: 1, orUntil: run));
+            clock.Advance(forcedAt - TimeSpan.FromMilliseconds(1));
+            Assert.False(run.IsCompleted, "the exit must not be forced before the grace period and its slack run out");
+            clock.Advance(TimeSpan.FromMilliseconds(1));
+        }
+
+        var (_, events, forced) = await run.WaitAsync(HangGuard);
         Assert.Equal(new[] { 130 }, forced);
         var forcedFinish = (BuildFinishedPayload)events.First(e => e.Type == BuildEventTypes.BuildFinished).Payload;
         Assert.Equal(BuildEventStatus.Cancelled, forcedFinish.Status);
