@@ -9,6 +9,8 @@ using Tamp.Sarif;      // SarifLog, SarifWriter
 
 Full reference: <https://github.com/tamp-build/tamp-mcpscanner>.
 
+> **0.2.0 cannot complete a scan against the real `mcp-scanner`.** It puts the scanner's top-level options after the subcommand, and `mcp-scanner` rejects them (`unrecognized arguments`, exit 2), so `ScanAsync()` throws. `LlmEndpointUrl` also goes to the wrong flag, so it does not keep LLM analysis on-prem. Both are fixed for the next release ([tamp-mcpscanner#9](https://github.com/tamp-build/tamp-mcpscanner/issues/9), [#8](https://github.com/tamp-build/tamp-mcpscanner/issues/8)); this page describes the API, which is unchanged apart from those.
+
 ## A different kind of scanner
 
 Every other scanner in the pipeline reports against a file, a package or a URL. An MCP finding is about an **advertised tool, prompt or resource** — the description a server hands to a model — and there is no file path to point at. The wrapper never synthesises one: each result carries a SARIF `logicalLocation` instead. That needs `Tamp.Sarif`'s `logicalLocations` support (1.17.5+, [tamp#114](https://github.com/tamp-build/tamp/issues/114)); 0.2.0 pins `Tamp.*` 1.21.0 and targets `net10.0;net11.0`.
