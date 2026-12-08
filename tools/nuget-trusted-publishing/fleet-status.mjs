@@ -43,16 +43,32 @@ async function repos() {
   }
 }
 
+// The top-level `permissions:` block: the line at column 0 and the indented lines under it. Read line by line rather
+// than with a multi-line regex, which needs a nested quantifier and backtracks badly (Sonar javascript:S5852).
+function workflowPermissions(lines) {
+  const start = lines.findIndex((l) => l.startsWith('permissions:'));
+  if (start < 0) return [];
+  const block = [lines[start]];
+  for (const line of lines.slice(start + 1)) {
+    if (line.trim() !== '' && !/^\s/.test(line)) break;
+    block.push(line);
+  }
+  return block;
+}
+
 function inspect(yml) {
+  const lines = yml.split(/\r?\n/);
   const login = yml.match(/NuGet\/login@(\S+)/);
-  const topPermissions = yml.match(/^permissions:[^\n]*\n((?:[ \t]+[^\n]*\n)*)/m);
+  // Every `secrets.<name>` reference; the name is then tested on its own (Sonar javascript:S8786).
+  const secretNames = [...yml.matchAll(/secrets\.(\w+)/g)].map((m) => m[1].toLowerCase());
   return {
     publishes: /dotnet nuget push|dotnet tamp Push|NuGet\/login@/.test(yml),
     loginRef: login ? login[1] : null,
     pinned: !!login && /^[0-9a-f]{40}$/.test(login[1]),
-    environment: /^\s+environment:\s*release\b/m.test(yml),
-    idTokenWorkflowWide: !!topPermissions && /id-token/.test(topPermissions[1]),
-    apiKeySecret: /secrets\.\w*nuget\w*/i.test(yml),
+    environment: lines.some((l) => /^\s+environment:\s*release\b/.test(l)),
+    // `write-all` grants id-token without naming it.
+    idTokenWorkflowWide: workflowPermissions(lines).some((l) => l.includes('id-token') || l.includes('write-all')),
+    apiKeySecret: secretNames.some((name) => name.includes('nuget')),
     ciGate: yml.includes('Wait for CI to pass on this commit'),
   };
 }
