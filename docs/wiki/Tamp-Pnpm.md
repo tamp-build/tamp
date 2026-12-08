@@ -1,6 +1,6 @@
 # Tamp.Pnpm.V12
 
-Wrapper for the **pnpm 12** package manager, written for build machines: typed `install`, `add`, `remove`, `run`, `exec`, `dlx`, `fetch`, `audit`, `store path` / `store prune`, `pack`, `publish`, `deploy` and an idempotent version stamp. Verified against pnpm 12.16.1. The `.V12` pin marks the major boundary: a pnpm 13 wrapper would be a new package, so a build pinned to 12 keeps working. Current release 0.3.0 multi-targets `net10.0;net11.0` (0.2.0 and earlier targeted net8/net9/net10).
+Wrapper for the **pnpm 12** package manager, written for build machines: typed `install`, `add`, `remove`, `run`, `exec`, `dlx`, `fetch`, `audit`, `store path` / `store prune`, `pack`, `publish`, `deploy` and an idempotent version stamp. Verified against pnpm 12.16.1. The `.V12` pin marks the major boundary: a pnpm 13 wrapper would be a new package, so a build pinned to 12 keeps working. Current release 0.3.1 multi-targets `net10.0;net11.0` (0.2.0 and earlier targeted net8/net9/net10).
 
 ```csharp
 using Tamp.Pnpm.V12;
