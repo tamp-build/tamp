@@ -78,6 +78,7 @@ Every load-bearing design choice is recorded as an ADR. Read these before propos
 - [ADR 0024 — OS-native credential store as a secret-resolution leg](adr/0024-os-secret-store)
 - [ADR 0025 — `Tamp.Security.Pipeline`: a curated one-import bundle](adr/0025-security-pipeline-bundle)
 - [ADR 0026 — Satellite repositories for first-party tool wrappers](adr/0026-satellite-repositories-for-wrappers)
+- [ADR 0027 — Publish to nuget.org through trusted publishing (OIDC)](adr/0027-nuget-trusted-publishing) *(proposed)*
 
 → [Full ADR index](adr/)
 
