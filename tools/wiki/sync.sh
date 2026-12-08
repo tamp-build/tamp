@@ -23,14 +23,14 @@ esac
 repo_root=$(git rev-parse --show-toplevel)
 cd "$repo_root"
 
-if ! git diff --quiet HEAD -- docs/wiki || [ -n "$(git ls-files --others --exclude-standard docs/wiki)" ]; then
+if ! git diff --quiet HEAD -- docs/wiki || [[ -n "$(git ls-files --others --exclude-standard docs/wiki)" ]]; then
   echo "docs/wiki has uncommitted changes; sync copies HEAD, so commit (and merge) them first." >&2
   exit 1
 fi
 
 sha=$(git rev-parse --short HEAD)
 branch=$(git rev-parse --abbrev-ref HEAD)
-if [ "$branch" != "main" ]; then
+if [[ "$branch" != "main" ]]; then
   echo "warning: on '$branch', not main — pages that haven't merged would go live." >&2
   $push && { echo "refusing to --push from a branch other than main." >&2; exit 1; }
 fi
@@ -46,7 +46,7 @@ find "$work/docs/wiki" -maxdepth 1 -name '*.md' ! -name 'README.md' -exec cp {} 
 
 for page in "$work"/wiki/*.md; do
   name=$(basename "$page")
-  [ -f "$work/docs/wiki/$name" ] || echo "note: $name is in the wiki but not in docs/wiki/ (left alone)"
+  [[ -f "$work/docs/wiki/$name" ]] || echo "note: $name is in the wiki but not in docs/wiki/ (left alone)"
 done
 
 cd "$work/wiki"

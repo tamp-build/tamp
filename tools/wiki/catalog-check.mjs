@@ -77,10 +77,10 @@ const published = await publishedIds();
 const lower = (s) => new Set([...s].map((x) => x.toLowerCase()));
 const listedLower = lower(listed);
 const publishedLower = lower(published);
-for (const id of [...published].sort()) {
+for (const id of [...published].sort((a, b) => a.localeCompare(b))) {
   if (!listedLower.has(id.toLowerCase())) problems.push(`published on nuget.org but not in the catalog: ${id}`);
 }
-for (const id of [...listed].sort()) {
+for (const id of [...listed].sort((a, b) => a.localeCompare(b))) {
   if (!publishedLower.has(id.toLowerCase())) problems.push(`in the catalog but not published under ${OWNER}: ${id}`);
 }
 
