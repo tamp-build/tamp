@@ -1,0 +1,307 @@
+# Parameter & Secret Injection
+
+How the framework gets values into your build class — three attribute families, each with a different role.
+
+## `[Parameter]` — configuration
+
+Non-sensitive values that vary per environment. Auto-bound from CLI args, environment variables, and the property's declared default.
+
+```csharp
+[Parameter("Build configuration")]
+Configuration Configuration = IsLocalBuild ? Configuration.Debug : Configuration.Release;
+
+[Parameter("Target environment", EnvironmentVariable = "DEPLOY_ENVIRONMENT")]
+string Environment = "development";
+
+[Parameter] int Verbosity { get; set; } = 1;
+```
+
+### Resolution order
+
+1. **Command-line argument** wins. By default the member name maps to a **kebab-case** flag.
+2. **Environment variable** if the CLI didn't supply one. Default mapping is **UPPER_SNAKE_CASE**. Override via `EnvironmentVariable = "..."`.
+3. **Property default** — whatever you assigned in the declaration.
+
+### Name → CLI flag → env var mapping (case rules)
+
+The binder converts PascalCase / camelCase member names to kebab-case for CLI flags and UPPER_SNAKE_CASE for environment variables. **Flag matching is case-sensitive** — only the canonical kebab-case form binds.
+
+| Member declaration | CLI flag | Env variable |
+|---|---|---|
+| `Configuration` | `--configuration` | `CONFIGURATION` |
+| `MaxParallelism` | `--max-parallelism` | `MAX_PARALLELISM` |
+| `DeployEnvironment` | `--deploy-environment` | `DEPLOY_ENVIRONMENT` |
+| `RegistryUrl` | `--registry-url` | `REGISTRY_URL` |
+| `IPv6Enabled` | `--i-pv6-enabled` | `I_PV6_ENABLED` |
+| `awsRegion` (camelCase) | `--aws-region` | `AWS_REGION` |
+
+**Single-word names lose no information** — `Configuration` becomes `--configuration` (lower-cased, no separator inserted). Multi-word names get hyphens (CLI) or underscores (env) at every camelCase boundary.
+
+**Case-sensitivity gotchas to know:**
+
+- `--registry foo` ✅ binds `Registry` (canonical kebab-case lowercased)
+- `--Registry foo` ❌ does NOT bind — the CLI parser is case-sensitive and `--Registry` doesn't match the registered flag name `registry`
+- `--CONFIGURATION foo` ❌ does NOT bind for the same reason — only the kebab-case form is registered
+- Environment variables on Windows: `Set CONFIGURATION=Release` (Windows env-vars are case-insensitive at lookup time, but the binder only checks the UPPER_SNAKE_CASE form via `Environment.GetEnvironmentVariable`)
+
+If you want a different CLI shape — short flag, all-lowercase, etc. — override:
+
+```csharp
+[Parameter(Name = "env", EnvironmentVariable = "DEPLOY_ENV")]
+string Environment = "dev";
+// Now: --env prod  AND  DEPLOY_ENV=prod
+//      --environment prod  ❌ does NOT bind (the override replaces the default)
+```
+
+Both space-separated (`--configuration Release`) and `=`-joined (`--configuration=Release`) forms work. Bare flags (`--quiet`) bind to `true`.
+
+### Type conversion
+
+`ParameterBinder` handles `string`, `bool`, `enum` (case-insensitive), nullable wrappers, and any `IConvertible` scalar (`int`, `long`, `double`, `decimal`, `DateTime`, etc.).
+
+For `bool`:
+
+| Input | Result |
+|---|---|
+| `true`, `True`, `1` | `true` |
+| `false`, `False`, `0` | `false` |
+| anything else | error |
+
+### Override mappings
+
+```csharp
+[Parameter(Name = "env", EnvironmentVariable = "DEPLOY_ENV")]
+string Environment = "dev";
+// CLI:  --env prod
+// Env:  DEPLOY_ENV=prod
+```
+
+## `[Secret]` — sensitive values
+
+The decorated member's type must be `Secret`, not `string`. The `Secret` class:
+
+- `ToString()` always returns `<Secret:Name>` — never the value. This is what string interpolation, structured loggers, and most debugger displays call by default, so accidental "leaks" to those surfaces appear as `<Secret:Name>` rather than cleartext.
+- The cleartext is reachable via `Reveal()`. **As of Tamp.Core 1.6.0 this method is `public`**, gated by the [TAMP004 Roslyn analyzer](Tamp-Analyzers#tamp004) which flags `Reveal()` calls outside an approved context (classes ending in `*Settings` / `*SettingsBase`, Tamp framework internals, test code).
+- Every secret in a `CommandPlan.Secrets` list is auto-registered with the runner's redaction table; matching values are scrubbed from log output, dry-run rendering, and child-process stdout/stderr passed through Tamp's writer.
+
+> **Pre-1.6.0 history:** `Reveal()` was `internal`, gated by per-satellite `[InternalsVisibleTo]` entries in `Tamp.Core/AssemblyInfo.cs`. Every new satellite handling a service-principal secret / cert password / API key required a Tamp.Core minor bump and a nuget propagation wait before it could ship. The IVT gate was never load-bearing for security — the real masking lives in `ToString()` + `CommandPlan.Secrets`. 1.6.0 made `Reveal()` public + replaced the IVT gate with TAMP004; net-new satellites no longer need any Tamp.Core change.
+
+```csharp
+[Secret("Container registry password", EnvironmentVariable = "REGISTRY_PASSWORD")]
+Secret RegistryPassword;
+```
+
+### Secret resolution order
+
+Resolution happens in **two phases**, which is what lets a missing secret fail
+preflight with a useful message instead of mid-build.
+
+**Bind (eager, once at startup):**
+
+1. **Environment variable** — `EnvironmentVariable = "..."` on the attribute, or `UPPER_SNAKE_CASE`
+   of the member name. This also covers every CI vendor's secret store transparently, because they
+   all expose secrets as env vars (GitHub Actions, Azure DevOps, TeamCity).
+2. **OS-native credential store** — consulted only when the env var is unset. macOS Keychain, the
+   Linux Secret Service (libsecret), Windows Credential Manager.
+
+**EnsureResolved (lazy, just before a target that `.Requires(...)` the secret):**
+
+3. **Interactive prompt**, when an interactive TTY is attached.
+
+An explicit assignment in the build script wins over all three — a bound member is never overwritten.
+
+> Both the keychain and the prompt leg are **implemented and on by default**
+> ([ADR 0024](https://github.com/tamp-build/tamp/blob/main/docs/adr/0024-os-secret-store.md)).
+
+#### The OS credential store
+
+Store a secret under the service name **`tamp`**, keyed by the same name the env-var leg would use:
+
+```bash
+# macOS
+security add-generic-password -s tamp -a NUGET_API_KEY -w "<value>"
+
+# Linux  (needs the libsecret-tools package)
+echo "<value>" | secret-tool store --label="Tamp NUGET_API_KEY" service tamp account NUGET_API_KEY
+
+# Windows
+cmdkey /generic:tamp:NUGET_API_KEY /user:tamp /pass:<value>
+```
+
+This is the point of the leg: a secret in a keychain is encrypted at rest and access-controlled by
+the OS, while a secret in an env var is neither, and `export NUGET_API_KEY=…` leaks into child
+environments and shell history.
+
+Notes worth having:
+
+- **`/generic` matters on Windows.** It writes a `CRED_TYPE_GENERIC` entry, which is what Tamp reads
+  via `CredReadW`. `cmdkey /add` is for domain credentials and will not round-trip. (`cmdkey` can
+  write but not read; Tamp reads through the API directly.)
+- **It fails soft.** A missing `secret-tool`, a locked keychain or no entry is not an error — it falls
+  through to the next leg. That is deliberate, so a machine without `libsecret-tools` still builds.
+- **No native dependency.** Tamp.Core shells out to the platform's own CLI on macOS and Linux rather
+  than P/Invoking a crypto API, which is why this leg costs no package reference.
+
+#### Turning a leg off
+
+Both are attribute-level, and both default to `true`:
+
+```csharp
+[Secret("Deploy key", EnvironmentVariable = "DEPLOY_KEY",
+        UseKeychain = false,            // resolve from env ONLY
+        AllowInteractivePrompt = false)] // never prompt -- a CI run must not hang on stdin
+Secret DeployKey;
+```
+
+`AllowInteractivePrompt = false` is the one to reach for on anything that has to come from CI: the
+prompt only fires on an interactive TTY, but setting it false makes the intent explicit and turns a
+missing value into a preflight failure that names the secret.
+
+### Passing secrets to wrappers
+
+Wrapper APIs that take secrets accept the typed `Secret` parameter directly:
+
+```csharp
+Docker.Login(s => s
+    .SetServer("registry.example.com")
+    .SetUsername("ci")
+    .SetPassword(RegistryPassword));   // Secret, not string
+```
+
+Wrappers that accept secrets should prefer stdin or file-based passing where the underlying tool supports it (`docker login --password-stdin`, `gh auth login --with-token`, etc.) — keeps the secret out of the OS process table. `CommandPlan.StandardInput` is the framework primitive for that.
+
+## Value-injection attributes
+
+Auto-compute a value from the build context and inject it into a property. Distinct from `[Parameter]` — these don't read from CLI/env, they construct from the repository state.
+
+### `[Solution]`
+
+Loads the `.slnx` or `.sln` discovered at the repository root.
+
+```csharp
+[Solution] readonly Solution Solution;
+
+// Now you can read:
+Solution.Path           // AbsolutePath to the solution file
+Solution.Name           // Solution display name
+Solution.Projects       // IReadOnlyList<SolutionProject>
+Solution.GetProject("MyApp")?.Path   // case-insensitive lookup
+```
+
+Override the discovery with an explicit path:
+
+```csharp
+[Solution(Path = "src/MySpecific.slnx")] readonly Solution Sln;
+```
+
+### `[GitRepository]`
+
+Reads `.git/HEAD`, `.git/refs/heads/*`, and `.git/config` directly — no shell-out to `git`. Works on machines without git installed, as long as the working tree was cloned.
+
+```csharp
+[GitRepository] readonly GitRepository Git;
+
+Git.Branch         // current branch name, null on detached HEAD
+Git.Commit         // 40-char SHA
+Git.RemoteUrl      // origin URL
+Git.IsDetachedHead
+Git.Root           // working-tree root (AbsolutePath)
+```
+
+### `[NuGetPackage]`
+
+Auto-resolves a .NET tool from NuGet. Decorated property must be `Tool`.
+
+```csharp
+[NuGetPackage("dotnet-sonarscanner", Version = "9.0.0")] readonly Tool SonarScanner;
+
+// later:
+Target SonarBegin => _ => _.Executes(() =>
+    ProcessRunner.Execute(SonarScanner.Plan("begin", "/k:my-project")));
+```
+
+First use installs into a Tamp-managed cache at `TampBuild.TemporaryDirectory / "nuget-tools" / "{packageId}-{version}"`. Subsequent runs reuse the cache.
+
+Three escape hatches for special cases:
+
+| Property | When to use |
+|---|---|
+| `Version = "..."` | Pin the version. Default = latest stable (one network round-trip on first use). |
+| `ExecutableName = "..."` | The installed binary name differs from the package id. |
+| `LocalCachePath = "..."` | Skip install entirely; resolve from a pre-staged directory. For locked-down environments that can't reach nuget.org. |
+| `UseSystemPath = true` | Legacy. Resolves against the OS PATH. Prefer `[FromPath]` (below) — it has the same intent with better naming and full Windows extension probing (`.cmd / .exe / .bat / .ps1`, not just `.exe`). |
+
+### `[FromPath]` *(Tamp.Core 1.0.8+)*
+
+Resolves a native executable from the OS `PATH`. The canonical way to inject non-NuGet tools (Docker, yarn, git, docker-compose, etc.).
+
+```csharp
+[FromPath("docker")] readonly Tool Docker = null!;
+[FromPath("yarn")]   readonly Tool Yarn   = null!;
+[FromPath("gh", Optional = true)] readonly Tool? Gh = null;
+```
+
+| Property | Default | Behavior |
+|---|---|---|
+| `Optional = false` | throws at injection time | Injects `null` when the executable can't be found; consumer can `Requires(() => tool != null)` or branch on it. |
+
+On Windows, the resolver probes extensions in order: `.cmd`, `.exe`, `.bat`, `.ps1`, then the bare name. On POSIX, only the bare name. PATH-order is preserved (first hit wins). For inline use without an attribute: `Tool.FromPath("yarn")` (throws) or `Tool.TryFromPath("yarn")` (returns null).
+
+### `[FromNodeModules]` *(Tamp.Core 1.0.8+)*
+
+Resolves a tool installed under `<projectRoot>/node_modules/.bin/<name>` — the standard place workspace-local Node tools live (turbo, vite, vitest, tsc, eslint, etc.).
+
+```csharp
+[FromNodeModules("turbo")]   readonly Tool Turbo  = null!;
+[FromNodeModules("vite")]    readonly Tool Vite   = null!;
+[FromNodeModules("vitest", Optional = true)] readonly Tool? Vitest = null;
+```
+
+| Property | Default | Behavior |
+|---|---|---|
+| `ProjectRoot` | `TampBuild.RootDirectory` | Override for nested workspaces (e.g. `ProjectRoot = "frontend"`). Relative paths resolve against `RootDirectory`; absolute paths win as-is. |
+| `Optional` | `false` | Same semantics as `[FromPath]`. |
+
+**Important**: the binary doesn't exist until `yarn install` (or `npm install`) runs. Targets that consume the injected `Tool` must `DependsOn(nameof(YarnInstall))`:
+
+```csharp
+Target FrontendBuild => _ => _
+    .DependsOn(nameof(YarnInstall))
+    .Executes(() => Turbo.Run(Turbo, s => s.AddTask("build")));
+```
+
+On Windows, the resolver probes `.cmd` (the standard yarn-installed shim) before `.exe`. For inline use: `Tool.FromNodeModules("turbo", projectRoot)` / `Tool.TryFromNodeModules(...)`. The "not found" error message includes a `yarn install` hint.
+
+## Building your own injection attribute
+
+Subclass `ValueInjectionAttribute` and override `GetValue`. The framework discovers it automatically — same code path as `[Solution]` and `[GitRepository]`.
+
+```csharp
+[AttributeUsage(AttributeTargets.Property | AttributeTargets.Field)]
+public sealed class GitVersionAttribute : ValueInjectionAttribute
+{
+    public override object? GetValue(MemberInfo member, Type memberType)
+    {
+        // … resolve and return your value …
+    }
+}
+```
+
+This is the extensibility point for ecosystem authors who want to add `[NpmPackage]`, `[LatestNuGetVersion]`, `[GitVersion]`, `[Pulumi]`, etc. — drop a new package into the consumer's `Build.csproj` and the attribute Just Works.
+
+## Resolution timing
+
+ParameterBinder runs **once at the start of `Execute<T>(args)`**, in this order:
+
+1. ValueInjection attributes (Solution, GitRepository, NuGetPackage, FromPath, FromNodeModules, custom)
+2. `[Parameter]` bindings
+
+Targets are then collected, the graph is built, and the executor takes over. Properties are stable for the lifetime of the build invocation.
+
+`[Secret]` resolution is intentionally lazy — secrets resolve only when a target that requires them is about to run, so unrelated targets don't fail because an unrelated secret isn't available. (v0 currently resolves all secrets at bind time too; the lazy variant lands when interactive prompting + local stores arrive.)
+
+## Where next
+
+- [Failure Handling](Failure-Handling) — `Requires` (hard precondition) vs `OnlyWhen` (silent skip)
+- [Tooling Primitives](Tooling-Primitives) — `AbsolutePath`, `Verify`
+- [Build Script Authoring](Build-Script-Authoring) — full target DSL surface
