@@ -16,3 +16,4 @@ github:
 # Don't render these as standalone pages — they're internal references.
 exclude:
   - README.md   # the wiki Home is canonical; the repo README is for repo readers
+  - wiki        # the GitHub wiki's source (tamp#144); its links are wiki-relative and break as site pages
