@@ -9,11 +9,11 @@ using Tamp.Sarif;      // SarifLog, SarifWriter
 
 Full reference: <https://github.com/tamp-build/tamp-mcpscanner>.
 
-> **0.2.0 cannot complete a scan against the real `mcp-scanner`.** It puts the scanner's top-level options after the subcommand, and `mcp-scanner` rejects them (`unrecognized arguments`, exit 2), so `ScanAsync()` throws. `LlmEndpointUrl` also goes to the wrong flag, so it does not keep LLM analysis on-prem. Both are fixed for the next release ([tamp-mcpscanner#9](https://github.com/tamp-build/tamp-mcpscanner/issues/9), [#8](https://github.com/tamp-build/tamp-mcpscanner/issues/8)); this page describes the API, which is unchanged apart from those.
+> **Use 0.3.0 or later.** 0.2.0 cannot complete a scan against the real `mcp-scanner`: it put the scanner's top-level options after the subcommand, which the scanner rejects (`unrecognized arguments`, exit 2), and its `LlmEndpointUrl` went to the wrong flag ([tamp-mcpscanner#9](https://github.com/tamp-build/tamp-mcpscanner/issues/9), [#8](https://github.com/tamp-build/tamp-mcpscanner/issues/8)). 0.3.0 fixes both and its CI runs the real scanner.
 
 ## A different kind of scanner
 
-Every other scanner in the pipeline reports against a file, a package or a URL. An MCP finding is about an **advertised tool, prompt or resource** — the description a server hands to a model — and there is no file path to point at. The wrapper never synthesises one: each result carries a SARIF `logicalLocation` instead. That needs `Tamp.Sarif`'s `logicalLocations` support (1.17.5+, [tamp#114](https://github.com/tamp-build/tamp/issues/114)); 0.2.0 pins `Tamp.*` 1.21.0 and targets `net10.0;net11.0`.
+Every other scanner in the pipeline reports against a file, a package or a URL. An MCP finding is about an **advertised tool, prompt or resource** — the description a server hands to a model — and there is no file path to point at. The wrapper never synthesises one: each result carries a SARIF `logicalLocation` instead. That needs `Tamp.Sarif`'s `logicalLocations` support (1.17.5+, [tamp#114](https://github.com/tamp-build/tamp/issues/114)); 0.3.0 pins `Tamp.*` 1.21.0 and targets `net10.0;net11.0`.
 
 It is also a different shape of API. The verbs don't return a `CommandPlan` to hand to `ProcessRunner` — they return an `McpScanSource`, and `ScanAsync()` runs the scanner, reads its JSON and hands back a `SarifLog`. Writing that to disk is your call.
 
@@ -41,16 +41,16 @@ What the scanner has to reach depends on the verb: a live server URL for `ScanRe
 
 Cisco doesn't document `mcp-scanner`'s exit codes, so a **non-zero exit with parseable JSON is read as findings**, not a crash. The scan throws `InvalidDataException` only when there is no output at all — the message carries the exit code and stderr — or when the output isn't valid JSON.
 
-The wrapper always passes `--output` to a temp file, reads that, falls back to stdout if the file is empty, and deletes the file afterwards.
+The wrapper passes the scanner's top-level options first, then the subcommand, with `--format raw` and `--output` to a temp file. It reads that file, falls back to stdout when the scanner didn't write it (`static` mode never does; it prints raw JSON instead), and deletes the file afterwards.
 
 ## Analyzers: offline by default
 
 `McpAnalyzer` is `Yara`, `Readiness`, `PromptDefense`, `Llm`, `Api`. The default `Analyzers` list is the three offline ones (`--analyzers yara,readiness,prompt_defense`) — no key, no egress.
 
-- **`Llm`** — behavioural/source analysis via a model. Set `LlmEndpointUrl` (`--endpoint-url`) to a local endpoint such as Ollama to keep it on-prem; `LlmApiKey` (`--llm-api-key`) if the endpoint needs one.
-- **`Api`** — Cisco AI Defense. Needs `ApiKey` (`--api-key`) and egresses.
+- **`Llm`** — behavioural/source analysis via a model. Set `LlmEndpointUrl` to a local endpoint such as Ollama to keep it on-prem; it reaches the scanner as the `MCP_SCANNER_LLM_BASE_URL` environment variable, because the scanner has no flag for it. The scanner still requires `LlmApiKey` for a local model; any value works.
+- **`Api`** — Cisco AI Defense. Needs `ApiKey` and egresses. `ApiEndpointUrl` (`--endpoint-url`) selects a non-default Cisco region.
 
-Enabling either — or setting either key — marks the plan `CapabilityTier.SideEffectful`. The offline default is `Safe`.
+Enabling either — or setting either key — marks the plan `CapabilityTier.SideEffectful`. So does an empty `Analyzers` list, which omits `--analyzers` and leaves the scanner on its own default, `api,yara,llm`. The offline default is `Safe`.
 
 ## Stack-aware YARA rule packs
 
@@ -74,17 +74,25 @@ Shared by all three verbs (`McpScanSettingsBase`):
 | Binary | `Executable` (default `mcp-scanner`), `WorkingDirectory`, `EnvironmentVariables` |
 | Analysis | `Analyzers` (default the offline three), `SeverityFilter` (`--severity-filter`, a string such as `"high"`; null = scanner default) |
 | Rules | `Stack`, `CustomRulesPath` |
-| Model / vendor | `LlmEndpointUrl`, `LlmApiKey`, `ApiKey` |
+| Model / vendor | `LlmEndpointUrl`, `LlmApiKey`, `ApiKey`, `ApiEndpointUrl` |
 
-`McpRemoteScanSettings` adds `ServerUrl` (required), `BearerToken` (`--bearer-token`) and `Headers` (`--header`, repeated, each `"Name: value"`). `McpStaticScanSettings` adds `ToolsPath`, `PromptsPath`, `ResourcesPath`. `McpConfigScanSettings` adds `ConfigPath` (required).
+`McpRemoteScanSettings` adds `ServerUrl` (required), `BearerToken` (`--bearer-token`), `Headers` (`--header`, repeated, each `"Name: value"`) and `AddHeader(name, value)`, which takes a `string` or a `Secret`. `McpStaticScanSettings` adds `ToolsPath`, `PromptsPath`, `ResourcesPath`. `McpConfigScanSettings` adds `ConfigPath` (required).
 
-These are **plain properties set inside the configure lambda** — there is no fluent `Set*` chain on this package.
+These are **plain properties set inside the configure lambda** — there is no fluent `Set*` chain on this package (`AddHeader` is the one chainable call).
 
 ### Credentials
 
-`BearerToken`, `LlmApiKey` and `ApiKey` are typed `Secret`, so they join the runner's redaction table. They are still passed as command-line arguments, so — like Nuclei's `AddSecretHeader` — **the value is in the OS process table for the lifetime of the scan.**
+Every credential setting is a typed `Secret`, so Tamp's logs and dry-run output never show it. How each reaches the scanner differs, because `mcp-scanner` accepts only some of them outside the command line:
 
-`Headers` are plain strings with no typing and no redaction. Don't put a credential in one; use `BearerToken`.
+| Setting | Reaches mcp-scanner as | In the OS process table? |
+|---|---|---|
+| `ApiKey` | `MCP_SCANNER_API_KEY` environment variable | no |
+| `LlmApiKey` | `MCP_SCANNER_LLM_API_KEY` environment variable | no |
+| `BearerToken` | `--bearer-token` argument | **yes**, for the lifetime of the scan |
+| `AddHeader(name, Secret)` | `--header "name: value"` argument | **yes**, for the lifetime of the scan |
+| `Headers` / `AddHeader(name, string)` | `--header` argument | yes, and **not redacted** anywhere |
+
+The scanner has no environment or stdin form for a bearer token or a header, so — like Nuclei's `AddSecretHeader` — use a **short-lived, narrowly scoped token** minted for the scan. Never put a credential in the plain `Headers` list.
 
 ## What the SARIF carries
 

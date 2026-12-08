@@ -118,6 +118,8 @@ Every target from restore onward is `AssuredAfterFailure()`, so the inspection a
 |---|---|
 | `SpfxWebDirectory` | required (abstract) |
 | `SpfxSolutionVersionSource` | `null`: the committed version ships unchanged |
+| `SpfxSolutionVersionRevision` | `0`: the fourth part when the source is a three-part version |
+| `SpfxPreviousSppkg` | `null`: no comparison against a deployed release |
 | `SpfxDeployPolicy` | `null`: nothing enforced, but a SARIF is still written against the default `SppkgPolicy` |
 | `SpfxProductionPackage` | `true` |
 | `SpfxRequireSupportedNode` | `false`: an unsupported Node is a warning |
@@ -128,8 +130,8 @@ Every target from restore onward is `AssuredAfterFailure()`, so the inspection a
 
 Things the source makes worth spelling out:
 
-- **`SpfxSolutionVersionSource` must already be a four-part solution version.** The stamp parses it with `SpfxSolutionVersion.Parse`, so a three-part SemVer such as `1.4.2` throws. Convert it first, for example with `SpfxSolutionVersion.FromSemVer(version, runNumber).ToString()`.
-- **The pipeline does not compare against a deployed release.** Publish calls `Evaluate(inspection)` without a previous inspection, so SPFX020–025 never fire there. If you need them, run the inspection and `Evaluate(current, previous)` yourself.
+- **`SpfxSolutionVersionSource` takes either form.** A four-part value is stamped as-is; a semantic version such as `1.4.2` (or `1.4.2-rc.1`) goes through `SpfxSolutionVersion.FromSemVer` and becomes `1.4.2.<SpfxSolutionVersionRevision>`, so pass an increasing revision (a CI run number) to keep pre-releases ordered. Anything else fails with a message naming both forms. Before 0.6.0 only the four-part form worked ([tamp-spfx#14](https://github.com/tamp-build/tamp-spfx/issues/14)).
+- **The deployed-release rules need `SpfxPreviousSppkg`.** Point it at the last released `.sppkg` and publish inspects it and passes it to `Evaluate(current, previous)`, so SPFX020–025 can fire. Left null, publish logs that they weren't evaluated; set but missing (a first release), it says so and carries on. Before 0.6.0 the pipeline had no way to supply one ([tamp-spfx#15](https://github.com/tamp-build/tamp-spfx/issues/15)).
 - **No `.sppkg`, no SARIF.** If packaging didn't complete, publish says so and writes nothing, and the gate then throws rather than report a pass for a package that was never built.
 
 **Node check.** `SpfxNodeSupport` returns one of three verdicts: `Supported`, `Unsupported`, or `Unknown` (the SPFx version couldn't be read or is newer than the data). `Unknown` is never reported as supported and never fails the build. The compatibility table is embedded data transcribed from Microsoft's compatibility reference. `SpfxNodeSupport.LoadFrom(path)` teaches a build about a newer SPFx release without waiting for a package release. The project's `engines.node` is read as a cross-check and reported when it disagrees.

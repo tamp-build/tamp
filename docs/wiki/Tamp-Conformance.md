@@ -19,7 +19,7 @@ using Tamp.Conformance.Signing;            // optional: evidence signing
 using Tamp.Conformance.Quality;            // optional: quality + SAST evidence
 ```
 
-Full reference: <https://github.com/tamp-build/tamp-conformance>. The packages target `net10.0;net11.0` (0.5.0).
+Full reference: <https://github.com/tamp-build/tamp-conformance>. The packages target `net10.0;net11.0` (0.6.0).
 
 ## What it checks
 
@@ -100,9 +100,9 @@ Each adapter takes its credential as a plain `string`. **None of them use Tamp's
 
 Each factory throws `InvalidOperationException` naming the missing variable, rather than sending an unauthenticated request. The key goes only into the request header or signature. It is never written to the event stream, and the token-usage records hold counts, never prompt or response text.
 
-If your build already holds the key as a `[Secret]` (see [Parameter & Secret Injection](Parameter-And-Secret-Injection)), passing it to a constructor means calling `Reveal()`, and Tamp's `TAMP004` analyzer warns about that outside a `*Settings` class. `FromEnvironment` avoids the call.
+If your build already holds the key as a `[Secret]` (see [Parameter & Secret Injection](Parameter-And-Secret-Injection)), pass it as one: `new AnthropicChat(secret, config)`, `new OpenAiCompatibleChat(secret, config, …)`, `OpenAiCompatibleChat.ForPoolside(secret, config)`, and Bedrock's `AwsSigV4.Credentials { SecretKey = …, Token = … }`. Each adapter reveals the key only where it builds the header or signature. The `string` overloads (and Bedrock's `SecretAccessKey` / `SessionToken`) still work but are `[Obsolete]` since 0.6.0.
 
-The findings integration uses a project ingest token (`prj_…`). It is also a plain `string` — `IHazConformance.FindingsIngestToken`, and the `ingestToken` parameter on every findings client — sent as `Authorization: Bearer`.
+The findings integration uses a project ingest token (`prj_…`), sent as `Authorization: Bearer`. Supply it as a `Secret`: `IHazConformance.FindingsIngestSecret`, and the `Secret` overload on every findings client. The string forms (`FindingsIngestToken`, the `string ingestToken` parameters) are `[Obsolete]`.
 
 ## Wiring it into a build
 
@@ -114,7 +114,7 @@ IRuleExtractor RuleExtractor { get; }                    // required (used by Ad
 ISemanticEvaluator? SemanticEvaluator => null;           // null → semantic rules are `unknown`
 IAdrRulesStore? AdrRulesStore => null;                   // + the next two → integrated (findings) path
 string? FindingsEndpoint => null;
-string? FindingsIngestToken => null;
+Secret? FindingsIngestSecret => null;
 ```
 
 `ConformanceOptions` is an init-only record:
@@ -130,9 +130,13 @@ string? FindingsIngestToken => null;
 
 **`AdrRules` is the write path.** It re-extracts every ADR and overwrites `<RulesDirectory>/<adrId>.json`. It performs no git operation; commit the result through a reviewed PR. Generated sets record `ExtractedBy` as the extractor's type name.
 
-**`CheckAdrConformance` is read-only.** With `AdrRulesStore`, `FindingsEndpoint` and `FindingsIngestToken` all set, it fetches the active rule-set from tamp-findings (`GET /projects/self/adr-ruleset`) and runs `ConformanceRunner.CheckFetched`. That path has no local rule files and no staleness check, because findings is the source of truth. Otherwise it runs `ConformanceRunner.Check` against the committed rules.
+**`CheckAdrConformance` is read-only.** Whether `AdrRulesStore` is set decides where the rules come from, and the target logs which source it used:
 
-> **Empty means green on the integrated path.** `FindingsAdrRulesClient.FetchActive` returns an empty list on a 404. With nothing to check, `CheckFetched` produces no verdicts, and the run passes. Make sure the project has a ruleset in findings before relying on that path as a gate.
+- **No store:** `ConformanceRunner.Check` against the committed rules.
+- **Store, endpoint and `FindingsIngestSecret` all set:** it fetches the active rule-set from tamp-findings (`GET /projects/self/adr-ruleset`) and runs `ConformanceRunner.CheckFetched`. That path has no local rule files and no staleness check, because findings is the source of truth.
+- **Store set but the endpoint or token missing:** a configuration error, recorded as one `unknown` verdict with rule id `findings-misconfigured` naming what's missing. It never falls back to the committed rules.
+
+**A gate that can't see its rules never passes.** A run that produces no verdicts — a findings 404, an empty active set, no ADRs, or ADRs with no rules — records one `unknown` with ADR ref `*` and rule id `rules-missing`, naming the endpoint and HTTP status where there is one. Like `findings-misconfigured`, it blocks when `Enforcing` and is only reported when advisory. Before 0.6.0 such a run passed ([tamp-conformance#30](https://github.com/tamp-build/tamp-conformance/issues/30), [#34](https://github.com/tamp-build/tamp-conformance/issues/34)).
 
 To publish rules to findings, use `FindingsAdrRulesClient.PushGeneration(endpoint, ingestToken, extractionModelId, rules)`. It replaces the whole set; rules absent from the push are retired. Pushed rules default to `reviewStatus` `Draft`. Whether a Draft rule may block is findings-side policy, not something this package decides.
 
@@ -148,7 +152,7 @@ Reverse examination has no target. Call `ReverseExamination.Detect(repoRoot, fil
 - the rule's Zero-Trust / mandate overlay (`ztPillar`, `ztFunction`, `ztStage`, `mandateId`)
 - a `Provenance` record
 
-The runner fills `Provenance.CommitSha`, `RulesSha` (the rule-set's `SourceSha`) and `Method`. At this release it does **not** populate `Provenance.ModelId` for semantic verdicts. Reverse examination emits `diagnostic.emitted` at level `note` with rule id `undocumented-decision:<kind>`.
+The runner fills `Provenance.CommitSha`, `RulesSha` (the rule-set's `SourceSha`) and `Method`. Semantic and verify verdicts also carry `ModelId` (the adapter's id, e.g. `anthropic/claude-opus-5-5`), and verdicts that went through the verify pass carry `VerifyVerdict`: `fail` when it confirmed the violation, `not-confirmed` or `unparseable` when it didn't. tamp-findings reads a `verifyVerdict` equal to the verdict as confirmed and a different one as disputed. Both fields arrived in 0.6.0. Reverse examination emits `diagnostic.emitted` at level `note` with rule id `undocumented-decision:<kind>`.
 
 These events go to the build's canonical event stream (`--events <path>` / `TAMP_EVENTS`). Called outside a running build, the emit is a no-op.
 
@@ -162,7 +166,7 @@ These events go to the build's canonical event stream (`--events <path>` / `TAMP
 |---|---|---|
 | `FindingsEvidenceClient.PostNdjson` / `PostEventsFile` | `POST /ingest/conformance` | The NDJSON event stream — findings keeps `conformance.evaluated` and skips the rest |
 | `FindingsDiagnosticsClient.PostNdjson` | `POST /ingest/diagnostics` | Reverse-examination notes — advisory, never gated |
-| `FindingsAdrRulesClient.PushGeneration` / `FetchActive` | `POST /projects/self/adr-rules`, `GET /projects/self/adr-ruleset` | Rule sets |
+| `FindingsAdrRulesClient.PushGeneration` / `FetchActive` / `FetchRuleset` | `POST /projects/self/adr-rules`, `GET /projects/self/adr-ruleset` | Rule sets |
 
 **Token usage** is opt-in. The built-in extractor, evaluator and detector call `Complete`, which does not report usage. To count tokens, call `CompleteWithUsage` and feed a `UsageAccumulator` (rolled up per capability and model id). `ModelPricing.Default` estimates cost and returns `null` for a model it does not know.
 

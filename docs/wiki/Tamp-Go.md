@@ -98,7 +98,7 @@ Go.Build(GoBin, s => s
 
 `Go.GetModulePath(AbsolutePath)` and `Go.GetGoDirective(AbsolutePath)` are minimal, **read-only** parsers for discovery — deriving a module path, or the minimum language version for conditional build logic. They do not shell out to `go mod edit` and there is no writer.
 
-- `GetModulePath` returns the `module` directive's value; it strips a trailing `//` comment and surrounding quotes (`module "example.com/foo"` → `example.com/foo`).
+- `GetModulePath` returns the `module` directive's value; it strips a trailing `//` comment and surrounding quotes (`module "example.com/foo"` → `example.com/foo`). It reads the block form (`module (` … `)`) too; before 0.2.1 that returned `null` ([tamp-go#4](https://github.com/tamp-build/tamp-go/issues/4)).
 - `GetGoDirective` returns the `go` directive's value as written (`1.23`, `1.23.4`). It only matches when the token after `go` starts with a digit, so a module path like `example.com/go-thing` is never mistaken for it.
 - Both return `null` when the file does not exist or the directive is absent, and throw `ArgumentNullException` for a null path.
 
@@ -166,7 +166,7 @@ CommandPlan BuildFor(string goos, string goarch) =>
 dotnet add package Tamp.Go
 ```
 
-Tamp.Go 0.2.0 multi-targets `net10.0;net11.0`. If your build script targets `net8.0` or `net9.0`, stay on 0.1.0.
+Tamp.Go 0.2.0 and later multi-target `net10.0;net11.0`. If your build script targets `net8.0` or `net9.0`, stay on 0.1.0.
 
 ## See also
 
