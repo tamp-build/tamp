@@ -12,7 +12,7 @@ namespace Tamp;
 /// <para>
 /// <b>Identity.</b> <see cref="SpanId"/> / <see cref="ParentSpanId"/> live in the
 /// envelope so the NDJSON and OTLP projections agree on span identity (and an
-/// agent can correlate to a beacon trace). <see cref="TraceId"/> is the build's
+/// agent can correlate to an OTLP trace). <see cref="TraceId"/> is the build's
 /// <see cref="BuildId"/> reused (a 32-hex GUID), giving one trace per build; the
 /// TAM-218 cross-batch reconcile still keys on <c>(project, traceId)</c>.
 /// </para>

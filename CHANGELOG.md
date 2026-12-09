@@ -8,6 +8,10 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
 
 ## [Unreleased]
 
+### Documentation
+
+- **`tamp-beacon` is retired** ([ADR 0028](docs/adr/0028-retire-tamp-beacon.md)). The README, wiki, security-chain notes and four source comments no longer point at it. Nothing in Tamp ever depended on beacon at runtime: ADR-0018 telemetry is plain OpenTelemetry and goes to whatever OTLP endpoint `OTEL_EXPORTER_OTLP_ENDPOINT` names. Build status and build statistics are moving into `tamp-findings`.
+
 ## [1.21.1] - 2026-12-03 - `tamp init` scaffolds a build project with nullable and implicit usings on
 
 ### Fixed

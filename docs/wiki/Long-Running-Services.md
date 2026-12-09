@@ -173,7 +173,7 @@ handles that.
 The full wire contract is in
 [docs/agent-first.md](https://github.com/tamp-build/tamp/blob/main/docs/agent-first.md#long-running-services);
 `cancelled` is also an [ADR 0018](https://github.com/tamp-build/tamp/blob/main/docs/adr/0018-diagnostics-emission-contract.md)
-outcome, so it shows up in `tamp-beacon` and any OTel pipeline.
+outcome, so it shows up in any OTel pipeline.
 
 ---
 

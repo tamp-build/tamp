@@ -18,7 +18,7 @@ namespace Tamp.Security.Pipeline;
 /// <para>
 /// <strong>Stability contract.</strong> Metric names + tag keys are public contract
 /// once shipped. Changes are breaking and require coordination with consumers
-/// (tamp-beacon dashboards, tamp.findings counter rings, custom OTel pipelines).
+/// (tamp.findings counter rings, OTel dashboards, custom OTel pipelines).
 /// </para>
 /// <para>
 /// <strong>Counter semantics.</strong> Each emit adds the count of items observed

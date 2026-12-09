@@ -3,7 +3,7 @@ namespace Tamp.Sarif;
 /// <summary>
 /// Implemented by anything that produces SARIF findings — SAST wrappers
 /// (OpenGrep, Trivy), IaC scanners (Checkov), secret scanners (gitleaks),
-/// and so on. Sinks (DefectDojo, console reporters, beacon telemetry)
+/// and so on. Sinks (DefectDojo, console reporters, tamp-findings)
 /// consume <see cref="SarifLog"/> and never depend on the concrete source.
 /// </summary>
 public interface IFindingSource

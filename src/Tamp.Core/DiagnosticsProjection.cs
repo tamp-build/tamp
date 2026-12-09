@@ -8,8 +8,8 @@ namespace Tamp;
 /// each scope's facts once and co-renders two projections from them: the lean
 /// canonical <see cref="BuildEvent"/> stream (agent-facing) and — here — the rich
 /// ADR-0018 <see cref="ActivitySource"/> spans + <see cref="System.Diagnostics.Metrics.Meter"/>
-/// records (beacon-facing). This keeps the two contracts from drifting without
-/// forcing beacon's per-target resource metrics onto the agent event stream (D1).
+/// records (OTel-facing). This keeps the two contracts from drifting without
+/// forcing the per-target resource metrics onto the agent event stream (D1).
 /// </summary>
 /// <remarks>
 /// Moved verbatim out of the executor's hot loop; the frozen ADR-0018 contract
