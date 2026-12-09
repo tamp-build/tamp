@@ -22,7 +22,7 @@ using FindingsIngest;
 //   FINDINGS_URL        default https://tamp-findings.brewingcoder.com
 //   FINDINGS_TOKEN      required (prj_/cli_ scoped to tamp-core)
 //   FINDINGS_PROJECT_ID default 44f1f80c-976f-4233-89fc-64a6de33520b (tamp-core) — used by `gate`
-//   TAMP_CLIENT/PROJECT/COMPONENT   default Tamp / tamp-core / tamp-core
+//   TAMP_CLIENT/PROJECT/COMPONENT   default tamp-build / tamp-core / tamp-core
 //   TAMP_VERSION        default 0.0.0
 //   TAMP_COMMIT         default `git rev-parse HEAD`
 //   TAMP_BRANCH         default `git rev-parse --abbrev-ref HEAD`
@@ -68,7 +68,7 @@ if (token.Length == 0) { await Console.Error.WriteLineAsync("FATAL: FINDINGS_TOK
 var projectId = Env("FINDINGS_PROJECT_ID", "44f1f80c-976f-4233-89fc-64a6de33520b");
 var repoRoot = Env("REPO_ROOT", Directory.GetCurrentDirectory());
 
-var client = Env("TAMP_CLIENT", "Tamp");
+var client = Env("TAMP_CLIENT", "tamp-build");
 var project = Env("TAMP_PROJECT", "tamp-core");
 var component = Env("TAMP_COMPONENT", "tamp-core");
 var version = Env("TAMP_VERSION", "0.0.0");
@@ -265,9 +265,14 @@ async Task<int> IngestAsync()
         var fetched = rules.FetchActive(url, token);
         var result = ConformanceRunner.CheckFetched(fetched, opts, null);
         var by = result.Results.GroupBy(r => r.Verdict).ToDictionary(g => g.Key, g => g.Count());
-        var ndjson = BuildConformanceNdjson(result, commit);
-        var (code, resp) = await PostStringAsync("/ingest/conformance", ndjson, "application/x-ndjson");
-        if (code is 200 or 201) Console.WriteLine($"CONFORM  → {result.Results.Count} verdicts (pass={by.GetValueOrDefault("pass")} fail={by.GetValueOrDefault("fail")} unknown={by.GetValueOrDefault("unknown")}) → {Trunc(resp)}");
+        // No active ADR rules means no verdicts, and findings rejects an empty body with 400 "no events in
+        // body". That is not an error: there was nothing to check. Every nightly failed this way from
+        // 2026-11-13, after the project's rules were retired, and the steps after ingest never ran.
+        var (code, resp) = result.Results.Count == 0
+            ? (0, "")
+            : await PostStringAsync("/ingest/conformance", BuildConformanceNdjson(result, commit), "application/x-ndjson");
+        if (result.Results.Count == 0) Console.WriteLine($"CONFORM  – no active ADR rules ({fetched.Count} fetched), nothing to post");
+        else if (code is 200 or 201) Console.WriteLine($"CONFORM  → {result.Results.Count} verdicts (pass={by.GetValueOrDefault("pass")} fail={by.GetValueOrDefault("fail")} unknown={by.GetValueOrDefault("unknown")}) → {Trunc(resp)}");
         else { await Console.Error.WriteLineAsync($"CONFORM  ✗ {code} {Trunc(resp)}"); errors++; }
 
         // Surface each non-pass verdict in the log — the summary count alone ("fail=10") doesn't say
