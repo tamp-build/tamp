@@ -238,17 +238,20 @@ jobs:
           REPO_ROOT: ${{ github.workspace }}
         run: dotnet run --project tools/findings-ingest/FindingsIngest.csproj -c Release -- ingest
 
+      # The four steps below run even when Ingest fails (`!cancelled()`). They are independent evidence, and
+      # gating them on Ingest left tamp-core's quality gate and analysis coverage Unknown from 2026-11-13
+      # to 2026-12-08, while Ingest failed on an empty conformance post. The job still fails.
       # Local Roslyn/SonarAnalyzer SARIF for the quality lane (best-effort — the quality step
       # degrades to SonarCloud-only if this doesn't produce SARIFs).
       - name: Roslyn SARIF (semantic SAST, for quality lane)
-        if: env.SKIP != '1'
+        if: ${{ !cancelled() && env.SKIP != '1' }}
         continue-on-error: true
         run: dotnet run --project build/Build.csproj -c Release -- SecurityScanRoslyn
 
       # Quality + SAST lane (ADR 0006): both sources (live SonarCloud + local Roslyn) + quality-gate
       # verdict + analysis-coverage, emitted inline so they share this build's commit. Best-effort.
       - name: Quality → findings
-        if: env.SKIP != '1'
+        if: ${{ !cancelled() && env.SKIP != '1' }}
         continue-on-error: true
         env:
           TAMP_COMMIT: ${{ github.sha }}
@@ -266,7 +269,7 @@ jobs:
       # an optional POSTURE_TOKEN secret (a fine-grained PAT or GitHub App token). Without it, those checks
       # report `unknown`.
       - name: Posture → findings (TAM-290, non-failing)
-        if: env.SKIP != '1'
+        if: ${{ !cancelled() && env.SKIP != '1' }}
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.POSTURE_TOKEN || github.token }}
@@ -274,7 +277,7 @@ jobs:
         run: dotnet run --project tools/findings-ingest/FindingsIngest.csproj -c Release -- posture
 
       - name: Ship-gate report (non-failing)
-        if: env.SKIP != '1'
+        if: ${{ !cancelled() && env.SKIP != '1' }}
         continue-on-error: true
         env:
           TAMP_COMMIT: ${{ github.sha }}
