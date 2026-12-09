@@ -1,0 +1,272 @@
+name: Satellite nightly (reusable)
+
+# The nightly every tamp-build satellite calls (tamp-findings onboarding, batch 1 onward). One job:
+#
+#   1. the full SonarCloud scan through the repo's own `Sonar` target (build + tests + OpenCover coverage),
+#      exactly what each satellite's nightly ran before;
+#   2. evidence for the Tamp Standard gates: CycloneDX SBOM, grype CVE match, trufflehog secrets;
+#   3. posts to tamp-findings with tools/findings-ingest from this repo: SBOM, CVEs, secrets, tests,
+#      coverage and scan receipts (`ingest`, which reads everything back and fails if it did not land),
+#      SonarCloud findings + quality gate + analysis coverage (`quality`), and the Sonar run's own
+#      Tamp event stream (`build-run`).
+#
+# Every lane is independent: each step is continue-on-error and the last step fails the job if any lane
+# failed, so one broken lane never hides the others. Without a FINDINGS_TOKEN the posting lanes are skipped,
+# not failed, so a repo that is not onboarded yet still gets its Sonar scan.
+#
+# Callers pin this file AND the tool to the same tamp commit:
+#
+#   jobs:
+#     nightly:
+#       uses: tamp-build/tamp/.github/workflows/satellite-nightly.yml@<sha>
+#       with:
+#         tamp-ref: <sha>          # same sha: the findings-ingest tool comes from it
+#       secrets:
+#         SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+#         FINDINGS_TOKEN: ${{ secrets.FINDINGS_TOKEN }}
+
+on:
+  workflow_call:
+    inputs:
+      tamp-ref:
+        description: tamp commit to take tools/findings-ingest from. Use the sha this workflow is pinned to.
+        required: true
+        type: string
+      project:
+        description: tamp-findings project name. Defaults to the repository name.
+        required: false
+        type: string
+        default: ''
+    secrets:
+      SONAR_TOKEN:
+        required: true
+      FINDINGS_TOKEN:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  nightly:
+    name: SonarCloud scan + findings evidence
+    runs-on: ubuntu-latest
+    env:
+      DOTNET_NOLOGO: '1'
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_SKIP_FIRST_TIME_EXPERIENCE: '1'
+      # Satellites default Tamp*Mode to `project` locally (sibling-clone ProjectReferences that do not exist
+      # on a runner). Every mode is set; a mode for an unused dependency is inert.
+      TampCoreMode: package
+      TampHttpMode: package
+      TampNetCliMode: package
+      TampHeftMode: package
+      TampCargoMode: package
+      TampAzureCliMode: package
+      TampAdoRestMode: package
+      # tamp-findings identity: client tamp-build; project = component = the repo name (TAMP_PROJECT and
+      # TAMP_COMPONENT are set in "Resolve version and identity": a scheduled run's event payload carries no
+      # repository object, so the name comes from GITHUB_REPOSITORY).
+      FINDINGS_URL: https://tamp-findings.brewingcoder.com
+      TAMP_CLIENT: tamp-build
+      TAMP_COMMIT: ${{ github.sha }}
+      TAMP_BRANCH: ${{ github.ref_name }}
+      TAMP_CONFORMANCE: '0'
+      REPO_ROOT: ${{ github.workspace }}
+      EVIDENCE_DIR: ${{ github.workspace }}/artifacts/evidence
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history so SonarCloud can attribute new code and blame.
+          fetch-depth: 0
+
+      - name: Checkout tamp (findings-ingest tool)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: tamp-build/tamp
+          ref: ${{ inputs.tamp-ref }}
+          path: _tamp
+          fetch-depth: 1
+          persist-credentials: false
+
+      # Out of the workspace, so the satellite's Directory.Build.props never applies to the tool and no scan
+      # (Sonar, trufflehog) sees tamp's files.
+      - name: Move the tool out of the workspace
+        run: mv _tamp "$RUNNER_TEMP/tamp"
+
+      - name: Set up JDK 21
+        # The SonarScanner for .NET runs on the JVM (SonarQube Cloud recommends 21).
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up .NET SDKs
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: |
+            10.0.x
+            11.0.x
+
+      - name: NuGet cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj', '**/Directory.Packages.props') }}
+          restore-keys: |
+            nuget-${{ runner.os }}-
+
+      - name: Install .NET tools (SonarScanner, CycloneDX, ReportGenerator)
+        run: |
+          dotnet tool install --global dotnet-sonarscanner --version 10.4.1
+          dotnet tool install --global CycloneDX --version 6.2.0
+          dotnet tool install --global dotnet-reportgenerator-globaltool --version 5.5.1
+          echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
+
+      - name: Resolve version and identity
+        env:
+          PROJECT_INPUT: ${{ inputs.project }}
+        run: |
+          repo="${GITHUB_REPOSITORY#*/}"
+          project="${PROJECT_INPUT:-$repo}"
+          {
+            echo "TAMP_PROJECT=$project"
+            echo "TAMP_COMPONENT=$project"
+            echo "SONAR_PROJECT_KEY=tamp-build_$repo"
+          } >> "$GITHUB_ENV"
+          base=$(grep -oE '<Version>[^<]+' Directory.Build.props | head -1 | sed 's/<Version>//')
+          echo "TAMP_VERSION=${base:-0.0.0}+$(git rev-parse --short=7 HEAD)" >> "$GITHUB_ENV"
+          echo "SOLUTION=$(ls ./*.slnx ./*.sln 2>/dev/null | head -1)" >> "$GITHUB_ENV"
+          mkdir -p "$EVIDENCE_DIR"
+
+      # Dogfood: tamp drives the scan. SonarBegin -> Compile -> Test (all TFMs, trx + OpenCover coverage under
+      # artifacts/test-results) -> SonarEnd. Its event stream becomes the build run posted to findings.
+      - name: SonarCloud scan
+        id: sonar
+        continue-on-error: true
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          TAMP_EVENTS: ${{ runner.temp }}/tamp-events/1-sonar.ndjson
+        run: dotnet run --project build -- Sonar
+
+      - name: Evidence — tests + coverage
+        id: tests
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          mkdir -p "$EVIDENCE_DIR/trx" "$EVIDENCE_DIR/coverage"
+          find artifacts/test-results -name '*.trx' -exec cp --backup=numbered {} "$EVIDENCE_DIR/trx/" \;
+          reportgenerator "-reports:artifacts/test-results/**/coverage.opencover.xml" "-targetdir:$EVIDENCE_DIR/coverage" "-reporttypes:Cobertura"
+
+      - name: Evidence — SBOM (CycloneDX)
+        id: sbom
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: dotnet CycloneDX "$SOLUTION" --output "$EVIDENCE_DIR" --filename sbom.cdx.json --output-format Json
+
+      # Pinned version + HTTPS-only + checksum verify — never execute an unverified binary.
+      - name: Evidence — CVEs (grype)
+        id: sca
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        env:
+          GRYPE_VERSION: '0.119.0'
+        run: |
+          set -euo pipefail
+          base="https://github.com/anchore/grype/releases/download/v${GRYPE_VERSION}"
+          tarball="grype_${GRYPE_VERSION}_linux_amd64.tar.gz"
+          cd "$RUNNER_TEMP"
+          curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --retry-delay 2 -o "$tarball" "${base}/${tarball}"
+          curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --retry-delay 2 -o grype_checksums.txt "${base}/grype_${GRYPE_VERSION}_checksums.txt"
+          grep " ${tarball}\$" grype_checksums.txt | sha256sum -c -
+          tar -xzf "$tarball" grype
+          ./grype "sbom:$EVIDENCE_DIR/sbom.cdx.json" -o json --file "$EVIDENCE_DIR/grype.json"
+
+      - name: Evidence — secrets (trufflehog; fails on VERIFIED secrets)
+        id: secrets
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        env:
+          TRUFFLEHOG_VERSION: '3.97.9'
+        run: |
+          set -euo pipefail
+          base="https://github.com/trufflesecurity/trufflehog/releases/download/v${TRUFFLEHOG_VERSION}"
+          tarball="trufflehog_${TRUFFLEHOG_VERSION}_linux_amd64.tar.gz"
+          (cd "$RUNNER_TEMP" \
+            && curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --retry-delay 2 -o "$tarball" "${base}/${tarball}" \
+            && curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --retry-delay 2 -o th_checksums.txt "${base}/trufflehog_${TRUFFLEHOG_VERSION}_checksums.txt" \
+            && grep " ${tarball}\$" th_checksums.txt | sha256sum -c - \
+            && tar -xzf "$tarball" trufflehog)
+          "$RUNNER_TEMP/trufflehog" filesystem . --json --no-update > "$RUNNER_TEMP/trufflehog.json" 2>/dev/null || true
+          mv "$RUNNER_TEMP/trufflehog.json" "$EVIDENCE_DIR/trufflehog.json"
+          if grep -q '"Verified":true' "$EVIDENCE_DIR/trufflehog.json"; then
+            echo "::error::trufflehog found VERIFIED secrets"; exit 1
+          fi
+
+      - name: Check for a findings token
+        id: token
+        if: ${{ !cancelled() }}
+        env:
+          FINDINGS_TOKEN: ${{ secrets.FINDINGS_TOKEN }}
+        run: |
+          if [ -z "$FINDINGS_TOKEN" ]; then
+            echo "::warning::FINDINGS_TOKEN is not available to this repo: skipping the tamp-findings lanes."
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build the findings-ingest tool
+        id: tool
+        if: ${{ !cancelled() && steps.token.outputs.present == 'true' }}
+        continue-on-error: true
+        working-directory: ${{ runner.temp }}/tamp
+        run: dotnet build tools/findings-ingest/FindingsIngest.csproj -c Release
+
+      - name: Ingest → findings (SBOM, CVEs, secrets, tests, coverage; read back)
+        id: ingest
+        if: ${{ !cancelled() && steps.tool.outcome == 'success' }}
+        continue-on-error: true
+        env:
+          FINDINGS_TOKEN: ${{ secrets.FINDINGS_TOKEN }}
+        run: dotnet run --no-build --project "$RUNNER_TEMP/tamp/tools/findings-ingest/FindingsIngest.csproj" -c Release -- ingest
+
+      - name: Quality → findings (SonarCloud findings, quality gate, analysis coverage)
+        id: quality
+        if: ${{ !cancelled() && steps.tool.outcome == 'success' }}
+        continue-on-error: true
+        env:
+          FINDINGS_TOKEN: ${{ secrets.FINDINGS_TOKEN }}
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: dotnet run --no-build --project "$RUNNER_TEMP/tamp/tools/findings-ingest/FindingsIngest.csproj" -c Release -- quality
+
+      - name: Build runs → findings
+        id: buildrun
+        if: ${{ !cancelled() && steps.tool.outcome == 'success' }}
+        continue-on-error: true
+        env:
+          FINDINGS_TOKEN: ${{ secrets.FINDINGS_TOKEN }}
+          TAMP_EVENTS_DIR: ${{ runner.temp }}/tamp-events
+        run: dotnet run --no-build --project "$RUNNER_TEMP/tamp/tools/findings-ingest/FindingsIngest.csproj" -c Release -- build-run
+
+      - name: Fail if any lane failed
+        if: ${{ !cancelled() }}
+        env:
+          OUTCOMES: >-
+            sonar=${{ steps.sonar.outcome }}
+            tests=${{ steps.tests.outcome }}
+            sbom=${{ steps.sbom.outcome }}
+            sca=${{ steps.sca.outcome }}
+            secrets=${{ steps.secrets.outcome }}
+            tool=${{ steps.tool.outcome }}
+            ingest=${{ steps.ingest.outcome }}
+            quality=${{ steps.quality.outcome }}
+            buildrun=${{ steps.buildrun.outcome }}
+        run: |
+          failed=""
+          for o in $OUTCOMES; do
+            case "$o" in *=failure) failed="$failed ${o%=failure}";; esac
+          done
+          echo "lanes: $OUTCOMES"
+          if [ -n "$failed" ]; then echo "::error::failed lanes:$failed"; exit 1; fi

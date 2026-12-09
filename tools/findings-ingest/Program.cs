@@ -28,6 +28,8 @@ using FindingsIngest;
 //   TAMP_BRANCH         default `git rev-parse --abbrev-ref HEAD`
 //   EVIDENCE_DIR        default ./artifacts/evidence (sbom.cdx.json, opengrep.sarif, coverage cobertura, trx/**)
 //   REPO_ROOT           default cwd (conformance scans this tree)
+//   TAMP_CONFORMANCE    default 1; 0 skips the conformance lane and its usage report (repos with no ADR rules)
+//   TAMP_EVENTS_DIR     build-run: directory of Tamp --events NDJSON files to post
 //   TAMP_VERIFY         default 1; set 0 to skip the post-then-verify read-back
 
 static string Env(string k, string d = "") => Environment.GetEnvironmentVariable(k) is { Length: > 0 } v ? v : d;
@@ -230,19 +232,29 @@ async Task<int> IngestAsync()
         catch (Exception ex) { await Console.Error.WriteLineAsync($"SAST     ✗ {Trunc(ex.Message)}"); errors++; }
     else await Console.Error.WriteLineAsync($"SAST     ⚠ missing {sastPath}");
 
-    // 3) Secrets (trufflehog — record the scan ran; verified secrets fail the workflow step upstream)
-    try
-    {
-        var r = await RetryOnExAsync(() => ingest.PostFindingsAsync(new FindingsIngestRequest
+    // 3) Secrets (trufflehog). Only a scan that actually ran and found no verified secret may be recorded as
+    // "scanned clean": the empty findings batch and the receipt are what findings reads as clean. A missing
+    // trufflehog.json means the scan never ran (download or verify failed), so nothing is posted. Verified
+    // secrets already fail the workflow step upstream; posting a clean receipt beside them would contradict it.
+    var secretsPath = Path.Combine(evidence, "trufflehog.json");
+    var verifiedSecrets = File.Exists(secretsPath)
+        ? File.ReadLines(secretsPath).Count(l => l.Contains("\"Verified\":true", StringComparison.Ordinal))
+        : -1;
+    if (verifiedSecrets < 0) await Console.Error.WriteLineAsync($"SECRETS  ⚠ missing {secretsPath}: the scan did not run, nothing posted");
+    else if (verifiedSecrets > 0) { await Console.Error.WriteLineAsync($"SECRETS  ✗ {verifiedSecrets} VERIFIED secret(s): not recording a clean scan"); errors++; }
+    else
+        try
         {
-            Client = client, Project = project, Component = component, ComponentKind = "solution",
-            Version = version, CommitSha = commit, Branch = branch,
-            Scanner = ScannerKind.TruffleHog, Findings = Array.Empty<IngestFinding>(),
-        }), "SECRETS");
-        Console.WriteLine($"SECRETS  → cv={r.ComponentVersionId} inserted={r.FindingsInserted} closed={r.FindingsClosed} (trufflehog)");
-        receipts.Add(Receipt(ScannerKind.TruffleHog, "trufflehog", "3.x", 0));
-    }
-    catch (Exception ex) { await Console.Error.WriteLineAsync($"SECRETS  ✗ {Trunc(ex.Message)}"); errors++; }
+            var r = await RetryOnExAsync(() => ingest.PostFindingsAsync(new FindingsIngestRequest
+            {
+                Client = client, Project = project, Component = component, ComponentKind = "solution",
+                Version = version, CommitSha = commit, Branch = branch,
+                Scanner = ScannerKind.TruffleHog, Findings = Array.Empty<IngestFinding>(),
+            }), "SECRETS");
+            Console.WriteLine($"SECRETS  → cv={r.ComponentVersionId} inserted={r.FindingsInserted} closed={r.FindingsClosed} (trufflehog)");
+            receipts.Add(Receipt(ScannerKind.TruffleHog, "trufflehog", "3.x", 0));
+        }
+        catch (Exception ex) { await Console.Error.WriteLineAsync($"SECRETS  ✗ {Trunc(ex.Message)}"); errors++; }
 
     // 4) Coverage (raw cobertura → /ingest/coverage/raw)
     var covPath = FirstExisting(
@@ -299,8 +311,11 @@ async Task<int> IngestAsync()
     else if (sbomSnapshotId is null) await Console.Error.WriteLineAsync("SCA      ⚠ no SBOM snapshot id — skipping vuln upsert");
     else await Console.Error.WriteLineAsync($"SCA      ⚠ missing {grypePath} — no SCA scan to ingest");
 
-    // 6) Conformance — fetch authoritative ruleset from findings, evaluate HEAD (deterministic), forward
-    try
+    // 6) Conformance — fetch authoritative ruleset from findings, evaluate HEAD (deterministic), forward.
+    // TAMP_CONFORMANCE=0 turns this lane and its usage report (step 8) off, for repos with no ADR rules.
+    var conformance = Env("TAMP_CONFORMANCE", "1") != "0";
+    if (!conformance) Console.WriteLine("CONFORM  – disabled (TAMP_CONFORMANCE=0)");
+    else try
     {
         var opts = new ConformanceOptions { RepoRoot = AbsolutePath.Create(repoRoot), CommitSha = commit, Enforcing = false };
         using var rules = new FindingsAdrRulesClient();
@@ -348,7 +363,7 @@ async Task<int> IngestAsync()
     // 8) Scan token usage — the deterministic conformance check spends NO model tokens, but we
     // report it (empty usage set) so the Costs page shows "scanned, 0 tokens" not a blank. Real
     // token cost lives in rule GENERATION (the `generate` command), reported there.
-    try
+    if (conformance) try
     {
         await PostScanUsageAsync(Array.Empty<object>());
         Console.WriteLine("USAGE    → scan-usage reported (0 model tokens — conformance check is deterministic)");
@@ -478,7 +493,18 @@ async Task<int> QualityAsync()
             if (gc is 200 or 201) Console.WriteLine($"QUAL-GATE→ status={gate.Status} → {Trunc(gr)}");
             else { await Console.Error.WriteLineAsync($"QUAL-GATE✗ {gc} {Trunc(gr)}"); errors++; }
 
-            coverageContribs.Add(new CoverageContribution("sonarqube", sonarFindings.Select(f => f.FilePath).Distinct().ToArray()));
+            // Analysis coverage: every file SonarCloud INDEXED was analyzed, findings or not. Crediting only the
+            // files that carry a finding made a clean repo read 0% analyzed (and tamp-core's .mjs tooling read as
+            // a javascript gap). Fall back to the finding paths only if the index cannot be read.
+            var analyzed = sonarFindings.Select(f => f.FilePath).Where(p => !string.IsNullOrEmpty(p)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                var indexed = await SonarIndexedFilesAsync(sonarHttp, sonarUrl, sonarToken, projectKey, sonarBranch);
+                analyzed.UnionWith(indexed);
+                Console.WriteLine($"QUAL-IDX → {indexed.Count} files indexed by SonarCloud (branch {sonarBranch})");
+            }
+            catch (Exception ex) { await Console.Error.WriteLineAsync($"QUAL-IDX ⚠ could not read SonarCloud's file index ({Trunc(ex.Message)}); crediting finding paths only"); }
+            coverageContribs.Add(new CoverageContribution("sonarqube", analyzed.ToArray()));
         }
         catch (Exception ex) { await Console.Error.WriteLineAsync($"QUAL-SQ  ✗ {Trunc(ex.Message)}"); errors++; }
     else await Console.Error.WriteLineAsync("QUAL-SQ  ⚠ SONAR_TOKEN not set — skipping SonarCloud quality lane");
@@ -522,6 +548,29 @@ async Task<int> QualityAsync()
 
     Console.WriteLine(errors == 0 ? "\nQuality lane complete ✅" : $"\nQuality lane completed with {errors} error(s) ⚠");
     return errors == 0 ? 0 : 1;
+}
+
+// Every file (source and test) SonarCloud indexed for the branch, as repo-relative paths.
+static async Task<List<string>> SonarIndexedFilesAsync(HttpClient http, string sonarUrl, string token, string projectKey, string branch)
+{
+    const int pageSize = 500;
+    var files = new List<string>();
+    for (var page = 1; page <= 200; page++)
+    {
+        var uri = $"{sonarUrl.TrimEnd('/')}/api/components/tree?component={Uri.EscapeDataString(projectKey)}"
+                + $"&branch={Uri.EscapeDataString(branch)}&qualifiers=FIL,UTS&ps={pageSize}&p={page}";
+        using var req = new HttpRequestMessage(HttpMethod.Get, uri);
+        req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+        using var resp = await http.SendAsync(req);
+        resp.EnsureSuccessStatusCode();
+        using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+        var comps = doc.RootElement.GetProperty("components");
+        foreach (var c in comps.EnumerateArray())
+            if (c.TryGetProperty("path", out var p) && p.GetString() is { Length: > 0 } path) files.Add(path);
+        var total = doc.RootElement.GetProperty("paging").GetProperty("total").GetInt32();
+        if (comps.GetArrayLength() == 0 || page * pageSize >= total) break;
+    }
+    return files;
 }
 
 // All compiled C# files (the Roslyn-analyzed set for coverage attribution), minus build/generated output.
