@@ -30,6 +30,7 @@ using FindingsIngest;
 //   REPO_ROOT           default cwd (conformance scans this tree)
 //   TAMP_CONFORMANCE    default 1; 0 skips the conformance lane and its usage report (repos with no ADR rules)
 //   TAMP_EVENTS_DIR     build-run: directory of Tamp --events NDJSON files to post
+//   TAMP_CI_RUN_URL     build-run: link to the CI run (https). Default on GitHub Actions: the Actions run URL
 //   TAMP_VERIFY         default 1; set 0 to skip the post-then-verify read-back
 
 static string Env(string k, string d = "") => Environment.GetEnvironmentVariable(k) is { Length: > 0 } v ? v : d;
@@ -149,10 +150,11 @@ async Task<int> BuildRunAsync()
     using var ingest = new TampIngestClient(new Uri(url), new Secret("ingest-token", token));
     try
     {
-        var resp = await RetryOnExAsync(() => ingest.PostBuildRunAsync(hier, body.ToString()), "BUILDRUN");
+        var ciRunUrl = CiRunUrl();
+        var resp = await RetryOnExAsync(() => ingest.PostBuildRunAsync(hier, body.ToString(), ciRunUrl), "BUILDRUN");
         Console.WriteLine($"BUILDRUN → {resp.Runs.Count} run(s) from {files.Length} file(s): {resp.LinesRead} lines read, {resp.LinesIgnored} ignored");
         foreach (var r in resp.Runs)
-            Console.WriteLine($"  {r.Status,-10} {r.Targets,3} target(s) {(r.DurationMs is { } ms ? $"{ms / 1000:0.0}s" : "-"),8}  run {r.RunId}{(r.Replaced ? " (replaced)" : "")}");
+            Console.WriteLine($"  {r.Status,-10} {r.Targets,3} target(s) {(r.DurationMs is { } ms ? $"{ms / 1000:0.0}s" : "-"),8}  run {r.RunId}{(r.Replaced ? " (replaced)" : "")}{(r.CiRunUrl is { } u ? $"  ci {u}" : "")}");
         return 0;
     }
     catch (Exception ex)
@@ -548,6 +550,20 @@ async Task<int> QualityAsync()
 
     Console.WriteLine(errors == 0 ? "\nQuality lane complete ✅" : $"\nQuality lane completed with {errors} error(s) ⚠");
     return errors == 0 ? 0 : 1;
+}
+
+// The CI run that produced the event streams: TAMP_CI_RUN_URL, else the GitHub Actions run (with its attempt, so a
+// re-run links to the attempt that posted). Null off CI; the client then sends no ciRunUrl at all.
+static string? CiRunUrl()
+{
+    var explicitUrl = Environment.GetEnvironmentVariable("TAMP_CI_RUN_URL");
+    if (!string.IsNullOrWhiteSpace(explicitUrl)) return explicitUrl;
+    var server = Environment.GetEnvironmentVariable("GITHUB_SERVER_URL");
+    var repo = Environment.GetEnvironmentVariable("GITHUB_REPOSITORY");
+    var runId = Environment.GetEnvironmentVariable("GITHUB_RUN_ID");
+    if (string.IsNullOrEmpty(server) || string.IsNullOrEmpty(repo) || string.IsNullOrEmpty(runId)) return null;
+    var attempt = Environment.GetEnvironmentVariable("GITHUB_RUN_ATTEMPT");
+    return $"{server.TrimEnd('/')}/{repo}/actions/runs/{runId}" + (string.IsNullOrEmpty(attempt) || attempt == "1" ? "" : $"/attempts/{attempt}");
 }
 
 // Every file (source and test) SonarCloud indexed for the branch, as repo-relative paths.
