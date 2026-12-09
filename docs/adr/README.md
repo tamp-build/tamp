@@ -25,6 +25,7 @@ ADRs are append-only. Don't edit an Accepted ADR's substance after the fact — 
 | 0015 | [Target framework strategy](0015-target-framework-strategy.md)                         | Accepted |
 | 0026 | [Satellite repositories for first-party tool wrappers](0026-satellite-repositories-for-wrappers.md) | Accepted |
 | 0027 | [Publish to nuget.org through trusted publishing (OIDC)](0027-nuget-trusted-publishing.md) | Proposed |
+| 0028 | [Retire tamp-beacon; build status and statistics move to tamp-findings](0028-retire-tamp-beacon.md) | Accepted |
 
 ADR numbers are stable and gap-allowed — they correspond 1:1 with the YouTrack tracking issues (`TAM-N`), so a deferred ADR keeps its slot until written.
 

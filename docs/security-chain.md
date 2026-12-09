@@ -340,7 +340,7 @@ reversal rationale:
 | **FPF flows raw end-to-end** | DT exports its Finding Packaging Format; DefectDojo ingests FPF as a known `scan_type`. No SARIF normalisation in the middle — preserves DT-specific suppression rationale. |
 | **`reimport-scan` is the default after the first push** | DefectDojo reconciles against the prior scan in the engagement: marks closed CVEs inactive, reactivates regressions, preserves triage notes. `import-scan` loses history. |
 | **DT analysis-complete uses `Polling.Until`, not webhooks** | Webhooks aren't testable from build runners. Polling is honest, observable, and bounded. |
-| **Beacon emits per-scan counts + durations only** | No per-finding events. High-cardinality cost; per-scan tags (tool, severity) are enough for trend dashboards. (Implementation pending — TAM-247.) |
+| **Telemetry emits per-scan counts + durations only** | No per-finding events. High-cardinality cost; per-scan tags (tool, severity) are enough for trend dashboards. (Implementation pending — TAM-247.) |
 
 ## Environment variables
 

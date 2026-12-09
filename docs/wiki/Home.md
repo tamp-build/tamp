@@ -48,7 +48,7 @@ This wiki is the developer-facing reference. The [main README](https://github.co
 
 - **[Logging & Verbosity](Logging-And-Verbosity)** — `LogLevel`, `--verbosity`, build summary table.
 - **[Failure Handling](Failure-Handling)** — `FailureMode`, `OnFailureOf`, `AssuredAfterFailure`, `OnlyWhen` vs `Requires`.
-- **ADR-0018 diagnostics emission contract** — `Tamp.Build` / `Tamp.Build.Targets` / `Tamp.Build.Commands` `ActivitySource`s plus the `Tamp.Build` `Meter` with counters and histograms covering builds / targets / commands / memory. Compatible with any OTel pipeline; `tamp-beacon` is the self-hostable receiver + dashboard. See [ADR 0018](https://github.com/tamp-build/tamp/blob/main/docs/adr/0018-diagnostics-emission-contract.md).
+- **ADR-0018 diagnostics emission contract** — `Tamp.Build` / `Tamp.Build.Targets` / `Tamp.Build.Commands` `ActivitySource`s plus the `Tamp.Build` `Meter` with counters and histograms covering builds / targets / commands / memory. Compatible with any OTel pipeline. (`tamp-beacon`, the former self-hosted receiver, was retired on 2026-12-09; see [ADR 0028](https://github.com/tamp-build/tamp/blob/main/docs/adr/0028-retire-tamp-beacon.md).) See [ADR 0018](https://github.com/tamp-build/tamp/blob/main/docs/adr/0018-diagnostics-emission-contract.md).
 
 ## Services and the agent channel
 

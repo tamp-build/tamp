@@ -1,5 +1,7 @@
 # `tamp-beacon` — v0.1.0 sketch (single-image OTel receiver + dashboard)
 
+> **Historical.** tamp-beacon was retired on 2026-12-09 ([ADR 0028](../adr/0028-retire-tamp-beacon.md)); the repository is archived. Kept as the design record.
+
 **Status:** directional sketch (TAM-128). Captures v0.1.0 scope and the extension points we leave reserved. Lives under `docs/sketches/` because the scope firms up only after v0.1.0 is in adopters' hands.
 
 **Predecessor work:** ADR 0018 (Tamp.Core 1.4.0) pinned what Tamp builds emit — three `ActivitySource`s + one `Meter` with ~80 tags. `tamp-beacon` consumes exactly that contract; no Core changes needed.
