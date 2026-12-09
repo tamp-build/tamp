@@ -143,6 +143,8 @@ jobs:
       # the wrapper shells out to `dotnet CycloneDX`.
       - name: SBOM (CycloneDX via Tamp.CycloneDx.V6)
         if: env.SKIP != '1'
+        env:
+          TAMP_EVENTS: ${{ runner.temp }}/tamp-events/1-sbom.ndjson
         run: |
           dotnet tool install --global CycloneDX --version 6.2.0
           export PATH="$PATH:$HOME/.dotnet/tools"
@@ -155,6 +157,7 @@ jobs:
         continue-on-error: true
         env:
           GRYPE_VERSION: '0.119.0'
+          TAMP_EVENTS: ${{ runner.temp }}/tamp-events/2-sca.ndjson
         run: |
           set -uo pipefail
           base="https://github.com/anchore/grype/releases/download/v${GRYPE_VERSION}"
@@ -180,6 +183,7 @@ jobs:
         continue-on-error: true
         env:
           OPENGREP_VERSION: '1.30.0'
+          TAMP_EVENTS: ${{ runner.temp }}/tamp-events/3-sast.ndjson
           OPENGREP_SHA256: '35779bdd72e92129c8df2a77f0c55e8c08356801ea92591ef32108d6b28d564c'
         run: |
           set -uo pipefail
@@ -246,6 +250,8 @@ jobs:
       - name: Roslyn SARIF (semantic SAST, for quality lane)
         if: ${{ !cancelled() && env.SKIP != '1' }}
         continue-on-error: true
+        env:
+          TAMP_EVENTS: ${{ runner.temp }}/tamp-events/4-roslyn.ndjson
         run: dotnet run --project build/Build.csproj -c Release -- SecurityScanRoslyn
 
       # Quality + SAST lane (ADR 0006): both sources (live SonarCloud + local Roslyn) + quality-gate
@@ -282,3 +288,14 @@ jobs:
         env:
           TAMP_COMMIT: ${{ github.sha }}
         run: dotnet run --project tools/findings-ingest/FindingsIngest.csproj -c Release -- gate
+
+      # Build runs (ADR 0028): status and per-target timings of every Tamp invocation above, from the event
+      # streams they wrote via TAMP_EVENTS. This is what tamp-beacon used to show. Non-failing.
+      - name: Build runs → findings (non-failing)
+        if: ${{ !cancelled() && env.SKIP != '1' }}
+        continue-on-error: true
+        env:
+          TAMP_COMMIT: ${{ github.sha }}
+          TAMP_BRANCH: ${{ github.ref_name }}
+          TAMP_EVENTS_DIR: ${{ runner.temp }}/tamp-events
+        run: dotnet run --project tools/findings-ingest/FindingsIngest.csproj -c Release -- build-run

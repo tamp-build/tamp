@@ -84,7 +84,8 @@ if (cmd == "ingest") return await IngestAsync();
 if (cmd == "quality") return await QualityAsync();
 if (cmd == "posture") return await PostureAsync();
 if (cmd == "generate") return await GenerateAsync();
-await Console.Error.WriteLineAsync($"unknown command '{cmd}' (expected: ingest | quality | posture | gate | generate)");
+if (cmd == "build-run") return await BuildRunAsync();
+await Console.Error.WriteLineAsync($"unknown command '{cmd}' (expected: ingest | quality | posture | gate | generate | build-run)");
 return 2;
 
 async Task<int> GateAsync()
@@ -116,6 +117,47 @@ async Task<int> GateAsync()
     if (blocking == 0) { Console.WriteLine("CLEAR TO SHIP ✅"); return 0; }
     await Console.Error.WriteLineAsync($"::error::BLOCKED — {blocking} gate(s) blocking (failed={failed}, unknown={unknown}). Refusing to ship.");
     return 1;
+}
+
+// build-run: post this workflow's own Tamp invocations (status + per-target timings) to findings, the role
+// tamp-beacon held before it was retired (ADR 0028). Each `dotnet run --project build/Build.csproj` step writes
+// its event stream to $TAMP_EVENTS_DIR/<name>.ndjson via TAMP_EVENTS; this concatenates every file into one
+// body (findings groups the lines by runId) and posts it onto the same build as `ingest`.
+async Task<int> BuildRunAsync()
+{
+    var dir = Env("TAMP_EVENTS_DIR", Path.Combine(Path.GetTempPath(), "tamp-events"));
+    var files = Directory.Exists(dir)
+        ? Directory.GetFiles(dir, "*.ndjson").OrderBy(f => f, StringComparer.Ordinal).ToArray()
+        : Array.Empty<string>();
+    var body = new StringBuilder();
+    foreach (var f in files)
+    {
+        var text = await File.ReadAllTextAsync(f);
+        if (string.IsNullOrWhiteSpace(text)) continue;
+        body.Append(text);
+        if (!text.EndsWith('\n')) body.Append('\n');
+    }
+    if (body.Length == 0) { Console.WriteLine($"BUILDRUN – no event streams in {dir}, nothing to post"); return 0; }
+
+    var hier = new IngestHierarchy
+    {
+        Client = client, Project = project, Component = component, ComponentKind = "solution",
+        Version = version, CommitSha = commit, Branch = branch,
+    };
+    using var ingest = new TampIngestClient(new Uri(url), new Secret("ingest-token", token));
+    try
+    {
+        var resp = await RetryOnExAsync(() => ingest.PostBuildRunAsync(hier, body.ToString()), "BUILDRUN");
+        Console.WriteLine($"BUILDRUN → {resp.Runs.Count} run(s) from {files.Length} file(s): {resp.LinesRead} lines read, {resp.LinesIgnored} ignored");
+        foreach (var r in resp.Runs)
+            Console.WriteLine($"  {r.Status,-10} {r.Targets,3} target(s) {(r.DurationMs is { } ms ? $"{ms / 1000:0.0}s" : "-"),8}  run {r.RunId}{(r.Replaced ? " (replaced)" : "")}");
+        return 0;
+    }
+    catch (Exception ex)
+    {
+        await Console.Error.WriteLineAsync($"BUILDRUN ✗ {Trunc(ex.Message)}");
+        return 1;
+    }
 }
 
 async Task<int> IngestAsync()
