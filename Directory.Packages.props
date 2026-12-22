@@ -47,7 +47,7 @@
   </ItemGroup>
 
   <ItemGroup Label="NUKE migration (ADR 0021): reads docs/nuke-migration/mapping.yaml">
-    <PackageVersion Include="YamlDotNet" Version="18.1.0" />
+    <PackageVersion Include="YamlDotNet" Version="18.1.2" />
   </ItemGroup>
 
   <ItemGroup Label="Security analyzers — Roslyn SARIF leg of Wave 1 chain (TAM-248). Activated per build via /p:IncludeSecurityAnalyzers=true; idle on default Compile.">
