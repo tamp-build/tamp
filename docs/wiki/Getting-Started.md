@@ -122,7 +122,7 @@ tamp init --template library              # pick a non-default template
 tamp init --template monorepo             # per-project Test fan-out
 tamp init --settings-style init           # wrapper settings as object initialisers, not fluent setters
 tamp init --solution path/to/Foo.slnx     # explicit solution (otherwise auto-detected)
-tamp init --tamp-version 1.21.1           # pin this Tamp version; skips the NuGet lookup
+tamp init --tamp-version 1.21.2           # pin this Tamp version; skips the NuGet lookup
 tamp init --dry-run                       # print would-write list; touch nothing
 tamp init --force                         # overwrite existing files
 tamp init --list-templates                # list templates from registered sources
