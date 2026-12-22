@@ -31,7 +31,7 @@ in December. The latest patch is 1.21.2, which moves `Tamp.Migrate` to YamlDotNe
 
 ## Next
 
-### NUKE → Tamp migration, out of preview
+### 1.22 — NUKE → Tamp migration, out of preview
 
 `tamp migrate nuke` shipped as a **preview** in 1.19.0: it rewrites the build class and the build
 project, and markers every site it will not touch. Taking it out of preview means closing the gap
@@ -42,8 +42,16 @@ guided migration ADR 0021 describes.
 - Plan of record: [ADR 0021](docs/adr/0021-nuke-to-tamp-migration.md) · Tracking: epic
   [#58](https://github.com/tamp-build/tamp/issues/58)
 
-*No minor slot is claimed for it yet — a slot's number is firm once it is listed here, so it gets one
-when the scope is settled.*
+The scope is settled as four pieces, tracked under the epic:
+
+- [#198](https://github.com/tamp-build/tamp/issues/198) — `--verify`: compile the result and report
+  **unflagged** errors, the "flagged, never guessed" contract metric.
+- [#199](https://github.com/tamp-build/tamp/issues/199) — `tamp mcp` tools `compile_diagnostics` and
+  `migration_status`, including the target-graph parity diff.
+- [#200](https://github.com/tamp-build/tamp/issues/200) — the agent playbook.
+- [#201](https://github.com/tamp-build/tamp/issues/201) — a second dogfood, on a `Nuke.Components` build.
+
+When all four land, the preview label comes off.
 
 ## Shipped milestones
 

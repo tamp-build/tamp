@@ -1,6 +1,6 @@
 # ADR 0021: NUKE → Tamp assisted migration
 
-**Status:** Accepted (2026-11-04; proposed 2026-09-27). Target: **1.19** (moved from 1.17 when Components + the attestation contract took that slot, then from 1.18 when long-running services took it; see [ROADMAP](../../ROADMAP.md) / [ADR 0022](0022-versioning-policy.md)). Tracking epic: [#58](https://github.com/tamp-build/tamp/issues/58). Depends on [ADR 0020](0020-tamp-components.md) (components, shipped in 1.17) for the component-mapping piece.
+**Status:** Accepted (2026-11-04; proposed 2026-09-27). Target: **1.19** (moved from 1.17 when Components + the attestation contract took that slot, then from 1.18 when long-running services took it; see [ROADMAP](../../ROADMAP.md) / [ADR 0022](0022-versioning-policy.md)). Tracking epic: [#58](https://github.com/tamp-build/tamp/issues/58). **Shipped as a preview in 1.19.0; out of preview targeted at 1.22** (#198–#201). Depends on [ADR 0020](0020-tamp-components.md) (components, shipped in 1.17) for the component-mapping piece.
 
 ## Context
 
