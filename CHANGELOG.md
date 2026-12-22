@@ -12,6 +12,12 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
 
 - **`tamp-beacon` is retired** ([ADR 0028](docs/adr/0028-retire-tamp-beacon.md)). The README, wiki, security-chain notes and four source comments no longer point at it. Nothing in Tamp ever depended on beacon at runtime: ADR-0018 telemetry is plain OpenTelemetry and goes to whatever OTLP endpoint `OTEL_EXPORTER_OTLP_ENDPOINT` names. Build status and build statistics are moving into `tamp-findings`.
 
+## [1.21.2] - 2026-12-22 - YamlDotNet 18.1.2 (GHSA-r5w3-c3gf-w53h)
+
+### Security
+
+- **`Tamp.Migrate` now depends on YamlDotNet 18.1.2** (was 18.1.0) ([#189](https://github.com/tamp-build/tamp/issues/189)). YamlDotNet below 18.1.2 is affected by [GHSA-r5w3-c3gf-w53h](https://github.com/advisories/GHSA-r5w3-c3gf-w53h), a high-severity stack exhaustion through recursive node hashing. `Tamp.Migrate` passes that dependency on to its consumers, so anyone referencing `Tamp.Migrate` 1.21.1 or earlier should take 1.21.2. NuGet audit began reporting the advisory on 2026-12-22, which turned this repository's restore into an `NU1903` error. No other package and no API changed.
+
 ## [1.21.1] - 2026-12-03 - `tamp init` scaffolds a build project with nullable and implicit usings on
 
 ### Fixed
