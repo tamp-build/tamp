@@ -21,12 +21,13 @@ Adopters still on `net8.0` / `net9.0` stay on the **1.20.x** line — 1.21.0 car
 resolve. 1.20.1 backports the SARIF absent-`level` fix ([#166](https://github.com/tamp-build/tamp/issues/166))
 and is the floor worth pinning on that line.
 
-**Open on this line:** documentation catch-up for the four minors that shipped between 1.17 and 1.21
-— the Module Catalog's missing packages ([#144](https://github.com/tamp-build/tamp/issues/144)) and a
-guide for long-running services and interrupts ([#145](https://github.com/tamp-build/tamp/issues/145))
-— plus a release runbook covering the trusted-publishing conversion
-([#146](https://github.com/tamp-build/tamp/issues/146)) and a wall-clock-flaky cancellation test
-([#153](https://github.com/tamp-build/tamp/issues/153)).
+**Open on this line:** nothing tracked. The documentation catch-up for the minors between 1.17 and
+1.21 ([#144](https://github.com/tamp-build/tamp/issues/144),
+[#145](https://github.com/tamp-build/tamp/issues/145)), the release runbook
+([#146](https://github.com/tamp-build/tamp/issues/146), now [RELEASING.md](RELEASING.md)) and the
+wall-clock-flaky cancellation test ([#153](https://github.com/tamp-build/tamp/issues/153)) all closed
+in December. The latest patch is 1.21.2, which moves `Tamp.Migrate` to YamlDotNet 18.1.2
+([#189](https://github.com/tamp-build/tamp/issues/189)).
 
 ## Next
 
