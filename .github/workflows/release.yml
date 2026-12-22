@@ -178,6 +178,7 @@ jobs:
     permissions:
       contents: write   # create the GitHub Release for this tag (tamp#159); read would not suffice
       issues: write     # announce the shipped version on the issues this release carries (tamp#164)
+      actions: read      # the CI gate reads this commit's CI job results (tamp#193)
       id-token: write   # OIDC token for nuget.org trusted publishing (NuGet/login). This job only.
 
     steps:
@@ -193,34 +194,70 @@ jobs:
         if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SHA: ${{ github.sha }}
+          # The jobs that must SUCCEED: the ones branch protection requires. macOS is deliberately
+          # not here. Hosted macOS runners are often unavailable, and GitHub cancels a job it cannot
+          # place after 15 minutes; a cancelled optional leg must not block a release (tamp#193).
+          # A job that FAILS still blocks, required or not.
+          REQUIRED_JOBS: |
+            build & test (ubuntu-latest)
+            build & test (windows-latest)
         shell: bash
         run: |
-          set -e
-          SHA="${{ github.sha }}"
-          echo "Waiting for CI workflow run on commit $SHA"
-          for i in $(seq 1 60); do
-            result=$(gh run list --workflow CI --commit "$SHA" --json status,conclusion --jq '.[0] // empty')
-            if [ -z "$result" ]; then
-              echo "  (no CI run for this commit yet — attempt $i/60, sleeping 10s)"
-              sleep 10
-              continue
+          set -euo pipefail
+          echo "Waiting for the CI run on commit $SHA"
+          jobs=""
+          for i in $(seq 1 120); do   # 120 x 10s = 20 min, longer than GitHub's 15-min no-runner cancel
+            id=$(gh run list -R "$GITHUB_REPOSITORY" --workflow CI --commit "$SHA" --json databaseId --jq '.[0].databaseId // empty')
+            if [ -z "$id" ]; then
+              echo "  (no CI run for this commit yet, attempt $i/120)"; sleep 10; continue
             fi
-            status=$(echo "$result" | jq -r '.status')
-            conclusion=$(echo "$result" | jq -r '.conclusion // ""')
-            echo "  CI status=$status conclusion=$conclusion (attempt $i/60)"
-            if [ "$status" != "completed" ]; then
-              echo "  (CI still running, sleeping 10s)"
-              sleep 10
-              continue
+            run_status=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id" --jq .status)
+            # filter=latest: a re-run of a single job is judged by its newest attempt.
+            jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?filter=latest&per_page=100" \
+              --jq '.jobs[] | "\(.name)\t\(.status)\t\(.conclusion // "")"')
+
+            failed=$(awk -F'\t' '$2 == "completed" && ($3 == "failure" || $3 == "timed_out" || $3 == "action_required" || $3 == "startup_failure") { print "  " $1 " = " $3 }' <<<"$jobs")
+            if [ -n "$failed" ]; then
+              printf '%s\n' "$failed"
+              echo "::error::CI run $id on $SHA has failed jobs. Refusing to release."
+              exit 1
             fi
-            if [ "$conclusion" = "success" ]; then
-              echo "✓ CI passed on $SHA — proceeding with release"
+
+            required_done=1
+            while IFS= read -r req; do
+              [ -n "$req" ] || continue
+              line=$(awk -F'\t' -v n="$req" '$1 == n' <<<"$jobs")
+              st=$(cut -f2 <<<"$line"); c=$(cut -f3 <<<"$line")
+              if [ -z "$line" ] || [ "$st" != "completed" ]; then
+                required_done=0
+              elif [ "$c" != "success" ]; then
+                echo "::error::Required job '$req' concluded '$c' in CI run $id. Refusing to release."
+                exit 1
+              fi
+            done <<<"$REQUIRED_JOBS"
+
+            if [ "$run_status" = "completed" ]; then
+              if [ "$required_done" != 1 ]; then
+                echo "::error::CI run $id completed without every required job: $(tr '\n' ',' <<<"$REQUIRED_JOBS"). Refusing to release."
+                exit 1
+              fi
+              not_ok=$(awk -F'\t' '$3 != "success" && $3 != "skipped" { print $1 " (" $3 ")" }' <<<"$jobs" | paste -sd ',' - | sed 's/,/, /g')
+              [ -z "$not_ok" ] || echo "::warning::Releasing without optional jobs that did not succeed: $not_ok"
+              echo "CI passed on $SHA (run $id): proceeding with release"
               exit 0
             fi
-            echo "::error::CI conclusion is '$conclusion' on commit $SHA. Refusing to release."
-            exit 1
+            echo "  CI run $id $run_status; required jobs done: $([ "$required_done" = 1 ] && echo yes || echo no) (attempt $i/120)"
+            sleep 10
           done
-          echo "::error::Timed out waiting for CI to complete on commit $SHA after 10 minutes."
+          # Out of time. Release only if every required job succeeded and nothing failed: whatever is
+          # still pending is optional and has had 20 minutes to finish or be cancelled.
+          if [ "${required_done:-0}" = 1 ]; then
+            pending=$(awk -F'\t' '$2 != "completed" { print $1 " (" $2 ")" }' <<<"$jobs" | paste -sd ',' - | sed 's/,/, /g')
+            echo "::warning::Required jobs passed; releasing while optional jobs are still pending: $pending"
+            exit 0
+          fi
+          echo "::error::Timed out after 20 minutes waiting for the required CI jobs on $SHA."
           exit 1
 
       - name: Install supported .NET SDKs
