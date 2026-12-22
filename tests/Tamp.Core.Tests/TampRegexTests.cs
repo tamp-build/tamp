@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Reflection;
 using System.Text.RegularExpressions;
 using Xunit;
@@ -69,11 +68,12 @@ public sealed class TampRegexTests : IDisposable
     {
         // The old lazy `(.+?)\s*$` re-tried the tail at every character: quadratic on a long whitespace run.
         var line = "\turl = a" + new string(' ', 200_000) + "b" + new string(' ', 200_000);
-        var sw = Stopwatch.StartNew();
+        // No stopwatch (#202): a backtracking pattern hits TampRegex.MatchTimeout on this input and
+        // TampRegex.Match throws InvalidDataException, which fails the assertions below. Timing the call
+        // measured file I/O and runner load, not the regex.
         var repo = LoadRepo(line);
         Assert.StartsWith("a ", repo.RemoteUrl, StringComparison.Ordinal);
         Assert.EndsWith(" b", repo.RemoteUrl, StringComparison.Ordinal);
-        Assert.True(sw.Elapsed < TampRegex.MatchTimeout, $"took {sw.Elapsed}");
     }
 
     private GitRepository LoadRepo(string urlLine)
@@ -107,10 +107,11 @@ public sealed class TampRegexTests : IDisposable
     {
         // Almost a Project line, padded so a backtracking pattern would thrash: no match, quickly.
         var line = "Project(\"{" + new string('A', 200_000) + "\") = \"" + new string(' ', 200_000);
-        var sw = Stopwatch.StartNew();
+        // No stopwatch (#202): a backtracking pattern hits TampRegex.MatchTimeout on this input and
+        // TampRegex.Match throws InvalidDataException, which fails the assertions below. Timing the call
+        // measured file I/O and runner load, not the regex.
         var solution = Solution.Load(WriteSln(line));
         Assert.Empty(solution.Projects);
-        Assert.True(sw.Elapsed < TampRegex.MatchTimeout, $"took {sw.Elapsed}");
     }
 
     private AbsolutePath WriteSln(params string[] projectLines)
@@ -143,8 +144,9 @@ public sealed class TampRegexTests : IDisposable
     [Fact]
     public void A_Long_Target_Reference_Finishes_Fast()
     {
-        var sw = Stopwatch.StartNew();
+        // No stopwatch (#202): a backtracking pattern hits TampRegex.MatchTimeout on this input and
+        // TampRegex.Match throws InvalidDataException, which fails Assert.Throws<ArgumentException> (exact type). Timing the call
+        // measured file I/O and runner load, not the regex.
         Assert.Throws<ArgumentException>(() => TargetDefinition.NormalizeCapturedTargetName(new string('a', 500_000) + "!", "DependsOn"));
-        Assert.True(sw.Elapsed < TampRegex.MatchTimeout, $"took {sw.Elapsed}");
     }
 }
