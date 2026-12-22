@@ -67,13 +67,18 @@ jobs:
   ingest:
     name: full ingest → findings
     needs: evidence
-    if: github.repository == 'tamp-build/tamp'
+    # Run even when an evidence leg did not succeed (#190). A macOS leg that never gets a hosted runner
+    # is cancelled by GitHub after 15 minutes, and a plain `needs:` then skips this whole job, so nothing
+    # reached findings on 2026-12-21 although Linux and Windows both passed. The Linux leg is still
+    # required: the first guard below checks it. !cancelled() keeps a run someone cancelled from ingesting.
+    if: ${{ !cancelled() && github.repository == 'tamp-build/tamp' }}
     runs-on: ubuntu-latest
     # Do NOT add `administration:` here. It is not a GITHUB_TOKEN permission scope, and an unknown scope
     # invalidates this entire workflow file, so no job runs at all. The posture step reads branch-protection
     # detail through the optional POSTURE_TOKEN secret instead.
     permissions:
       contents: read
+      actions: read   # the evidence-leg guard reads this run's job conclusions
     env:
       FINDINGS_TOKEN: ${{ secrets.FINDINGS_TOKEN }}
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -87,7 +92,30 @@ jobs:
             10.0.x
             11.0.x
 
+      # `needs.evidence.result` is one value for the whole matrix, so it cannot say WHICH leg failed.
+      # Read the legs from the API instead: Linux must have succeeded (it is the leg the rest of this
+      # job mirrors), and any other leg that did not is reported, since its coverage and trx are missing
+      # or partial. filter=latest picks the newest attempt of each job, so a re-run of a failed leg counts.
+      - name: Guard — Linux evidence leg succeeded
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          legs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" \
+            --jq '.jobs[] | select(.name | startswith("build & coverage (")) | "\(.name)=\(.conclusion)"')
+          echo "$legs"
+          if ! grep -qxF 'build & coverage (ubuntu-latest)=success' <<<"$legs"; then
+            echo "::warning::The Linux evidence leg did not succeed: skipping ingest. The evidence job already fails this run."
+            echo "SKIP=1" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          # `|| true`: grep exits 1 when every leg succeeded, and the default shell runs -e -o pipefail.
+          short=$({ grep -vE '=success$' <<<"$legs" || true; } | sed 's/^build & coverage (\(.*\))=\(.*\)$/\1 (\2)/' | paste -sd ',' - | sed 's/,/, /g')
+          if [ -n "$short" ]; then
+            echo "::warning::Ingesting without full evidence from: $short. Coverage and test results from those legs are missing or partial."
+          fi
+
       - name: Guard — require FINDINGS_TOKEN
+        if: env.SKIP != '1'
         run: |
           if [ -z "$FINDINGS_TOKEN" ]; then
             echo "::warning::FINDINGS_TOKEN secret not set — skipping ingest."; echo "SKIP=1" >> "$GITHUB_ENV"
