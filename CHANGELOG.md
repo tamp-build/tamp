@@ -10,6 +10,8 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
 
 ### Documentation
 
+- The README and the ROADMAP are current again: `Tamp.Core` 1.21.2, the ROADMAP's "open on this line" no longer lists four issues closed in December, and the README's diagnostics paragraph no longer says the ADR-0018 telemetry feeds the retired `tamp-beacon`.
+
 - **`tamp-beacon` is retired** ([ADR 0028](docs/adr/0028-retire-tamp-beacon.md)). The README, wiki, security-chain notes and four source comments no longer point at it. Nothing in Tamp ever depended on beacon at runtime: ADR-0018 telemetry is plain OpenTelemetry and goes to whatever OTLP endpoint `OTEL_EXPORTER_OTLP_ENDPOINT` names. Build status and build statistics are moving into `tamp-findings`.
 
 ## [1.21.2] - 2026-12-22 - YamlDotNet 18.1.2 (GHSA-r5w3-c3gf-w53h)

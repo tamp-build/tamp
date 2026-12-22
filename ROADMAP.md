@@ -21,16 +21,17 @@ Adopters still on `net8.0` / `net9.0` stay on the **1.20.x** line — 1.21.0 car
 resolve. 1.20.1 backports the SARIF absent-`level` fix ([#166](https://github.com/tamp-build/tamp/issues/166))
 and is the floor worth pinning on that line.
 
-**Open on this line:** documentation catch-up for the four minors that shipped between 1.17 and 1.21
-— the Module Catalog's missing packages ([#144](https://github.com/tamp-build/tamp/issues/144)) and a
-guide for long-running services and interrupts ([#145](https://github.com/tamp-build/tamp/issues/145))
-— plus a release runbook covering the trusted-publishing conversion
-([#146](https://github.com/tamp-build/tamp/issues/146)) and a wall-clock-flaky cancellation test
-([#153](https://github.com/tamp-build/tamp/issues/153)).
+**Open on this line:** nothing tracked. The documentation catch-up for the minors between 1.17 and
+1.21 ([#144](https://github.com/tamp-build/tamp/issues/144),
+[#145](https://github.com/tamp-build/tamp/issues/145)), the release runbook
+([#146](https://github.com/tamp-build/tamp/issues/146), now [RELEASING.md](RELEASING.md)) and the
+wall-clock-flaky cancellation test ([#153](https://github.com/tamp-build/tamp/issues/153)) all closed
+in December. The latest patch is 1.21.2, which moves `Tamp.Migrate` to YamlDotNet 18.1.2
+([#189](https://github.com/tamp-build/tamp/issues/189)).
 
 ## Next
 
-### NUKE → Tamp migration, out of preview
+### 1.22 — NUKE → Tamp migration, out of preview
 
 `tamp migrate nuke` shipped as a **preview** in 1.19.0: it rewrites the build class and the build
 project, and markers every site it will not touch. Taking it out of preview means closing the gap
@@ -41,8 +42,16 @@ guided migration ADR 0021 describes.
 - Plan of record: [ADR 0021](docs/adr/0021-nuke-to-tamp-migration.md) · Tracking: epic
   [#58](https://github.com/tamp-build/tamp/issues/58)
 
-*No minor slot is claimed for it yet — a slot's number is firm once it is listed here, so it gets one
-when the scope is settled.*
+The scope is settled as four pieces, tracked under the epic:
+
+- [#198](https://github.com/tamp-build/tamp/issues/198) — `--verify`: compile the result and report
+  **unflagged** errors, the "flagged, never guessed" contract metric.
+- [#199](https://github.com/tamp-build/tamp/issues/199) — `tamp mcp` tools `compile_diagnostics` and
+  `migration_status`, including the target-graph parity diff.
+- [#200](https://github.com/tamp-build/tamp/issues/200) — the agent playbook.
+- [#201](https://github.com/tamp-build/tamp/issues/201) — a second dogfood, on a `Nuke.Components` build.
+
+When all four land, the preview label comes off.
 
 ## Shipped milestones
 
