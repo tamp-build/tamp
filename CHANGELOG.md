@@ -34,6 +34,10 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
 
   **After upgrading, a formatting gate that was silently green may start failing on real violations.** Run the same target once without `SetVerifyNoChanges()` to fix them, and commit the result.
 
+- **`tamp init --template library` and `--template monorepo` scaffold a build that compiles** ([#236](https://github.com/tamp-build/tamp/issues/236)). In both settings styles the generated `build/Build.cs` called members that do not exist, so no target could run: `dotnet tamp` stopped at CS1061 (or CS0117 with `--settings-style init`). `--template minimal`, the default, was not affected. The `Pack` target now sets `Output`, and the monorepo `Test` target runs each project of the solution whose name ends in `.Tests`.
+
+  **If you scaffolded one of these templates and have not fixed it by hand**, re-run `tamp init` with the same flags plus `--force` from the new CLI (it overwrites `build/Build.cs` and `build/Build.csproj`), or edit `build/Build.cs`: `.SetOutputDirectory(NupkgOut)` becomes `.SetOutput(NupkgOut)`, `OutputDirectory = NupkgOut` becomes `Output = NupkgOut`, and `Solution.GlobFiles("**/*.Tests.csproj")` becomes `Solution.Projects.Where(p => p.Name.EndsWith(".Tests")).Select(p => p.Path)`.
+
 - **A target pulled in by `Triggers` now runs after the target that triggers it** ([#231](https://github.com/tamp-build/tamp/issues/231)). `Publish.Triggers(Announce)` put `Announce` in the plan but gave it no ordering edge, so the two ran in name order: `Announce` first. `Announce.TriggeredBy(Publish)`, which the docs call the same thing, has always ordered correctly; the two spellings now produce the same plan.
 
   **If you use `Triggers`, check `tamp <target> --plan` after upgrading**: a triggered target whose name sorts before its trigger moves to after it. That is the order the method was documented to give, and the order NUKE gives.
