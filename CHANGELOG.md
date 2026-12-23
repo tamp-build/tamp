@@ -10,6 +10,10 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
 
 ### Fixed
 
+- **`SecurityScanOpenGrep` works in a repository without `src`, `tests` or `build`** ([#271](https://github.com/tamp-build/tamp/issues/271)). The three are the default list of directories to scan, and OpenGrep exits `2` and scans nothing when one of them does not exist, so the scan always failed in such a repository. The default is now those that exist. If none does, OpenGrep is not started and the scan is reported as `not_run`, which still fails `SecurityGate`: set `SecurityScanTargetDirectories`, or remove the scan from `SecurityExpectedScans`.
+
+  A list you set yourself is not filtered. A missing entry still fails the scan, now with a message that names it.
+
 - **`SetProperty` accepts a value with `;` or `,`** ([#271](https://github.com/tamp-build/tamp/issues/271)). `SetProperty("NoWarn", "CS1591;CS1573")` was passed as `-p:NoWarn=CS1591;CS1573`, which MSBuild rejects with `MSB1006: Property is not valid`. The value is now quoted for MSBuild and arrives as a list. Affects `Build`, `Test`, `Pack` and `Publish` in `Tamp.NetCli.V8`, `V9`, `V10` and `V11`.
 
   **If you wrote `A%3BB` or `"\"A;B\""` to get around this**, nothing changes: both are passed on as before. Consider the plain `A;B` instead of `A%3BB`, though: MSBuild does not split a list at an escaped semicolon, so `RuntimeIdentifiers` written as `win-x64%3Blinux-x64` is one runtime identifier, not two.

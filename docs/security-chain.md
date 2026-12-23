@@ -130,6 +130,7 @@ is not older than the build. Each scan target also deletes its old output before
 | scan crashed and wrote an empty SARIF | `failed`, `findings: null` | not sent | fails |
 | scan crashed and wrote nothing, old SARIF present | `failed`, `findings: null`; the old file is deleted | not sent | fails |
 | scan's target skipped (`--skip`, `OnlyWhen`) | `not_run`, `findings: null` | not sent | fails, as evidence is missing |
+| none of OpenGrep's default directories exists | `not_run`, `findings: null` | not sent | fails, as evidence is missing |
 | scan removed from `SecurityExpectedScans` | not listed | nothing expected | not affected |
 | scan ran clean | `completed`, `findings: 0` | sent | passes |
 | scan ran with findings | `completed`, the count | sent | your policy decides |
@@ -141,6 +142,11 @@ withheld because its scan failed, the `defectdojo` publication is `incomplete` a
 
 The SBOM follows the same rule. If `Sbom` fails, nothing is uploaded to Dependency-Track and
 `SecurityScanCveSbom` fails too, rather than scanning an SBOM from an earlier build.
+
+**What OpenGrep scans.** By default those of `src`, `tests` and `build` that exist. If none does, OpenGrep
+is not started and the scan is `not_run`. For another layout override `SecurityScanTargetDirectories`.
+Every entry of your own list must exist, or the scan fails and names the entry: OpenGrep refuses to scan
+anything when one path is missing, and leaving the entry out would make a scan of the rest look complete.
 
 **One build, one run.** Results do not carry over between `tamp` invocations. `tamp SecurityGate
 --skip-deps`, or `--from SecurityPush`, reports every scan as `not_run` even if an earlier step of the

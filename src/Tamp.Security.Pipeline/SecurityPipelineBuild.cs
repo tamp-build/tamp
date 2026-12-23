@@ -65,8 +65,21 @@ public abstract class SecurityPipelineBuild : TampBuild
     /// <summary>Skip test projects when generating the SBOM. Default true.</summary>
     protected virtual bool SecurityExcludeTestProjectsFromSbom => true;
 
-    /// <summary>Source-tree directories OpenGrep, Trivy, and Roslyn-leg builds scan. Default <c>["src", "tests", "build"]</c> for the common Tamp layout.</summary>
-    protected virtual string[] SecurityScanTargetDirectories { get; } = ["src", "tests", "build"];
+    /// <summary>
+    /// Directories (or files) OpenGrep scans, relative to the repository root. Default: those of <c>src</c>,
+    /// <c>tests</c> and <c>build</c> that exist.
+    /// </summary>
+    /// <remarks>
+    /// Without an override, a missing directory is left out, and if none exists the scan is reported as not run.
+    /// Every entry of a list you set yourself must exist: a missing one fails the scan, because a scan of the rest
+    /// would look complete.
+    /// </remarks>
+    protected virtual string[] SecurityScanTargetDirectories => _defaultScanTargetDirectories;
+
+    private readonly string[] _defaultScanTargetDirectories = ["src", "tests", "build"];
+
+    /// <summary>What <see cref="SecurityScanTargetDirectories"/> is relative to. Tests point it at a directory of their own.</summary>
+    internal virtual AbsolutePath SecurityScanRoot => RootDirectory;
 
     /// <summary>Path globs the secondary scanners skip. Default covers binaries, build outputs, and the artifacts tree.</summary>
     protected virtual string[] SecurityScanSkipDirs { get; } = ["artifacts", "**/bin/**", "**/obj/**"];
@@ -158,20 +171,63 @@ public abstract class SecurityPipelineBuild : TampBuild
         // evidence, nor the publish stage downstream. The target still reports failed and the
         // build still fails — what changes is that the remaining evidence is produced anyway.
         .AssuredAfterFailure()
-        .Executes(() =>
+        .Executes(IEnumerable<CommandPlan> () =>
         {
             SecurityArtifactsDir.CreateDirectory();
             ClearOutput(SecuritySarifOpenGrepFile);
-            return OpenGrepCli.Scan(s =>
+
+            var targets = OpenGrepTargets();
+            if (targets.Length == 0)
             {
-                foreach (var dir in SecurityScanTargetDirectories) s.AddTarget(dir);
-                foreach (var skip in SecurityScanSkipDirs) s.AddExclude(skip);
-                s.AddConfig("auto")
-                 .SetOutputFile(SecuritySarifOpenGrepFile)
-                 .SetQuiet(true)
-                 .SetWorkingDirectory(RootDirectory);
-            });
+                _openGrepNotRun = "there is nothing to scan: "
+                    + (SecurityScanTargetDirectories is { Length: > 0 } none ? $"none of {string.Join(", ", none)} exists in {SecurityScanRoot.Value}" : "the list is empty")
+                    + $". Set {nameof(SecurityScanTargetDirectories)}";
+                Console.WriteLine($"[security] OpenGrep was not run: {_openGrepNotRun}.");
+                return [];
+            }
+
+            return
+            [
+                OpenGrepCli.Scan(s =>
+                {
+                    s.AddTargets(targets);
+                    foreach (var skip in SecurityScanSkipDirs) s.AddExclude(skip);
+                    s.AddConfig("auto")
+                     .SetOutputFile(SecuritySarifOpenGrepFile)
+                     .SetQuiet(true)
+                     .SetWorkingDirectory(SecurityScanRoot);
+                }),
+            ];
         });
+
+    /// <summary>Why <see cref="SecurityScanOpenGrep"/> succeeded without running the scanner, or null.</summary>
+    private string? _openGrepNotRun;
+
+    /// <summary>
+    /// The entries of <see cref="SecurityScanTargetDirectories"/> to pass to OpenGrep, which exits 2 and scans nothing
+    /// at all when one of them does not exist (#271).
+    /// </summary>
+    private string[] OpenGrepTargets()
+    {
+        var all = SecurityScanTargetDirectories;
+        var missing = all.Where(entry => !Path.Exists(Path.Combine(SecurityScanRoot.Value, entry))).ToArray();
+        if (missing.Length == 0) return all;
+
+        if (ReferenceEquals(all, _defaultScanTargetDirectories))
+        {
+            var present = all.Except(missing).ToArray();
+            if (present.Length > 0)
+                Console.WriteLine($"[security] OpenGrep scans {string.Join(", ", present)}; this repository has no {string.Join(", ", missing)}.");
+            return present;
+        }
+
+        // A dry run prints the command; an earlier target may still create the directory.
+        return !BuildRun.IsActive
+            ? all
+            : throw new InvalidOperationException(
+                $"{nameof(SecurityScanTargetDirectories)} names {string.Join(", ", missing)}, which does not exist in {SecurityScanRoot.Value}. "
+                + "OpenGrep was not run. Correct the entry, or remove it if there is nothing to scan.");
+    }
 
     protected virtual Target SecurityScanRoslyn => _ => _
         .Description("Semantic SAST via SonarAnalyzer + Roslynator + NetAnalyzers, captured to per-(project,TFM) SARIFs via MSBuild /p:ErrorLog. Requires Directory.Build.props in the adopter repo to conditionally include the analyzer PackageReferences when IncludeSecurityAnalyzers=true (see Tamp's own Directory.Build.props for the canonical wiring).")
@@ -556,9 +612,12 @@ public abstract class SecurityPipelineBuild : TampBuild
 
     /// <summary>One scan's evidence: its output file, but only when this build's scan produced it.</summary>
     private SecurityScanReport ReadScanEvidence(SecurityScanSource source) =>
-        EvidenceProvenance.WhyNoResult(ProducerOf(source), source.Path, source.IsDirectory) is { } none
+        (EvidenceProvenance.WhyNoResult(ProducerOf(source), source.Path, source.IsDirectory) ?? WhyOpenGrepDidNotRun(source)) is { } none
             ? new SecurityScanReport { Tool = source.Tool, Status = none.Status, Path = source.Path.Value, Detail = none.Detail }
             : SecurityPipelineMetrics.ReadScan(source);
+
+    private (SecurityEvidenceStatus Status, string Detail)? WhyOpenGrepDidNotRun(SecurityScanSource source) =>
+        _openGrepNotRun is { } reason && source.Path.Value == SecuritySarifOpenGrepFile.Value ? (SecurityEvidenceStatus.NotRun, reason) : null;
 
     /// <summary>The SBOM's evidence, by the same rule as <see cref="ReadScanEvidence"/>.</summary>
     private SecuritySbomReport ReadSbomEvidence() =>

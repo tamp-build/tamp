@@ -192,6 +192,77 @@ public sealed class FailedScanEvidenceTests : IDisposable
         Assert.Empty(_server.Uploads);
     }
 
+    // ---- the directories OpenGrep scans (#271) ---------------------------------------------------------
+
+    [Theory]
+    [InlineData("src")]
+    [InlineData("src", "tests")]
+    [InlineData("src", "tests", "build")]
+    public void OpenGrep_Gets_The_Default_Directories_That_Exist(params string[] present)
+    {
+        var build = new ChainBuild(_root, _server, scanRoot: _root);
+        foreach (var dir in present) Directory.CreateDirectory(Path.Combine(_root, dir));
+
+        var result = build.Run();
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(present, build.OpenGrepTargetsPassed);
+        Assert.Equal("completed", (string?)build.ReceiptScan("opengrep")["status"]);
+    }
+
+    [Fact]
+    public void Without_Any_Default_Directory_OpenGrep_Is_Not_Run_And_That_Is_Not_A_Clean_Scan()
+    {
+        var build = new ChainBuild(_root, _server, scanRoot: _root);
+        WriteOld(build.OpenGrepFile, Finding("SAST-OLD"));
+
+        var result = build.Run();
+
+        Assert.Null(build.OpenGrepTargetsPassed);
+        var scan = build.ReceiptScan("opengrep");
+        Assert.Equal("not_run", (string?)scan["status"]);
+        Assert.Null(scan["findings"]);
+        Assert.Contains("none of src, tests, build exists", (string?)scan["detail"], StringComparison.Ordinal);
+        Assert.False((bool)build.Receipt()["reliable"]!);
+        Assert.Contains(result.ExecutionRecords, r => r is { Name: "SecurityGate", Status: TargetStatus.Failed });
+        var sast = Assert.Single(_server.Uploads, u => u.Contains("SAST (OpenGrep + Roslyn)", StringComparison.Ordinal));
+        Assert.False(ClosesOldFindings(sast));
+    }
+
+    [Fact]
+    public void A_Missing_Directory_In_The_Adopters_Own_List_Fails_The_Scan_And_Is_Named()
+    {
+        var build = new ChainBuild(_root, _server, scanRoot: _root) { ScanDirs = ["src", "libs"] };
+        Directory.CreateDirectory(Path.Combine(_root, "src"));
+
+        var result = build.Run();
+
+        Assert.NotEqual(0, result.ExitCode);
+        Assert.Null(build.OpenGrepTargetsPassed);
+        Assert.Equal("failed", (string?)build.ReceiptScan("opengrep")["status"]);
+        Assert.Contains("SecurityScanTargetDirectories names libs,", (string?)build.ReceiptScan("opengrep")["detail"], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void The_Adopters_Own_List_Is_Passed_As_Given_And_May_Name_A_File()
+    {
+        var build = new ChainBuild(_root, _server, scanRoot: _root) { ScanDirs = ["lib", "one.py"] };
+        Directory.CreateDirectory(Path.Combine(_root, "lib"));
+        File.WriteAllText(Path.Combine(_root, "one.py"), "");
+
+        Assert.Equal(0, build.Run().ExitCode);
+        Assert.Equal(["lib", "one.py"], build.OpenGrepTargetsPassed!);
+    }
+
+    [Fact]
+    public void A_Dry_Run_Does_Not_Fail_On_A_Directory_That_Does_Not_Exist_Yet()
+    {
+        var build = new ChainBuild(_root, _server, scanRoot: _root) { ScanDirs = ["generated"] };
+
+        Assert.Equal(0, build.Run(ExecutionMode.DryRun).ExitCode);
+        Assert.Equal(["generated"], build.OpenGrepTargetsPassed!);
+    }
+
     // ---- adopters: overridden targets, their own entries, their own scans ----------------------------
 
     [Fact]
@@ -325,10 +396,12 @@ public sealed class FailedScanEvidenceTests : IDisposable
     private sealed class ChainBuild : SecurityPipelineBuild
     {
         private readonly AbsolutePath _dir;
+        private readonly AbsolutePath? _scanRoot;
 
-        public ChainBuild(string root, FakeServer server, bool dependencyTrack = false)
+        public ChainBuild(string root, FakeServer server, bool dependencyTrack = false, string? scanRoot = null)
         {
             _dir = AbsolutePath.Create(root);
+            _scanRoot = scanRoot is null ? null : AbsolutePath.Create(scanRoot);
             Directory.CreateDirectory(root);
             Inject(nameof(SecurityDdUrl), server.Url);
             Inject(nameof(SecurityDdToken), new Secret("dd", "dd-token"));
@@ -360,11 +433,19 @@ public sealed class FailedScanEvidenceTests : IDisposable
 
         public Func<ChainBuild, IReadOnlyList<SecurityScanSource>>? Expected { get; init; }
         public bool RequireReliable { get; init; } = true;
+
+        /// <summary>An adopter's own list, when set.</summary>
+        public string[]? ScanDirs { get; init; }
+
+        /// <summary>What OpenGrep was asked to scan; null when it was not run.</summary>
+        public string[]? OpenGrepTargetsPassed { get; private set; }
         public SecurityEvidenceSummary? PolicySaw { get; private set; }
 
         protected override string SecurityProductName => "Chain";
         protected override string SecuritySolutionPath => "Chain.slnx";
         protected override string[] SbomDependencies => [];
+        protected override string[] SecurityScanTargetDirectories => ScanDirs ?? base.SecurityScanTargetDirectories;
+        internal override AbsolutePath SecurityScanRoot => _scanRoot ?? base.SecurityScanRoot;
         protected override AbsolutePath SecurityArtifactsDir => _dir;
         protected override bool SecurityRequireReliableEvidence => RequireReliable;
         protected override IReadOnlyList<SecurityScanSource> SecurityExpectedScans => Expected?.Invoke(this) ?? DefaultScans;
@@ -420,6 +501,7 @@ public sealed class FailedScanEvidenceTests : IDisposable
         private CommandPlan Fake(string target, CommandPlan plan, ExecutionMode mode)
         {
             var (write, exitCode) = Tools[target];
+            if (target == nameof(SecurityScanOpenGrep)) OpenGrepTargetsPassed = [.. plan.Arguments.SkipWhile(a => a != "--quiet").Skip(1)];
             if (mode == ExecutionMode.Run) write();
             return OperatingSystem.IsWindows()
                 ? plan with { Executable = "cmd.exe", Arguments = ["/c", $"exit {exitCode}"] }
