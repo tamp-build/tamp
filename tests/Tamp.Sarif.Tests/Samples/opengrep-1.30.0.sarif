@@ -1,0 +1,211 @@
+{
+  "version": "2.1.0",
+  "runs": [
+    {
+      "invocations": [
+        {
+          "executionSuccessful": true,
+          "toolExecutionNotifications": []
+        }
+      ],
+      "results": [
+        {
+          "fingerprints": {
+            "matchBasedId/v1": "e135af0d99d33600743f9eb8d2d7e35bf294d76c078def5c01553b6efa9654c697ccd9108e5a5289d36483da02352cca9921e615e55e58cfb4a42e02c52b3720_0"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "src\\Hash.cs",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endColumn": 40,
+                  "endLine": 8,
+                  "snippet": {
+                    "text": "        using var active = MD5.Create();"
+                  },
+                  "startColumn": 28,
+                  "startLine": 8
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "MD5 is a broken hash."
+          },
+          "properties": {},
+          "ruleId": "demo-md5"
+        },
+        {
+          "fingerprints": {
+            "matchBasedId/v1": "e135af0d99d33600743f9eb8d2d7e35bf294d76c078def5c01553b6efa9654c697ccd9108e5a5289d36483da02352cca9921e615e55e58cfb4a42e02c52b3720_1"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "src\\Hash.cs",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endColumn": 42,
+                  "endLine": 9,
+                  "snippet": {
+                    "text": "        using var reviewed = MD5.Create(); // nosemgrep: demo-md5"
+                  },
+                  "startColumn": 30,
+                  "startLine": 9
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "MD5 is a broken hash."
+          },
+          "properties": {},
+          "ruleId": "demo-md5",
+          "suppressions": [
+            {
+              "kind": "inSource"
+            }
+          ]
+        },
+        {
+          "fingerprints": {
+            "matchBasedId/v1": "5ffd4eb3a9d8bc576316791cea0c4fc57fe2fde932ddf20e175e9d097091ea99bd189c2a2b979957e109a3aa2571484269fa6bf2dce25766d55f2c6d67841b18_0"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "src\\Hash.cs",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endColumn": 34,
+                  "endLine": 10,
+                  "snippet": {
+                    "text": "        Console.WriteLine(\"done\");"
+                  },
+                  "startColumn": 9,
+                  "startLine": 10
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "Console output in library code."
+          },
+          "properties": {},
+          "ruleId": "demo-console"
+        },
+        {
+          "fingerprints": {
+            "matchBasedId/v1": "08d2dc998baa44537a96105cb9cd1835cca516d94933fd2e1b6725c87180c12515c687ae4ebf184c33e377d8cd7ef17b1181948bdd9ab7ad9f31b2298a90627e_0"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "src\\Hash.cs",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endColumn": 29,
+                  "endLine": 11,
+                  "snippet": {
+                    "text": "        var r = new Random();"
+                  },
+                  "startColumn": 17,
+                  "startLine": 11
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "System.Random is not a CSPRNG."
+          },
+          "properties": {},
+          "ruleId": "demo-random"
+        }
+      ],
+      "tool": {
+        "driver": {
+          "name": "Opengrep OSS",
+          "rules": [
+            {
+              "defaultConfiguration": {
+                "level": "note"
+              },
+              "fullDescription": {
+                "text": "Console output in library code."
+              },
+              "help": {
+                "markdown": "Console output in library code.",
+                "text": "Console output in library code."
+              },
+              "id": "demo-console",
+              "name": "demo-console",
+              "properties": {
+                "precision": "very-high",
+                "tags": []
+              },
+              "shortDescription": {
+                "text": "Opengrep Finding: demo-console"
+              }
+            },
+            {
+              "defaultConfiguration": {
+                "level": "error"
+              },
+              "fullDescription": {
+                "text": "MD5 is a broken hash."
+              },
+              "help": {
+                "markdown": "MD5 is a broken hash.",
+                "text": "MD5 is a broken hash."
+              },
+              "id": "demo-md5",
+              "name": "demo-md5",
+              "properties": {
+                "precision": "very-high",
+                "tags": [
+                  "CWE-327: Use of a Broken or Risky Cryptographic Algorithm",
+                  "security"
+                ]
+              },
+              "shortDescription": {
+                "text": "Opengrep Finding: demo-md5"
+              }
+            },
+            {
+              "defaultConfiguration": {
+                "level": "warning"
+              },
+              "fullDescription": {
+                "text": "System.Random is not a CSPRNG."
+              },
+              "help": {
+                "markdown": "System.Random is not a CSPRNG.",
+                "text": "System.Random is not a CSPRNG."
+              },
+              "id": "demo-random",
+              "name": "demo-random",
+              "properties": {
+                "precision": "very-high",
+                "tags": []
+              },
+              "shortDescription": {
+                "text": "Opengrep Finding: demo-random"
+              }
+            }
+          ],
+          "semanticVersion": "1.30.0"
+        }
+      }
+    }
+  ],
+  "$schema": "https://docs.oasis-open.org/sarif/sarif/v2.1.0/os/schemas/sarif-schema-2.1.0.json"
+}

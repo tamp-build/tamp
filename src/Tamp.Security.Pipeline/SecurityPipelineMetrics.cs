@@ -41,7 +41,8 @@ public static class SecurityPipelineMetrics
     /// <c>tool</c> (opengrep / roslyn / trivy / osvscanner / axecore / eslint / ...)
     /// and <c>severity</c> (none / note / warning / error per the SARIF level vocabulary).
     /// Each call to <see cref="EmitFindingsFromSarif"/> reads a SARIF file once and
-    /// increments per (tool, severity) bucket by that bucket's count.
+    /// increments per (tool, severity) bucket by that bucket's count. Suppressed results are
+    /// not findings and are not counted.
     /// </summary>
     public static readonly Counter<long> FindingsCount =
         Meter.CreateCounter<long>(
@@ -121,7 +122,9 @@ public static class SecurityPipelineMetrics
     /// </para>
     /// <para>
     /// Severity tag values are <c>"none"</c>, <c>"note"</c>, <c>"warning"</c>, <c>"error"</c>
-    /// matching the SARIF 2.1.0 <c>level</c> field. Buckets with zero results
+    /// matching the SARIF 2.1.0 <c>level</c> field, and are the result's effective level: a
+    /// result with no level of its own takes its rule's. Suppressed results are not counted; see
+    /// <see cref="SecurityScanReport.Suppressed"/>. Buckets with zero results
     /// don't emit (no need to mint a (tool, severity) point with value 0).
     /// </para>
     /// </remarks>
@@ -142,6 +145,12 @@ public static class SecurityPipelineMetrics
     /// is <see cref="SecurityEvidenceStatus.Unreadable"/>, and only a file that parsed yields
     /// <see cref="SecurityEvidenceStatus.Completed"/> — at which point a count of zero is a real
     /// measurement and means the scanner looked and found nothing.
+    /// <para>
+    /// Findings are bucketed by <see cref="SarifRun.EffectiveLevel"/>, so a tool that writes severity
+    /// only on its rules (OpenGrep) is graded by them. Results the developer suppressed
+    /// (<see cref="SarifResult.IsSuppressed"/>) go to <see cref="SecurityScanReport.Suppressed"/>
+    /// and into no other count.
+    /// </para>
     /// </remarks>
     public static SecurityScanReport ReadSarifScan(AbsolutePath sarifPath, string toolTag, TextWriter? warnWriter = null)
     {
@@ -178,12 +187,18 @@ public static class SecurityPipelineMetrics
         // reliable zero — that is the one case where zero is good news.
         var buckets = new Dictionary<string, int>(StringComparer.Ordinal);
         var total = 0;
+        var suppressed = 0;
         foreach (var run in log.Runs)
         {
             if (run.Results is null) continue;
             foreach (var result in run.Results)
             {
-                var tag = LevelToTag(result.Level);
+                if (result.IsSuppressed)
+                {
+                    suppressed++;
+                    continue;
+                }
+                var tag = LevelToTag(run.EffectiveLevel(result));
                 buckets.TryGetValue(tag, out var current);
                 buckets[tag] = current + 1;
                 total++;
@@ -196,6 +211,7 @@ public static class SecurityPipelineMetrics
             Status = SecurityEvidenceStatus.Completed,
             Path = sarifPath.Value,
             Findings = total,
+            Suppressed = suppressed,
             FindingsBySeverity = buckets,
         };
     }
@@ -249,6 +265,7 @@ public static class SecurityPipelineMetrics
 
         var buckets = new Dictionary<string, int>(StringComparer.Ordinal);
         var total = 0;
+        var suppressed = 0;
         var unreadable = new List<string>();
 
         foreach (var file in files)
@@ -260,6 +277,7 @@ public static class SecurityPipelineMetrics
                 continue;
             }
             total += report.Findings;
+            suppressed += report.Suppressed;
             foreach (var (level, count) in report.FindingsBySeverity)
             {
                 buckets.TryGetValue(level, out var current);
@@ -283,6 +301,7 @@ public static class SecurityPipelineMetrics
             Status = SecurityEvidenceStatus.Completed,
             Path = sarifDirectory.Value,
             Findings = total,
+            Suppressed = suppressed,
             FindingsBySeverity = buckets,
         };
     }

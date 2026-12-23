@@ -43,6 +43,18 @@ public sealed class SecurityEvidenceTests : IDisposable
     private static SarifResult Finding(SarifLevel level) =>
         new() { RuleId = "X1", Level = level, Message = new SarifMessage { Text = "finding" } };
 
+    [Fact]
+    public void A_Scan_With_Only_Suppressed_Results_Is_Clean_And_Says_So()
+    {
+        var report = SecurityPipelineMetrics.ReadSarifScan(
+            WriteSarif("quiet.sarif", Finding(SarifLevel.Error) with { Suppressions = [new SarifSuppression { Kind = "inSource" }] }), "opengrep");
+
+        Assert.True(report.IsClean);
+        Assert.Equal(1, report.Suppressed);
+        Assert.Equal(0, report.FindingsAtOrAbove("none"));
+        Assert.Equal("opengrep: clean (ran, 0 findings, 1 suppressed)", report.ToString());
+    }
+
     // ─── the central distinction ──────────────────────────────────────────
 
     [Fact]

@@ -10,6 +10,18 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
 
 ### Fixed
 
+- **OpenGrep findings are now graded by their rule's severity, not all as `warning`** ([#248](https://github.com/tamp-build/tamp/issues/248)). OpenGrep and Semgrep write severity on the rule and never on the result. Tamp read only the result, so every such finding counted as `warning`, and a policy of "fail on any `error`" could not fire on one. The security counts, the receipt, `FindingsAtOrAbove`, the `tamp.security.scan.findings_count` metric and `SarifDiagnostics` now use the level the SARIF specification defines, whichever scanner wrote the file.
+
+  **Your security gate may start failing after you upgrade**, on `ERROR` findings that were there all along. A gate on `warning` may also start passing, because `INFO` rules now count as `note`. Look at `security-receipt.json` after the first run.
+
+  If you read SARIF yourself: `SarifResult.Level` is unchanged and still says `warning` when the result has no level, because a result cannot see its rule. Use the new `run.EffectiveLevel(result)` to grade findings. `run.FindRule(result)` returns the rule.
+
+- **Suppressed findings are no longer counted or re-published as active** ([#249](https://github.com/tamp-build/tamp/issues/249)). A finding silenced with `#pragma warning disable`, `[SuppressMessage]` or `// nosemgrep` is marked as suppressed in the scanner's SARIF. Tamp dropped the mark when it read the file, so the finding was counted, could fail your gate, and reached DefectDojo as a new active finding on every run. The mark is now kept in `sast.sarif` and in what is sent to DefectDojo, and suppressed findings are left out of the counts, the metric and `SarifDiagnostics`.
+
+  **Finding counts may drop after you upgrade, and a gate that was failing may pass.** The number left out is shown per scanner as `suppressed` in the receipt and the build log (`SecurityScanReport.Suppressed`, `SecurityEvidenceSummary.TotalSuppressed`), so a policy can still limit it. A suppression with status `underReview` or `rejected` does not hide a finding. When `SarifMerge.CombineDistinct` finds a suppressed and an active copy of one finding, it keeps the active one.
+
+  Reading a SARIF file and writing it back now also keeps `kind`, `ruleIndex`, `rule`, `tool.extensions`, rule configuration overrides, and all of a rule's `defaultConfiguration`.
+
 - **A target pulled in by `Triggers` now runs after the target that triggers it** ([#231](https://github.com/tamp-build/tamp/issues/231)). `Publish.Triggers(Announce)` put `Announce` in the plan but gave it no ordering edge, so the two ran in name order: `Announce` first. `Announce.TriggeredBy(Publish)`, which the docs call the same thing, has always ordered correctly; the two spellings now produce the same plan.
 
   **If you use `Triggers`, check `tamp <target> --plan` after upgrading**: a triggered target whose name sorts before its trigger moves to after it. That is the order the method was documented to give, and the order NUKE gives.

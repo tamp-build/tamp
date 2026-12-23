@@ -6,6 +6,8 @@ namespace Tamp.Sarif.Tests;
 /// Parse SARIF documents shaped like what real scanners actually emit.
 /// These are smaller-than-production but spec-conformant — the goal is
 /// to catch type-graph regressions that synthetic Bogus tests miss.
+/// The document below is hand-written and has a level on the result, which
+/// OpenGrep itself never writes; captured output is in <see cref="Samples"/>.
 /// </summary>
 public class SarifRealSampleTests
 {

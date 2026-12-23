@@ -19,6 +19,11 @@ public static class SarifDiagnostics
     /// <see cref="Tamp.DiagnosticEmittedPayload"/>s (no emission). Exposed so the
     /// normalization is unit-testable without a running build.
     /// </summary>
+    /// <remarks>
+    /// Each level is the result's effective one (<see cref="SarifRun.EffectiveLevel"/>). Suppressed
+    /// results (<see cref="SarifResult.IsSuppressed"/>) are left out, as they are from the
+    /// compiler's own output: Roslyn records them in an ErrorLog but does not report them.
+    /// </remarks>
     public static IReadOnlyList<Tamp.DiagnosticEmittedPayload> Map(SarifLog log)
     {
         if (log is null) throw new ArgumentNullException(nameof(log));
@@ -28,6 +33,7 @@ public static class SarifDiagnostics
             if (run.Results is null) continue;
             foreach (var result in run.Results)
             {
+                if (result.IsSuppressed) continue;
                 var physical = result.Locations is { Count: > 0 }
                     ? result.Locations[0].PhysicalLocation
                     : null;
@@ -35,7 +41,7 @@ public static class SarifDiagnostics
                 payloads.Add(new Tamp.DiagnosticEmittedPayload
                 {
                     RuleId = result.RuleId ?? string.Empty,
-                    Level = MapLevel(result.Level),
+                    Level = MapLevel(run.EffectiveLevel(result)),
                     Message = result.Message.Text ?? string.Empty,
                     Location = string.IsNullOrEmpty(uri) ? null : new Tamp.DiagnosticLocation { File = uri!, Line = physical?.Region?.StartLine },
                 });

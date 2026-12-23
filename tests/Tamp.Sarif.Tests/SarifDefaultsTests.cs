@@ -29,9 +29,10 @@ public class SarifDefaultsTests
     [Fact]
     public void A_Result_With_No_Level_Is_A_Warning_Not_A_None()
     {
-        // SARIF 2.1.0 §3.27.10: an absent level defers to the rule's defaultConfiguration, which
-        // itself defaults to warning. None is the *least* severe value, so reading absent as None
-        // hides the finding from a severity gate — unknown reported as benign.
+        // Level cannot see the rule, so it falls back to the specification's last resort, warning.
+        // None is the *least* severe value, so reading absent as None hides the finding from a
+        // severity gate — unknown reported as benign. The full §3.27.10 procedure is
+        // SarifRun.EffectiveLevel; see SarifEffectiveLevelTests.
         var result = SarifReader.Parse(MinimalLog).Runs[0].Results![0];
 
         Assert.Equal(SarifLevel.Warning, result.Level);
