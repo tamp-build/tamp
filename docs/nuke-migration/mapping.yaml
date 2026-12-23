@@ -22,9 +22,11 @@
 #               member     {names}               a member access `x.Name` (not invoked), or a member declared with that name
 #               using      {namespace}           a using directive for this namespace or a child of it
 #               entrypoint {}                    `Main() => Execute<T>(x => x.Target)`
-#               component_member {}              a member of a Nuke.Components interface, as the build declares or
-#                                                reaches it (`T I.X`, `From<I>().X`, `((I)this).X`, a public `X` on a
-#                                                class that implements I); the interfaces are in `components`
+#               component_member {}              a member of a Nuke.Components interface, as the build declares it
+#                                                (`T I.X`, or a public `X` on a class that implements I) or reads
+#                                                it through the interface by name (`From<I>().X`, `((I)this).X`,
+#                                                `p.X` where p is declared as I, `nameof(I.X)`, a bare `X` inside
+#                                                an interface that extends I); the interfaces are in `components`
 #               field_invocation {attributes}    a delegate call on a field carrying one of these attributes
 #               file       {globs}               a repository file (relative to the repo root)
 #   rewrite   (omit for none):
@@ -48,23 +50,30 @@
 #
 # components: the Nuke.Components interfaces, and what a migrated build implements instead (ADR 0020).
 #   The NUKE side was read from nuke-build/nuke at 8.0.0, 9.0.4 and 10.1.0 (source/Nuke.Components; the
-#   members below are the same in all three). The components rules rewrite only a build that imports
-#   Nuke.Components; while a components marker from an earlier run is left in the build they still mark
-#   (to the same text, so nothing is added), and a build with neither is not touched.
+#   members below are the same in all three). The components rules rewrite only a build that still names
+#   Nuke.Components (a using, or a qualified name), or one 1.19 - 1.21 migrated (`using Tamp.Components;`
+#   under the marker those versions wrote, which this version replaces). Afterwards, while a marker of these
+#   rules is left in the build, only what is unambiguous is marked again, to the same text: an explicit
+#   `T I.X`, a read through the interface, and a member that still carries its marker. A public member that
+#   merely has a hook's name is by then the build's own. A build with neither is not touched.
+#   A type the build declares itself under one of these names (vendored components) is the build's own:
+#   it is not renamed, followed or marked, and components.unshipped does not fire on it.
 #   package / namespace        the tool-agnostic shapes and the IHaz* contracts
 #   bodies                     the package of dotnet bodies. {N} is the major `tool` uses (--package-major),
-#                              or the nearest of `majors` when that one has no components package
+#                              or the nearest of `majors` when that one has no components package.
+#                              `since` is the Tamp version each major's package first shipped in: asked
+#                              for with an older --tamp-version, the marker says the reference won't restore
 #   interfaces.<NUKE name>     an interface Tamp ships a counterpart for:
 #     to             what a base-list entry becomes. Everywhere else (explicit implementations, casts,
 #                    From<I>()) the NUKE name stays: in Tamp it names the shape that declares the members
 #     inherits       NUKE's base interfaces
 #     tamp_inherits  the Tamp shape's base interfaces, when they differ. The build keeps implementing the
-#                    difference: it is added to the base list
+#                    difference: it is added to the base list, of a class or of an interface of the build's own
 #     members        what the Tamp shape declares itself; `target` and `plan` are two of them
 #     call / sets    the Tamp verb `to`'s plan returns, and what that plan sets
 #     supply         members NUKE defaults and Tamp leaves abstract -> {type, declaration, was, note?}: the
-#                    declaration is generated on a build class that has no such member, `was` is NUKE's
-#                    default and `note` what to check
+#                    declaration is generated on a build class that has no such member and no interface of
+#                    its own that overrides the default, `was` is NUKE's default and `note` what to check
 #     hooks          NUKE members with no Tamp member -> {was, advice?}. The marker says what the member
 #                    did and names `plan`; `advice` replaces the standard "implement the plan" sentence
 #   unshipped.<NUKE name>      a components.unshipped interface: {inherits, hooks: {member: {target, call}}},
@@ -85,10 +94,10 @@ handlers:
   build-project: "Rewrite the NUKE build project in place: drop Nuke.* references and Nuke* properties, add Tamp.Core plus one package per wrapper family the build uses; keep everything else."
   secret-field: "`[Secret] [Parameter] readonly string X;` -> `[Secret] readonly Secret X;`; uses that need the value become `X.Reveal()` (marked)."
   from-path: "`[PathExecutable] readonly Tool X;` -> `[FromPath(\"<name>\")] readonly Tool X;`; name = the attribute's argument, else the field name lower-cased."
-  components-namespace: "`using Nuke.Components;` -> `using Tamp.Components;`, plus the Tamp.Components package."
+  components-namespace: "`using Nuke.Components;` -> `using Tamp.Components;` (an alias is kept), plus the Tamp.Components package. A written-out `Nuke.Components.I` is requalified for an interface Tamp ships and marked otherwise."
   component-bodies: "In a base list, NUKE's IRestore / ICompile / ITest / IPack become `components.interfaces.<I>.to` (the IDotNet* bodies), with the bodies package and its using. Shipped interfaces the class implemented only through NUKE's inheritance (ITest's IHazArtifacts, an unshipped IPublish's IPack and ITest) are added to the base list."
   component-contracts: "For each `supply` member of an interface the class implements, directly or through another component: generate the declaration when the class has no such member; forward to the build's own member when it has one that can't implement the interface (a field, or not public); mark it when its type differs. A public property of the right type is left alone."
-  component-target-override: "`Target I.X => ...` on a build class, where X is the component's target, becomes `[OverridesComponent] public Target X => ...`; a public `Target X` gets the attribute."
+  component-target-override: "`Target I.X => ...` on a build class, where X is the component's target, becomes `[OverridesComponent] public Target X => ...`; a public `Target X` gets the attribute. A body that calls Inherit is left as written under a manual marker: Tamp has no Inherit, and the override would replace what Inherit kept."
 
 namespaces:
   Nuke.Common: Tamp
@@ -511,7 +520,7 @@ rules:
     tamp: "using Tamp.Components; (+ using Tamp.Components.NetCli.V<N>; when the build implements IRestore / ICompile / ITest / IPack)"
     match: { kind: using, namespace: Nuke.Components }
     rewrite: { kind: handler, name: components-namespace }
-    marker: "Tamp.Components keeps NUKE's interface names, but IRestore / ICompile / ITest / IPack are abstract shapes here (a target and a *Plan()); the dotnet bodies are IDotNet* in Tamp.Components.NetCli.V{N}. Every member NUKE's interfaces have and Tamp's lack is marked where the build uses it."
+    marker: "Tamp.Components keeps NUKE's interface names, but IRestore / ICompile / ITest / IPack are abstract shapes here (a target and a *Plan()); the dotnet bodies are IDotNet* in Tamp.Components.NetCli.V{N}. A member NUKE's interfaces have and Tamp's lack is marked where the build declares it, and where it reads it through the interface by name: From<I>(), a cast, a variable declared as the interface, nameof, or the bare name inside an interface that extends the component. A read through a value whose type the code doesn't spell out isn't found."
     verify: [Tamp.Components.IHazSolution, Tamp.Components.IHazConfiguration, Tamp.Components.IHazArtifacts, Tamp.Components.IRestore, Tamp.Components.ICompile, Tamp.Components.ITest, Tamp.Components.IPack]
   - id: components.dotnet-bodies
     category: components
@@ -550,9 +559,9 @@ rules:
   - id: components.unshipped
     category: components
     tier: manual
-    nuke: "IPublish, IReportCoverage, IReportTestCount, ISignPackages, IHazGitVersion, IHazGitRepository, IHazChangelog, IHazNerdbankGitVersioning"
+    nuke: "IPublish, IReportCoverage, IReportIssues, IReportDuplicates, IHazReports, ISignPackages, ICreateGitHubRelease, IGlobalTool, IHazGitVersion, IHazGitRepository, IHazChangelog, IHazNerdbankGitVersioning, IHazTwitterCredentials"
     tamp: null
-    match: { kind: identifier, names: [IPublish, IReportCoverage, IReportTestCount, IReportIssues, ISignPackages, IHazGitVersion, IHazGitRepository, IHazChangelog, IHazNerdbankGitVersioning, IHazTwitterCredentials, IReportDuplicates] }
+    match: { kind: identifier, names: [IPublish, IReportCoverage, IReportTestCount, IReportIssues, ISignPackages, IHazGitVersion, IHazGitRepository, IHazChangelog, IHazNerdbankGitVersioning, IHazTwitterCredentials, IReportDuplicates, IHazReports, ICreateGitHubRelease, IGlobalTool] }
     marker: "Tamp.Components doesn't ship this component. Write its targets out on the build class."
 
 components:
@@ -562,6 +571,7 @@ components:
     package: Tamp.Components.NetCli.V{N}
     namespace: Tamp.Components.NetCli.V{N}
     majors: [10, 11]
+    since: { 10: "1.17.0", 11: "1.21.0" }
     tool: dotnet
   interfaces:
     IHazSolution:

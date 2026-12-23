@@ -237,6 +237,7 @@ internal sealed partial class FileMigration
 
         foreach (var rule in Rules("identifier").Where(r => r.Names.Contains(id.Identifier.Text)))
         {
+            if (IsOwnComponentName(id, rule)) continue; // the build's own interface that shares a NUKE component's name
             if (rule.RewriteKind == "rename")
                 Edit(id, n => SyntaxFactory.IdentifierName(rule.RewriteTo!).WithTriviaFrom(n));
             Resolve(id, rule, rewritten: rule.RewriteKind is "keep" or "rename");
@@ -584,7 +585,7 @@ internal sealed partial class FileMigration
     public string Apply()
     {
         var rewritten = (CompilationUnitSyntax)new Applier(this).Visit(Root)!;
-        rewritten = Usings(rewritten);
+        rewritten = ComponentUpgradeUsings(Usings(rewritten));
         EmptiedByMigration = Root.Members.Count > 0 && rewritten.Members.Count == 0;
         return rewritten.ToFullString();
     }
@@ -688,7 +689,6 @@ internal sealed partial class FileMigration
         var insertAt = -1;
         UsingDirectiveSyntax? first = null;   // the first Nuke using: the Tamp usings go where it is
         var firstDropped = false;
-        ComponentUsings(add);
 
         for (var i = 0; i < usings.Count; i++)
         {
@@ -741,12 +741,11 @@ internal sealed partial class FileMigration
 
             if (!isStatic && componentsRule is not null && IsNuke(name, componentsRule.Namespace!))
             {
-                var renamed = SyntaxFactory.ParseCompilationUnit($"using Tamp{name["Nuke".Length..]};{_eol}").Usings[0]
-                    .WithLeadingTrivia(u.GetLeadingTrivia());
+                var renamed = ComponentsUsing(u, name);
                 add.Add("Tamp");
                 Packages.Add("Tamp.Components");
                 result.Add(MarkUsing(renamed, original, componentsRule.Id, Outcome.Assisted, BodiesVersion(componentsRule.Marker!)));
-                if (name == componentsRule.Namespace && ComponentBodiesUsing(renamed, inScope) is { } bodies) result.Add(bodies);
+                if (name == componentsRule.Namespace && ComponentBodiesUsing(renamed, u.GlobalKeyword != default, inScope) is { } bodies) result.Add(bodies);
                 continue;
             }
 

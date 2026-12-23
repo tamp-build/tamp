@@ -18,14 +18,14 @@ namespace Tamp.Migrate.Tests;
 /// in-tree Tamp.Core, Tamp.Components and Tamp.Components.NetCli.V10 (project references: no SDK, no network),
 /// and the mapping's <c>components</c> section is checked against the same assemblies by reflection.
 /// </summary>
-public sealed class ComponentsTests
+public sealed partial class ComponentsTests
 {
     private static readonly MigrationMapping Mapping = MigrationMapping.LoadEmbedded();
 
     private const string Usings = "using Nuke.Common;\nusing Nuke.Components;\n\n";
     private const string TampUsings = "using Tamp;\n" + InterfacesMarker + "using Tamp.Components;\nusing Tamp.Components.NetCli.V10;\n\n";
 
-    private const string InterfacesMarker = "// TAMP-MIGRATE(components.interfaces): Tamp.Components keeps NUKE's interface names, but IRestore / ICompile / ITest / IPack are abstract shapes here (a target and a *Plan()); the dotnet bodies are IDotNet* in Tamp.Components.NetCli.V10. Every member NUKE's interfaces have and Tamp's lack is marked where the build uses it.\n";
+    private const string InterfacesMarker = "// TAMP-MIGRATE(components.interfaces): Tamp.Components keeps NUKE's interface names, but IRestore / ICompile / ITest / IPack are abstract shapes here (a target and a *Plan()); the dotnet bodies are IDotNet* in Tamp.Components.NetCli.V10. A member NUKE's interfaces have and Tamp's lack is marked where the build declares it, and where it reads it through the interface by name: From<I>(), a cast, a variable declared as the interface, nameof, or the bare name inside an interface that extends the component. A read through a value whose type the code doesn't spell out isn't found.\n";
     private const string BodiesText = "NUKE's interface carried the dotnet body; in Tamp the same name is an abstract shape and the body is the IDotNet* interface. Explicit implementations, casts and From<I>() keep the shape's name. The bodies are Tamp's, not NUKE's: compare what each target runs.";
     private const string HazText = "NUKE defaults this member on the interface; Tamp's is abstract (ADR 0020), so the build declares it.";
 
@@ -59,6 +59,25 @@ public sealed class ComponentsTests
         Assert.Equal(0, report.Summary.Unmapped);
         Assert.Equal(3, report.Sites.Count(s => s.RuleId == "components.haz-members" && s.Outcome == Outcome.Assisted));
         Assert.Contains(report.Sites, s => s.RuleId == "components.dotnet-bodies" && s.Outcome == Outcome.Assisted);
+    }
+
+    [Fact]
+    public void A_Build_Migrated_For_Dotnet_11_Compiles_Against_The_V11_Bodies()
+    {
+        var result = Migrate(Usings + "public class Build : NukeBuild, ICompile, ITest, IPack { }\n", new MigrationOptions(PackageMajor: 11, TampVersion: "1.21.2"));
+        var output = result.Files[0].Text;
+
+        Assert.Contains("using Tamp.Components;\nusing Tamp.Components.NetCli.V11;\n", output, StringComparison.Ordinal);
+        Assert.Contains("<PackageReference Include=\"Tamp.Components.NetCli.V11\" Version=\"1.21.2\" />", Project(result), StringComparison.Ordinal);
+        AssertCompiles(output, major: 11);
+        // ... and it is the V11 assembly that makes it compile: against V10's the using names nothing.
+        Assert.NotEmpty(Compilation(NullableContextOptions.Disable, 10, output).GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error));
+
+        using var image = new MemoryStream();
+        Assert.True(Compilation(NullableContextOptions.Disable, 11, output).Emit(image).Success);
+        var build = Assembly.Load(image.ToArray()).GetType("Build")!;
+        Assert.True(typeof(Tamp.Components.NetCli.V11.IDotNetPack).IsAssignableFrom(build));
+        Assert.True(typeof(Tamp.Components.NetCli.V11.IDotNetTest).IsAssignableFrom(build));
     }
 
     [Fact]
@@ -111,7 +130,7 @@ public sealed class ComponentsTests
     [Theory]
     [InlineData("IRestore", "IDotNetRestore", "IRestore -> IDotNetRestore (Tamp.Components.NetCli.V10). ")]
     [InlineData("ICompile", "IDotNetCompile", "ICompile -> IDotNetCompile (Tamp.Components.NetCli.V10). ")]
-    [InlineData("IPack, Nuke.Components.ITest", "IDotNetPack, IDotNetTest", "IPack, ITest -> IDotNetPack, IDotNetTest (Tamp.Components.NetCli.V10). ")]
+    [InlineData("IPack, ITest", "IDotNetPack, IDotNetTest", "IPack, ITest -> IDotNetPack, IDotNetTest (Tamp.Components.NetCli.V10). ")]
     public void A_Body_Interface_Is_Renamed_In_The_Base_List(string nuke, string tamp, string summary)
     {
         var (output, _) = Run(Usings + $"class Build : NukeBuild, {nuke}\n{{\n}}\n");
@@ -508,6 +527,13 @@ public sealed class ComponentsTests
 
     private static readonly Assembly Shapes = typeof(ICompile).Assembly;
     private static readonly Assembly Bodies = typeof(IDotNetCompile).Assembly;
+
+    // Every Tamp.Components.NetCli.V{N} in the tree, with the Tamp.NetCli.V{N} it drives.
+    private static readonly Dictionary<int, (Assembly Bodies, Assembly Cli)> BodiesByMajor = new()
+    {
+        [10] = (Bodies, typeof(DotNet).Assembly),
+        [11] = (typeof(Tamp.Components.NetCli.V11.IDotNetCompile).Assembly, typeof(Tamp.NetCli.V11.DotNet).Assembly),
+    };
     private const BindingFlags Declared = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly;
 
     public static TheoryData<string> Interfaces() => new(Mapping.Components.Interfaces.Select(i => i.Name));
@@ -520,9 +546,15 @@ public sealed class ComponentsTests
         Assert.Equal(
             Shapes.GetExportedTypes().Where(t => t.IsInterface).Select(t => t.Name).Order(),
             Mapping.Components.Interfaces.Select(i => i.Name).Order());
-        Assert.Equal(
-            Bodies.GetExportedTypes().Where(t => t.IsInterface).Select(t => t.Name).Order(),
-            Mapping.Components.Interfaces.Where(i => i.HasBody).Select(i => i.To).Order());
+        Assert.Equal(Mapping.Components.BodiesMajors.Order(), BodiesByMajor.Keys.Order());
+        foreach (var (major, (bodies, _)) in BodiesByMajor)
+        {
+            Assert.Equal(Mapping.Components.BodiesPackageFor(major), bodies.GetName().Name);
+            Assert.All(bodies.GetExportedTypes(), t => Assert.Equal(Mapping.Components.BodiesNamespaceFor(major), t.Namespace));
+            Assert.Equal(
+                bodies.GetExportedTypes().Where(t => t.IsInterface).Select(t => t.Name).Order(),
+                Mapping.Components.Interfaces.Where(i => i.HasBody).Select(i => i.To).Order());
+        }
     }
 
     [Theory]
@@ -547,18 +579,29 @@ public sealed class ComponentsTests
 
         if (entry.HasBody)
         {
-            var body = Bodies.GetType($"{Mapping.Components.BodiesNamespaceFor(10)}.{entry.To}")!;
-            Assert.True(shape.IsAssignableFrom(body));
             Assert.Equal(typeof(Target), shape.GetProperty(entry.Target!)!.PropertyType);
             var plan = shape.GetMethod(entry.Plan!)!;
             Assert.True(plan.IsAbstract);
             Assert.Equal(typeof(CommandPlan), plan.ReturnType);
-            // The body is what implements the plan, and `call` is the wrapper verb the advice tells the user to return.
-            Assert.Contains(body.GetMethods(Declared), m => m.Name.EndsWith("." + entry.Plan, StringComparison.Ordinal));
+            Assert.False(string.IsNullOrWhiteSpace(entry.Sets));
             var call = entry.Call!.Split('.');
             Assert.Equal(nameof(DotNet), call[0]);
-            Assert.Contains(typeof(DotNet).GetMethods(BindingFlags.Public | BindingFlags.Static), m => m.Name == call[1] && m.ReturnType == typeof(CommandPlan));
-            Assert.False(string.IsNullOrWhiteSpace(entry.Sets));
+
+            // In every major the tree ships: the body is what implements the plan, and `call` is the wrapper
+            // verb the advice tells the user to return.
+            foreach (var (major, (bodies, cli)) in BodiesByMajor)
+            {
+                var body = bodies.GetType($"{Mapping.Components.BodiesNamespaceFor(major)}.{entry.To}");
+                Assert.True(body is not null, $"V{major}: no {entry.To}");
+                Assert.True(shape.IsAssignableFrom(body));
+                Assert.Contains(body!.GetMethods(Declared), m => m.Name.EndsWith("." + entry.Plan, StringComparison.Ordinal));
+                // The bodies inherit as the mapping says the shapes do: IDotNetTest brings IDotNetCompile.
+                Assert.Equal(
+                    Mapping.Components.TampClosure(name).Skip(1).Select(Mapping.Components.Interface).Where(i => i!.HasBody).Select(i => i!.To).Order(),
+                    body.GetInterfaces().Where(i => i.Assembly == bodies).Select(i => i.Name).Order());
+                var facade = cli.GetType($"{cli.GetName().Name}.{call[0]}")!;
+                Assert.Contains(facade.GetMethods(BindingFlags.Public | BindingFlags.Static), m => m.Name == call[1] && m.ReturnType == typeof(CommandPlan));
+            }
         }
         else
         {
@@ -601,7 +644,7 @@ public sealed class ComponentsTests
         {
             Assert.Null(Shapes.GetType($"{Mapping.Components.Namespace}.{u.Name}"));
             Assert.Null(Mapping.Components.Interface(u.Name));
-            if (u.Hooks.Count > 0) Assert.Contains(u.Name, unshippedRule.Names); // its other uses are marked by that rule
+            Assert.Contains(u.Name, unshippedRule.Names); // a use of the name is marked by that rule
         }
         foreach (var i in Mapping.Components.Interfaces)
             Assert.All(i.Inherits, b => Assert.NotNull(Mapping.Components.Interface(b)));
@@ -640,9 +683,10 @@ public sealed class ComponentsTests
 
     private static string Project(MigrationResult result) => result.Generated.Single(g => g.Path == "build/_build.csproj").Text;
 
-    private static void AssertCompiles(string source)
+    private static void AssertCompiles(string source, int major = 10)
     {
-        var errors = Diagnostics(DiagnosticSeverity.Error, NullableContextOptions.Disable, source);
+        var errors = Compilation(NullableContextOptions.Disable, major, source).GetDiagnostics()
+            .Where(d => d.Severity == DiagnosticSeverity.Error).Select(d => d.ToString()).ToList();
         Assert.True(errors.Count == 0, string.Join("\n", errors) + "\n\n" + source);
     }
 
@@ -656,11 +700,17 @@ public sealed class ComponentsTests
             .ToList();
 
     // The migrated source against the in-tree assemblies the test project references as projects.
-    private static CSharpCompilation Compilation(NullableContextOptions nullable, params string[] sources)
+    private static CSharpCompilation Compilation(NullableContextOptions nullable, params string[] sources) => Compilation(nullable, 10, sources);
+
+    // ... with the bodies and the dotnet wrapper of one major only, as a migrated build project references them.
+    private static CSharpCompilation Compilation(NullableContextOptions nullable, int major, params string[] sources)
     {
-        var platform = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator);
+        // The trusted platform assemblies include this test project's own dependencies, so the Tamp ones are
+        // taken out and only the four a build project would reference go back in.
+        var platform = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator)
+            .Where(p => !Path.GetFileName(p).StartsWith("Tamp.", StringComparison.OrdinalIgnoreCase));
         var references = platform
-            .Concat([typeof(TampBuild).Assembly.Location, typeof(DotNet).Assembly.Location, Shapes.Location, Bodies.Location])
+            .Concat([typeof(TampBuild).Assembly.Location, BodiesByMajor[major].Cli.Location, Shapes.Location, BodiesByMajor[major].Bodies.Location])
             .Distinct()
             .Select(p => MetadataReference.CreateFromFile(p));
         return CSharpCompilation.Create("Migrated",

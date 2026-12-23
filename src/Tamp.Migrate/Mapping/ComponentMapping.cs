@@ -48,12 +48,13 @@ public sealed record ComponentMapping(
     string BodiesPackage,
     string BodiesNamespace,
     IReadOnlyList<int> BodiesMajors,
+    IReadOnlyDictionary<int, string> BodiesSince,
     string BodiesTool,
     IReadOnlyList<ComponentInterface> Interfaces,
     IReadOnlyList<UnshippedComponent> Unshipped)
 {
     /// <summary>No components section: the components rules have nothing to act on.</summary>
-    public static ComponentMapping Empty { get; } = new("", "", "", "", [], "", [], []);
+    public static ComponentMapping Empty { get; } = new("", "", "", "", [], new Dictionary<int, string>(), "", [], []);
 
     public ComponentInterface? Interface(string name) => Interfaces.FirstOrDefault(i => i.Name == name);
 
@@ -66,6 +67,16 @@ public sealed record ComponentMapping(
     public int BodiesMajor(int wanted) =>
         BodiesMajors.Contains(wanted) ? wanted
         : BodiesMajors.Where(m => m > wanted).DefaultIfEmpty(BodiesMajors.DefaultIfEmpty(wanted).Max()).Min();
+
+    /// <summary>
+    /// The Tamp version the bodies package for <paramref name="major"/> first shipped in, when <paramref name="tampVersion"/>
+    /// is older than it: a reference to the package at that version can't restore. Null otherwise.
+    /// </summary>
+    public string? BodiesMissingBefore(int major, string tampVersion) =>
+        BodiesSince.TryGetValue(major, out var since)
+        && Version.TryParse(since, out var first) && Version.TryParse(tampVersion.Split('-', '+')[0], out var used) && used < first
+            ? since
+            : null;
 
     public string BodiesPackageFor(int major) => BodiesPackage.Replace("{N}", major.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal);
 
@@ -97,6 +108,9 @@ public sealed record ComponentMapping(
             BodiesPackage: Str(bodies, "package")!,
             BodiesNamespace: Str(bodies, "namespace")!,
             BodiesMajors: Strings(bodies, "majors").Select(m => int.Parse(m, CultureInfo.InvariantCulture)).ToList(),
+            BodiesSince: bodies.TryGetValue("since", out var since)
+                ? Map(since).ToDictionary(kv => int.Parse((string)kv.Key, CultureInfo.InvariantCulture), kv => (string)kv.Value)
+                : new Dictionary<int, string>(),
             BodiesTool: Str(bodies, "tool")!,
             Interfaces: Map(c["interfaces"]).Select(kv => ParseInterface((string)kv.Key, Map(kv.Value))).ToList(),
             Unshipped: c.TryGetValue("unshipped", out var u)

@@ -407,14 +407,26 @@ public sealed class MigratorTests
     private const string LayoutClass =
         "class Build : NukeBuild, ICompile\n{\n    public static int Main() => Execute<Build>(x => x.Clean);\n    AbsolutePath Out => RootDirectory / \"out\";\n"
         + "    Target Clean => _ => _.Executes(() => DotNetClean(s => s.SetConfiguration(\"Release\")));\n}\n";
-    private const string LayoutTampUsings =
+    // The components part of the expected text comes from the mapping: ComponentsTests owns its wording.
+    private static string ComponentMarker(string rule) => Mapping.Rules.Single(r => r.Id == rule).Marker!.Replace("{N}", "10", StringComparison.Ordinal);
+    private static string Supplied(string @interface, string member)
+    {
+        var supplied = Mapping.Components.Interface(@interface)!.Supply[member];
+        return $"    // TAMP-MIGRATE(components.haz-members): {ComponentMarker("components.haz-members")} Generated to reproduce NUKE's default: {supplied.Was}."
+            + (supplied.Note is null ? "" : " " + supplied.Note) + $"\n    {supplied.Declaration}\n";
+    }
+
+    private static readonly string LayoutTampUsings =
         "using System;\nusing Tamp;\nusing Tamp.NetCli.V10;\n"
         + "// TAMP-MIGRATE(boilerplate.usings): `Nuke.Common.Utilities` has no Tamp mapping. Replace what this file uses from it, then remove the using.\n"
         + "using Nuke.Common.Utilities;\n"
-        + "// TAMP-MIGRATE(components.interfaces): Tamp.Components' interfaces mirror NUKE's but their members differ; check each overridden or configured member.\n"
-        + "using Tamp.Components;\n";
-    private const string LayoutTampClass =
-        "class Build : TampBuild, ICompile\n{\n    public static int Main(string[] args) => Execute<Build>(args);\n    AbsolutePath Out => RootDirectory / \"out\";\n"
+        + "// TAMP-MIGRATE(components.interfaces): " + ComponentMarker("components.interfaces") + "\n"
+        + "using Tamp.Components;\nusing Tamp.Components.NetCli.V10;\n";
+    private static readonly string LayoutTampClass =
+        "// TAMP-MIGRATE(components.dotnet-bodies): ICompile -> IDotNetCompile (Tamp.Components.NetCli.V10). " + ComponentMarker("components.dotnet-bodies") + "\n"
+        + "class Build : TampBuild, IDotNetCompile\n{\n"
+        + Supplied("IHazSolution", "Solution") + "\n" + Supplied("IHazConfiguration", "Configuration") + "\n"
+        + "    public static int Main(string[] args) => Execute<Build>(args);\n    AbsolutePath Out => RootDirectory / \"out\";\n"
         + "    Target Clean => _ => _.Default().Executes(() => DotNet.Clean(s => s.SetConfiguration(\"Release\")));\n}\n";
 
     private static string Layout(string form, string usings, string cls) => form switch
