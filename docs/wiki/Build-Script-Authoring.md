@@ -117,7 +117,7 @@ Each method returns `ITargetDefinition` for chaining.
 | `DependsOn(...names)` | Hard prerequisite: pulls the named targets into the plan and orders before this one. |
 | `After(...names)` | Order-only: if both targets happen to be in the plan, the named ones come first. Does not pull them in. |
 | `Before(...names)` | Mirror of `After`. |
-| `Triggers(...names)` | Outgoing fan-out: if this target runs, also pull in the named targets. |
+| `Triggers(...names)` | Outgoing fan-out: if this target runs, also pull in the named targets, and run them after this one. |
 | `TriggeredBy(...names)` | Incoming fan-out. Equivalent to declaring `Triggers(this)` on each named target. |
 
 `nameof(OtherTarget)` is the recommended idiom for referring to other targets — type-safe and refactor-safe.
