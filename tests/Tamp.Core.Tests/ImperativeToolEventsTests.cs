@@ -140,6 +140,68 @@ public sealed class ImperativeToolEventsTests
             && ((DiagnosticEmittedPayload)e.Payload).RuleId == "tamp.tool.nonzero_ignored");
     }
 
+    // ─── Exit codes the plan declares as success (#250) ───────────────────────
+
+    private sealed class HandlerBuild : TampBuild
+    {
+        public static CommandPlan Plan = null!;
+        public static bool SecondPlanRan;
+        public Target Run => _ => _.Executes(() => FailPlan());
+        public Target Handler => _ => _.OnFailureOf(nameof(Run)).Executes(Plans);
+
+        private static IEnumerable<CommandPlan> Plans()
+        {
+            yield return Plan;
+            SecondPlanRan = true;
+            yield return OkPlan();
+        }
+    }
+
+    [Fact]
+    public void A_Declared_Success_Code_Leaves_The_Declarative_Target_Succeeded_And_The_Real_Code_On_The_Stream()
+    {
+        DeclarativeBuild.Plan = FailPlan() with { SuccessExitCodes = [0, 3] };
+        var (events, result) = Exec(new DeclarativeBuild());
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(3, ((ToolExitedPayload)Of(events, BuildEventTypes.ToolExited).Single().Payload).ExitCode);
+    }
+
+    [Fact]
+    public void A_Code_Outside_The_Declared_List_Still_Fails_The_Target()
+    {
+        DeclarativeBuild.Plan = FailPlan() with { SuccessExitCodes = [0, 1] };
+        Assert.Equal(3, Exec(new DeclarativeBuild()).Result.ExitCode);
+    }
+
+    [Fact]
+    public void Run_Returns_A_Declared_Success_Code_And_Throws_On_Any_Other()
+    {
+        Assert.Equal(3, ProcessRunner.Run(FailPlan() with { SuccessExitCodes = [0, 3] }, TextWriter.Null, TextWriter.Null));
+        Assert.Throws<ProcessExecutionException>(
+            () => ProcessRunner.Run(FailPlan() with { SuccessExitCodes = [0, 1] }, TextWriter.Null, TextWriter.Null));
+    }
+
+    [Fact]
+    public void A_Declared_Success_Code_Read_Imperatively_Is_Not_Reported_As_Ignored()
+    {
+        ImperativeExecuteBuild.Plan = FailPlan() with { SuccessExitCodes = [0, 3] };
+        var (events, _) = Exec(new ImperativeExecuteBuild());
+
+        Assert.DoesNotContain(events, e => e.Type == BuildEventTypes.DiagnosticEmitted
+            && ((DiagnosticEmittedPayload)e.Payload).RuleId == "tamp.tool.nonzero_ignored");
+    }
+
+    [Fact]
+    public void A_Declared_Success_Code_Does_Not_Stop_A_Failure_Handler()
+    {
+        HandlerBuild.SecondPlanRan = false;
+        HandlerBuild.Plan = FailPlan() with { SuccessExitCodes = [0, 3] };
+        Exec(new HandlerBuild());
+
+        Assert.True(HandlerBuild.SecondPlanRan);
+    }
+
     // ─── Secrets are scrubbed on the imperative path too ──────────────────────
 
     [Fact]

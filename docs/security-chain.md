@@ -116,6 +116,16 @@ because a clean scan emits no findings point either.
 
 ### Writing a policy
 
+A scanner that finds something has not failed: `osv-scanner` exits `1` on findings and the target still
+succeeds, while any other non-zero exit means there is no scan and fails it. To block on known CVEs, say
+so in the policy. osv-scanner reports every vulnerability at SARIF level `warning`, whatever its CVSS
+score, so `FindingsAtOrAbove("error")` does not see them; count that scan's findings instead:
+
+```csharp
+var cves = evidence.Scans.Single(s => s.Tool == "osvscanner").Findings;
+if (cves > 0) throw new InvalidOperationException($"{cves} known vulnerabilities.");
+```
+
 Thresholds belong to the adopter, so there are none built in. Override `EnforceSecurityPolicy` and
 throw:
 

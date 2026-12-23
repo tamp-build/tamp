@@ -597,7 +597,7 @@ public sealed class Executor
             // #66: an ambient (imperative / failure-handler) tool exited non-zero. If the target
             // still reports Done, its exit code was read imperatively and dropped — flag it so
             // EmitTargetSuccess can emit the tamp.tool.nonzero_ignored advisory.
-            if (type == BuildEventTypes.ToolExited && payload is ToolExitedPayload te && te.ExitCode != 0)
+            if (type == BuildEventTypes.ToolExited && payload is ToolExitedPayload { Accepted: false })
                 _currentTargetSawNonzeroTool = true;
             Emit(type, _currentTargetId, spanId ?? NewSpanId(), _currentTargetSpanId ?? _buildSpanId, payload);
         }, NewSpanId, _redactionTable,
@@ -872,7 +872,7 @@ public sealed class Executor
                             new ToolExitedPayload { Tool = plan.Executable, ExitCode = exit, DurationMs = cmdSw.Elapsed.TotalMilliseconds });
                         if (exit != 0 && IsCancelledTarget(cleanupScope is not null, null))
                             throw new OperationCanceledException($"{plan.Executable} exited {exit} after the build was cancelled.", interrupt.Token);
-                        if (exit != 0)
+                        if (!plan.IsSuccess(exit))
                         {
                             _log.WriteRaw($"==> {spec.Name} FAILED (exit {exit})");
                             if (spec.FailureMode == FailureMode.Continue)
@@ -1153,7 +1153,7 @@ public sealed class Executor
                         {
                             _redactionTable.RegisterAll(plan);
                             var subExit = ProcessRunner.Execute(plan, _redactedOutput, _redactedOutput);
-                            if (subExit != 0)
+                            if (!plan.IsSuccess(subExit))
                             {
                                 _log.WriteRaw($"==> {sub.Name} (handler) FAILED (exit {subExit}); original failure stands");
                                 break;

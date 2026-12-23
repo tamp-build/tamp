@@ -22,6 +22,14 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
 
   Reading a SARIF file and writing it back now also keeps `kind`, `ruleIndex`, `rule`, `tool.extensions`, rule configuration overrides, and all of a rule's `defaultConfiguration`.
 
+- **`SecurityScanCveSbom` no longer fails the build when osv-scanner finds a vulnerability** ([#250](https://github.com/tamp-build/tamp/issues/250)). osv-scanner exits `1` when the scan worked and found something, and the pipeline treated that as a crash, so a repository with one known CVE in a dependency could never go green, whatever its `EnforceSecurityPolicy` said. The target now succeeds on exit `0` and `1`. Any other exit code (bad arguments, unreadable SBOM, no network) still fails it.
+
+  **If you relied on that failure to block known CVEs, the build now goes green unless you say otherwise.** Override `EnforceSecurityPolicy` and throw when the `osvscanner` scan has findings. osv-scanner reports every vulnerability at SARIF level `warning`, whatever its CVSS score, so a policy on `FindingsAtOrAbove("error")` does not see them ([example](https://github.com/tamp-build/tamp/blob/main/docs/security-chain.md#writing-a-policy)). The findings are still in `cve.sarif`, the receipt, the metrics and DefectDojo.
+
+  The SBOM is now passed with `--lockfile` instead of `--sbom`, which osv-scanner has deprecated. If you override `SecuritySbomFile`, nothing changes: both flags have the same file-name rule.
+
+- **A command can declare which exit codes mean success**: `CommandPlan.SuccessExitCodes`, default `[0]`. Returned plans, failure handlers and `ProcessRunner.Run` honour it, for tools that report a result through their exit code ([#250](https://github.com/tamp-build/tamp/issues/250)).
+
 - **`dotnet format` with two or more `--include`, `--exclude`, `--diagnostics` or `--exclude-diagnostics` entries now applies all of them** ([#256](https://github.com/tamp-build/tamp/issues/256)). `AddInclude("src/").AddInclude("tests/")` was passed to the tool as the single path `src/ tests/`, which matches no file. **With two or more includes and `SetVerifyNoChanges()`, the formatting gate passed whatever the code looked like.** Two diagnostic ids matched no diagnostic in the same way, and two excludes excluded nothing. One entry always worked. Affects `Format`, `FormatWhitespace`, `FormatStyle` and `FormatAnalyzers` in `Tamp.NetCli.V8`, `V9`, `V10` and `V11`.
 
   **After upgrading, a formatting gate that was silently green may start failing on real violations.** Run the same target once without `SetVerifyNoChanges()` to fix them, and commit the result.

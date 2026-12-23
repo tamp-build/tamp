@@ -248,12 +248,20 @@ public abstract class SecurityPipelineBuild : TampBuild
         .Executes(() =>
         {
             SecurityArtifactsDir.CreateDirectory();
-            return OsvScannerCli.ScanSource(s => s
-                .SetSbomFile(SecuritySbomFile)
+            var plan = OsvScannerCli.ScanSource(s => s
+                // -L/--lockfile is how osv-scanner takes an SBOM; --sbom is deprecated. The leading
+                // colon is its documented escape for a path that itself contains one.
+                .AddLockfile($":{SecuritySbomFile.Value}")
                 .SetOutputFile(SecuritySarifCveFile)
                 .SetFormat(OsvScannerFormat.Sarif)
                 .SetAllowNoLockfiles(true)
                 .SetWorkingDirectory(RootDirectory));
+
+            // osv-scanner exits 1 when the scan worked and found vulnerabilities; whether they fail
+            // the build is EnforceSecurityPolicy's decision (#250). Everything else (127 general
+            // error, 128 nothing to scan, 129 API failure, 130 bad config) means there is no
+            // scan to rely on, and still fails the target.
+            return plan with { SuccessExitCodes = [0, 1] };
         });
 
     protected virtual Target SecurityScanTrivy => _ => _

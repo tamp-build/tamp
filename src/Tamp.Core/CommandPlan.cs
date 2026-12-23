@@ -34,6 +34,26 @@ public sealed record CommandPlan
     /// </summary>
     public string? StandardInput { get; init; }
 
+    /// <summary>
+    /// The exit codes that mean the command did its job. Default: <c>0</c> only. Set it for a tool
+    /// that reports a result through its exit code: <c>osv-scanner</c> exits <c>1</c> when the scan
+    /// worked and found vulnerabilities, so its plan declares <c>[0, 1]</c>.
+    /// </summary>
+    /// <remarks>
+    /// The list replaces the default, so include <c>0</c> unless it really is a failure. A plan that
+    /// exits with any other code still fails its target, and <see cref="ProcessRunner.Run"/> still
+    /// throws. Declare only codes the tool documents as "ran to completion": a code it also uses for
+    /// a crash or bad arguments would turn a run that never happened into a success.
+    /// <see cref="ProcessRunner.Execute"/> and <see cref="ProcessRunner.Capture"/> return the raw
+    /// exit code either way.
+    /// </remarks>
+    public IReadOnlyList<int> SuccessExitCodes { get; init; } = ZeroOnly;
+
+    internal bool IsSuccess(int exitCode) => SuccessExitCodes.Contains(exitCode);
+
+    // Shared instance: record equality compares the list by reference.
+    private static readonly IReadOnlyList<int> ZeroOnly = [0];
+
     private static readonly IReadOnlyDictionary<string, string> EmptyEnvironment
         = new Dictionary<string, string>(0);
 }
