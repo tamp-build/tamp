@@ -225,29 +225,6 @@ jobs:
             echo "opengrep download/verify failed — skipping SAST"
           fi
 
-      - name: Secrets (trufflehog — fails the job on VERIFIED secrets)
-        if: env.SKIP != '1'
-        env:
-          TRUFFLEHOG_VERSION: '3.97.9'
-        run: |
-          set -uo pipefail
-          base="https://github.com/trufflesecurity/trufflehog/releases/download/v${TRUFFLEHOG_VERSION}"
-          tarball="trufflehog_${TRUFFLEHOG_VERSION}_linux_amd64.tar.gz"
-          # Download to the asset's real filename so `sha256sum -c` (which reads the name from the checksums
-          # file) can find it — saving as th.tar.gz made verify fail every run ("FAILED open or read") and
-          # silently skip the secrets scan. Anchor the grep to the exact filename. (Mirrors the grype fix, #101.)
-          if curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --retry-delay 2 -o "$tarball" "${base}/${tarball}" \
-             && curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --retry-delay 2 -o th_checksums.txt "${base}/trufflehog_${TRUFFLEHOG_VERSION}_checksums.txt" \
-             && grep " ${tarball}\$" th_checksums.txt | sha256sum -c - \
-             && tar -xzf "$tarball" trufflehog; then
-            ./trufflehog filesystem . --json --no-update > "$EVIDENCE_DIR/trufflehog.json" 2>/dev/null || true
-            if grep -q '"Verified":true' "$EVIDENCE_DIR/trufflehog.json" 2>/dev/null; then
-              echo "::error::trufflehog found VERIFIED secrets"; exit 1
-            fi
-          else
-            echo "trufflehog download/verify failed — skipping secrets scan"
-          fi
-
       - name: Resolve version
         if: env.SKIP != '1'
         run: |
@@ -262,8 +239,19 @@ jobs:
           SHORT=$(git rev-parse --short=7 HEAD)
           echo "TAMP_VERSION=${BASE}+${SHORT}" >> "$GITHUB_ENV"
 
-      - name: Ingest → findings
+      # The script fails the step on a verified secret, and also when the scan did not complete, so that a
+      # crash or a failed download never reads as "no secrets" (tamp#270). Only in the second case (output
+      # scan=incomplete) do the steps below still run: the other evidence is good, no secrets result is
+      # recorded, and the job stays red.
+      - name: Secrets (trufflehog — fails the job on VERIFIED secrets or an incomplete scan)
+        id: secrets
         if: env.SKIP != '1'
+        env:
+          TRUFFLEHOG_VERSION: '3.97.9'
+        run: bash .github/scripts/secrets-scan.sh "$EVIDENCE_DIR"
+
+      - name: Ingest → findings
+        if: ${{ !cancelled() && env.SKIP != '1' && (success() || steps.secrets.outputs.scan == 'incomplete') }}
         env:
           TAMP_COMMIT: ${{ github.sha }}
           TAMP_BRANCH: ${{ github.ref_name }}

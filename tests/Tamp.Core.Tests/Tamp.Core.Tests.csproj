@@ -19,4 +19,9 @@
     <ProjectReference Include="..\..\src\Tamp.Core\Tamp.Core.csproj" />
   </ItemGroup>
 
+  <!-- tools/ is not in Tamp.slnx, so the evidence reader is tested by compiling it here (tamp#270). -->
+  <ItemGroup>
+    <Compile Include="..\..\tools\findings-ingest\SecretsEvidence.cs" Link="SecretsEvidence.cs" />
+  </ItemGroup>
+
 </Project>

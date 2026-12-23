@@ -62,6 +62,11 @@ jobs:
           restore-keys: |
             nuget-${{ runner.os }}-
 
+      # Offline, with a stub scanner. The workflows that use the script run only nightly and on a tag.
+      - name: Test the secrets-scan script
+        if: runner.os == 'Linux'
+        run: bash .github/scripts/secrets-scan.tests.sh
+
       - name: Restore
         run: dotnet restore Tamp.slnx
 
