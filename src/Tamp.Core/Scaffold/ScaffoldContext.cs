@@ -42,6 +42,13 @@ public sealed record ScaffoldContext
     public AbsolutePath? Solution { get; init; }
 
     /// <summary>
+    /// The path a template writes into <c>[Solution("...")]</c>: relative to the directory the build will
+    /// resolve it against (<see cref="TampBuild.RootDirectory"/>), with forward slashes. Null when the bare
+    /// <c>[Solution]</c> finds the solution by itself.
+    /// </summary>
+    public string? SolutionAttributePath { get; init; }
+
+    /// <summary>
     /// Tamp.* package version templates should pin in generated project files.
     /// The CLI fills this with the newest stable Tamp.Core on NuGet (never older
     /// than the CLI), an explicit <c>--tamp-version</c>, or the CLI's own version
@@ -75,6 +82,10 @@ public sealed class ScaffoldContextBuilder
 {
     public required AbsolutePath RepoRoot { get; init; }
     public AbsolutePath? Solution { get; set; }
+
+    /// <inheritdoc cref="ScaffoldContext.SolutionAttributePath"/>
+    public string? SolutionAttributePath { get; set; }
+
     public required string TampCoreVersion { get; init; }
     public bool DotnetToolsJsonExists { get; set; }
     public bool BuildCsAlreadyPresent { get; set; }
@@ -88,6 +99,7 @@ public sealed class ScaffoldContextBuilder
     {
         RepoRoot = RepoRoot,
         Solution = Solution,
+        SolutionAttributePath = SolutionAttributePath,
         TampCoreVersion = TampCoreVersion,
         DotnetToolsJsonExists = DotnetToolsJsonExists,
         BuildCsAlreadyPresent = BuildCsAlreadyPresent,

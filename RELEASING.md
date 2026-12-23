@@ -89,7 +89,9 @@ different.
 
 1. **`findings-ingest` — advisory gate.** Builds, tests, and runs the security chain (SBOM, SCA, SAST, secrets),
    ingests the evidence into `tamp-findings` and reports the ship gate. **Advisory: reported, not enforced** —
-   except the TruffleHog step, which fails on a *verified* secret.
+   except the TruffleHog step, which fails on a *verified* secret and when the scan did not complete (download,
+   crash, nothing scanned). That turns this job red; `publish` still runs. After an incomplete scan the other
+   evidence is ingested and no secrets result is recorded: read the step's log and re-run the job.
 
 2. **`publish` → "Wait for CI to pass on this commit."** The release refuses to publish unless the **CI** workflow
    has already completed successfully on this exact SHA. It polls for **10 minutes** and then fails.

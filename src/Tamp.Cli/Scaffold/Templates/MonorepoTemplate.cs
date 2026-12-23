@@ -35,14 +35,14 @@ public sealed class MonorepoTemplate : IScaffoldTemplate
     {
         var shared = SharedTargets.For(ctx.SettingsStyle);
         var testProject = ctx.SettingsStyle == SettingsStyle.Init ? TestProjectInit : TestProjectFluent;
-        return BuildScaffold.BuildCs(shared, BuildScaffold.ArtifactsAndNupkgPaths, $$"""
+        return BuildScaffold.BuildCs(ctx, shared, BuildScaffold.ArtifactsAndNupkgPaths, $$"""
                 // Fan-out: every *.Tests project in the solution gets its own
                 // dotnet test invocation. A single project's failure surfaces in
                 // the per-target output instead of being buried in a giant log.
                 Target Test => _ => _
                     .DependsOn(Compile)
                     .Executes(() => Solution.Projects
-                        .Where(project => project.Name.EndsWith(".Tests"))
+                        .Where(project => project.Name.EndsWith(".Tests", StringComparison.Ordinal))
             {{testProject}}
 
             {{shared.Pack}}
