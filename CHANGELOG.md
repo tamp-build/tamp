@@ -58,6 +58,8 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
 
 ### Added
 
+- **Docs: an agent playbook for finishing a NUKE migration, and a second dogfood** ([#200](https://github.com/tamp-build/tamp/issues/200), [#201](https://github.com/tamp-build/tamp/issues/201), part of [#58](https://github.com/tamp-build/tamp/issues/58)). The [playbook](docs/nuke-migration/agent-playbook.md) is what to do after `tamp migrate nuke`: what to record from NUKE first, the order to resolve markers in, what to run, and when to stop and ask. The [write-up](docs/nuke-migration/dogfood-ntfycator.md) follows a `Nuke.Components` build to green and says what is missing before the preview label can come off.
+
 - **`tamp migrate nuke --verify` compiles the migrated build and reports the errors no marker accounts for** ([#198](https://github.com/tamp-build/tamp/issues/198), part of [#58](https://github.com/tamp-build/tamp/issues/58)). After the rewrite it runs `dotnet build` on the build project and adds a `verify` section to `tamp-migration.json` and `tamp-migration.md`: every compiler error, each tied to the `// TAMP-MIGRATE(rule-id)` marker that accounts for it, or to none. The count of errors with no marker behind them (**unflagged**) is the migration's contract metric, "flagged, never guessed".
 
   An error is flagged in one of three ways, each drawn to under-claim, because a marker that claims too much hides a broken line:

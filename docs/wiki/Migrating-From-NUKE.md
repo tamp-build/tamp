@@ -2,6 +2,14 @@
 
 Tamp is deliberately NUKE-shaped at the surface — the target authoring DSL syntax is similar because the syntax is good. The architecture underneath is what was rebuilt. This guide is a concept-by-concept mapping for someone porting an existing NUKE build.
 
+## Start with the tool
+
+`tamp migrate nuke` (preview, 1.19.0+) converts the build class and the build project in place and leaves a `TAMP-MIGRATE` marker at every site it will not touch. To finish from there:
+
+- [Agent playbook](https://github.com/tamp-build/tamp/blob/main/docs/nuke-migration/agent-playbook.md): the order to work in, what to run, when to stop and ask. It reads just as well for a person.
+- [Mapping reference](https://github.com/tamp-build/tamp/blob/main/docs/nuke-migration/mapping-reference.md): what each marker's rule means.
+- Two real migrations, with counts: [NSwag](https://github.com/tamp-build/tamp/blob/main/docs/nuke-migration/dogfood-nswag.md) and [NtfyCator](https://github.com/tamp-build/tamp/blob/main/docs/nuke-migration/dogfood-ntfycator.md), a `Nuke.Components` build.
+
 ## What's the same
 
 - **Build class shape.** Derive from a base class, declare `Target`-typed properties, lambda configurer with `_ => _.X().Y().Z()`. NUKE's `class Build : NukeBuild` → Tamp's `class Build : TampBuild`.
@@ -51,11 +59,11 @@ Tamp 1.1.0+: every target is top-level (listed) by default; mark internal helper
 
 ### Components / mixins
 
-NUKE has `Nuke.Components` — `IRestore`, `ICompile`, `ITest`, `IPack`, `IPublish`, `IHazSolution`, `IHazGitRepository`, etc. — an interface-based mixin pattern for target reuse. Tamp does **not** ship this yet, and to be precise about what "yet" means: it is named as a candidate in [ADR 0001](https://github.com/tamp-build/tamp/blob/main/docs/adr/0001-small-core-plugin-architecture.md) and listed on the v2 roadmap, but it is **not designed, not built, and not scheduled**. Staging it after the small core and module catalog stabilised was deliberate — pre-composed target bundles bake in opinions, and baking them in early would have been a guess.
+NUKE has `Nuke.Components`, an interface-based mixin pattern for target reuse. Tamp has [`Tamp.Components`](https://github.com/tamp-build/tamp/blob/main/docs/adr/0020-tamp-components.md) since 1.17.0, with the same idea and a smaller surface:
 
-If your NUKE build leaned heavily on components, you'll write those targets out by hand for now. Concretely, that means one `Target` property per verb (`Restore` / `Compile` / `Test` / `Pack`) wired with `.DependsOn(...)` — the shape in [Build Script Authoring](Build-Script-Authoring). For most builds this is 20–40 lines you write once; the pain scales with how many repos share the same target set.
-
-**This is the single biggest gap for a NUKE migration, and it's open for contribution.** If you have a real NUKE-components-shaped build, you are better positioned to design this than the maintainers are — you know which mixins actually earn their keep. The path is an ADR: open a PR against [`docs/adr/`](https://github.com/tamp-build/tamp/tree/main/docs/adr) with `Status: Proposed`. Anyone may propose one ([ADR 0009](https://github.com/tamp-build/tamp/blob/main/docs/adr/0009-governance-and-namespace-policy.md) §3.1), there's no CLA, and lazy consensus carries it after 7 days without objection.
+- `IRestore`, `ICompile`, `ITest` and `IPack` declare a target and a `*Plan()`. The `dotnet` bodies are `IDotNetRestore`, `IDotNetCompile`, `IDotNetTest` and `IDotNetPack` in `Tamp.Components.NetCli.V10` / `.V11`.
+- There are no settings hooks (`CompileSettings`, `PackSettings`, …). To change one setting you implement the `*Plan()` and restate the whole command ([#219](https://github.com/tamp-build/tamp/issues/219)).
+- `IPublish`, `IReportCoverage`, `IHazGitRepository` and others are not shipped. You write those targets out ([#220](https://github.com/tamp-build/tamp/issues/220) covers the first two).
 
 ### CI configuration generation
 
@@ -100,7 +108,7 @@ NUKE uses Serilog. Tamp ships a minimal in-house `Logger` with `Trace/Debug/Info
 5. **Parameter expressions.** `Requires(() => Solution)` becomes `Requires(() => Solution != null)`.
 6. **`nameof` for dep references.** Tamp's `DependsOn` takes target names; NUKE accepts both delegates and names. Use `nameof(OtherTarget)`.
 7. **`Unlisted` → `Internal()`.** Targets are visible by default in Tamp 1.1.0+; mark helpers you don't want surfaced in `--list` with `.Internal()`. If you've migrated from a pre-1.1.0 Tamp build, strip the obsolete `.TopLevel()` calls — they're now no-ops.
-8. **Components.** If you used `Nuke.Components` interfaces, you'll inline those for now.
+8. **Components.** If you used `Nuke.Components` interfaces, see [Components / mixins](#components--mixins) above.
 9. **CI YAML.** If NUKE was generating your YAML, hand-write it. Tamp ships GitHub Actions / Azure DevOps / TeamCity vendor adapters but doesn't generate the workflow files themselves.
 
 ## See also

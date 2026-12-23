@@ -15,6 +15,8 @@ The single source of truth for converting a NUKE `Build.cs` to Tamp ([ADR 0021](
 
 > Scope: **NUKE 8+**. Every row here has a rule in [`mapping.yaml`](mapping.yaml) (schema 0.2), with a stable id that `tamp migrate nuke` reports and cites in its `// TAMP-MIGRATE(<id>):` markers. The Tamp side of every row backed by an in-tree package (Tamp.Core, Tamp.NetCli, Tamp.Components) is checked against the real API by `tests/Tamp.Migrate.Tests`; satellite wrappers' verbs are checked against their source by hand.
 
+To finish a build after the rewriter has run, follow the [agent playbook](agent-playbook.md).
+
 ---
 
 ## 1. Boilerplate & entrypoint
@@ -270,7 +272,7 @@ NUKE runs coverage via `DotNetTest(... .SetDataCollector("XPlat Code Coverage"))
 
 | NUKE | Tamp | Tier |
 |------|------|------|
-| `ReportGeneratorTasks.ReportGenerator(s => …)` | `ReportGenerator.Run(s => …)` | assisted |
+| `ReportGeneratorTasks.ReportGenerator(s => …)` | `ReportGenerator.Run(tool, s => …)` | assisted |
 
 ### 7.6 SonarScanner (`Tamp.SonarScanner.V10` / `Cli.V6`)
 
