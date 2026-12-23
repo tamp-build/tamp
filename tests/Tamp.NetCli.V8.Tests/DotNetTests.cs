@@ -452,15 +452,51 @@ public sealed class DotNetTests
     }
 
     [Fact]
-    public void Format_Include_And_Exclude_Are_Space_Joined()
+    public void Format_Include_And_Exclude_Emit_One_Argument_Per_Path()
     {
         var args = DotNet.Format(s => s
             .AddInclude("src/")
-            .AddInclude("tests/")
+            .AddInclude("my tests/")
             .AddExclude("**/*.Designer.cs")
             .AddExclude("**/Migrations/")).Arguments;
-        Assert.Equal("src/ tests/", args[IndexOf(args, "--include") + 1]);
-        Assert.Equal("**/*.Designer.cs **/Migrations/", args[IndexOf(args, "--exclude") + 1]);
+        Assert.Equal(
+            ["format", "--include", "src/", "my tests/", "--exclude", "**/*.Designer.cs", "**/Migrations/"],
+            args);
+    }
+
+    /// <summary>
+    /// #256: with the paths joined into one argument, dotnet format matched no file and
+    /// --verify-no-changes exited 0 whatever the code looked like. Runs the real tool.
+    /// </summary>
+    [Fact]
+    public void Format_VerifyNoChanges_With_Two_Includes_Fails_On_A_Badly_Formatted_File()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "tamp-format-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(Path.Combine(root, "src"));
+        Directory.CreateDirectory(Path.Combine(root, "tests"));
+        try
+        {
+            File.WriteAllText(Path.Combine(root, ".editorconfig"), "root = true\n[*.cs]\nindent_style = space\nindent_size = 4\n");
+            File.WriteAllText(Path.Combine(root, "src", "Good.cs"), "public class Good\n{\n    public int X;\n}\n");
+            File.WriteAllText(Path.Combine(root, "tests", "Bad.cs"), "public class Bad\n{\n  public   int X;\n}\n");
+
+            CaptureResult Verify(params string[] includes) => ProcessRunner.Capture(DotNet.FormatWhitespace(s =>
+            {
+                s.SetProject(root).SetFolder().SetVerifyNoChanges().SetWorkingDirectory(root);
+                foreach (var include in includes) s.AddInclude(include);
+            }));
+
+            var clean = Verify("src/");
+            Assert.True(clean.ExitCode == 0, clean.StdoutText + clean.StderrText);
+
+            var both = Verify("src/", "tests/");
+            Assert.NotEqual(0, both.ExitCode);
+            Assert.Contains("Bad.cs", both.StdoutText + both.StderrText);
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { /* best-effort */ }
+        }
     }
 
     [Fact]
@@ -489,14 +525,18 @@ public sealed class DotNetTests
     }
 
     [Fact]
-    public void Format_Diagnostics_And_ExcludeDiagnostics_Are_Space_Joined()
+    public void Format_Diagnostics_And_ExcludeDiagnostics_Emit_One_Argument_Per_Id()
     {
-        var args = DotNet.Format(s => s
-            .AddDiagnosticId("IDE0005")
-            .AddDiagnosticId("IDE0044")
-            .AddExcludeDiagnosticId("CA1822")).Arguments;
-        Assert.Equal("IDE0005 IDE0044", args[IndexOf(args, "--diagnostics") + 1]);
-        Assert.Equal("CA1822", args[IndexOf(args, "--exclude-diagnostics") + 1]);
+        string[] tail = ["--diagnostics", "IDE0005", "IDE0044", "--exclude-diagnostics", "CA1822", "CA1805"];
+        Assert.Equal(["format", .. tail], DotNet.Format(s => s
+            .AddDiagnosticId("IDE0005").AddDiagnosticId("IDE0044")
+            .AddExcludeDiagnosticId("CA1822").AddExcludeDiagnosticId("CA1805")).Arguments);
+        Assert.Equal(["format", "style", .. tail], DotNet.FormatStyle(s => s
+            .AddDiagnosticId("IDE0005").AddDiagnosticId("IDE0044")
+            .AddExcludeDiagnosticId("CA1822").AddExcludeDiagnosticId("CA1805")).Arguments);
+        Assert.Equal(["format", "analyzers", .. tail], DotNet.FormatAnalyzers(s => s
+            .AddDiagnosticId("IDE0005").AddDiagnosticId("IDE0044")
+            .AddExcludeDiagnosticId("CA1822").AddExcludeDiagnosticId("CA1805")).Arguments);
     }
 
     [Fact]

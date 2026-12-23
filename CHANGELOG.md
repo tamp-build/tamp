@@ -22,6 +22,10 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
 
   Reading a SARIF file and writing it back now also keeps `kind`, `ruleIndex`, `rule`, `tool.extensions`, rule configuration overrides, and all of a rule's `defaultConfiguration`.
 
+- **`dotnet format` with two or more `--include`, `--exclude`, `--diagnostics` or `--exclude-diagnostics` entries now applies all of them** ([#256](https://github.com/tamp-build/tamp/issues/256)). `AddInclude("src/").AddInclude("tests/")` was passed to the tool as the single path `src/ tests/`, which matches no file. **With two or more includes and `SetVerifyNoChanges()`, the formatting gate passed whatever the code looked like.** Two diagnostic ids matched no diagnostic in the same way, and two excludes excluded nothing. One entry always worked. Affects `Format`, `FormatWhitespace`, `FormatStyle` and `FormatAnalyzers` in `Tamp.NetCli.V8`, `V9`, `V10` and `V11`.
+
+  **After upgrading, a formatting gate that was silently green may start failing on real violations.** Run the same target once without `SetVerifyNoChanges()` to fix them, and commit the result.
+
 - **A target pulled in by `Triggers` now runs after the target that triggers it** ([#231](https://github.com/tamp-build/tamp/issues/231)). `Publish.Triggers(Announce)` put `Announce` in the plan but gave it no ordering edge, so the two ran in name order: `Announce` first. `Announce.TriggeredBy(Publish)`, which the docs call the same thing, has always ordered correctly; the two spellings now produce the same plan.
 
   **If you use `Triggers`, check `tamp <target> --plan` after upgrading**: a triggered target whose name sorts before its trigger moves to after it. That is the order the method was documented to give, and the order NUKE gives.
