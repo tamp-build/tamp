@@ -196,9 +196,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SHA: ${{ github.sha }}
           # The jobs that must SUCCEED: the ones branch protection requires. macOS is deliberately
-          # not here. Hosted macOS runners are often unavailable, and GitHub cancels a job it cannot
-          # place after 15 minutes; a cancelled optional leg must not block a release (tamp#193).
-          # A job that FAILS still blocks, required or not.
+          # not here. Hosted macOS runners are often unavailable, and a job with no runner stays
+          # queued, sometimes for hours; an optional leg that never starts must not block a release
+          # (tamp#193) or hold it up (tamp#230). A job that FAILS still blocks, required or not.
           REQUIRED_JOBS: |
             build & test (ubuntu-latest)
             build & test (windows-latest)
@@ -207,7 +207,8 @@ jobs:
           set -euo pipefail
           echo "Waiting for the CI run on commit $SHA"
           jobs=""
-          for i in $(seq 1 120); do   # 120 x 10s = 20 min, longer than GitHub's 15-min no-runner cancel
+          idle=0
+          for i in $(seq 1 120); do   # 120 x 10s = 20 min at most
             id=$(gh run list -R "$GITHUB_REPOSITORY" --workflow CI --commit "$SHA" --json databaseId --jq '.[0].databaseId // empty')
             if [ -z "$id" ]; then
               echo "  (no CI run for this commit yet, attempt $i/120)"; sleep 10; continue
@@ -246,6 +247,21 @@ jobs:
               [ -z "$not_ok" ] || echo "::warning::Releasing without optional jobs that did not succeed: $not_ok"
               echo "CI passed on $SHA (run $id): proceeding with release"
               exit 0
+            fi
+            # Required jobs passed, nothing failed, and nothing is running: every job left is still
+            # queued. A job that has not started cannot have failed, so waiting for it only delays
+            # the release. Give it two minutes to get a runner, then go without it. A job that is
+            # in_progress is always waited for, because it can still fail and a failure blocks.
+            active=$(awk -F'\t' '$2 != "completed" && $2 != "queued"' <<<"$jobs")
+            if [ "$required_done" = 1 ] && [ -z "$active" ]; then
+              idle=$((idle + 1))
+              if [ "$idle" -ge 12 ]; then   # 12 x 10s
+                pending=$(awk -F'\t' '$2 != "completed" { print $1 " (" $2 ")" }' <<<"$jobs" | paste -sd ',' - | sed 's/,/, /g')
+                echo "::warning::Required jobs passed; releasing without optional jobs that have not got a runner: $pending"
+                exit 0
+              fi
+            else
+              idle=0
             fi
             echo "  CI run $id $run_status; required jobs done: $([ "$required_done" = 1 ] && echo yes || echo no) (attempt $i/120)"
             sleep 10
