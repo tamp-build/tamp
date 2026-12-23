@@ -11,12 +11,12 @@ namespace Tamp.Cli.Scaffold.Templates;
 internal static class BuildScaffold
 {
     internal const string ArtifactsPath = """
-            AbsolutePath Artifacts => RootDirectory / "artifacts";
+            static AbsolutePath Artifacts => RootDirectory / "artifacts";
         """;
 
     internal const string ArtifactsAndNupkgPaths = $"""
         {ArtifactsPath}
-            AbsolutePath NupkgOut => Artifacts / "nupkg";
+            static AbsolutePath NupkgOut => Artifacts / "nupkg";
         """;
 
     /// <summary>The five files every template writes, around its own <c>Build.cs</c>.</summary>
@@ -30,21 +30,28 @@ internal static class BuildScaffold
     }
 
     /// <summary>
+    /// <c>[Solution]</c>, with a path when auto-discovery would not find the solution <c>tamp init</c> was given (#273).
+    /// </summary>
+    private static string SolutionAttribute(ScaffoldContext ctx) => ctx.SolutionAttributePath is { } path
+        ? $"[Solution(\"{path.Replace("\\", "\\\\").Replace("\"", "\\\"")}\")]"
+        : "[Solution]";
+
+    /// <summary>
     /// A whole <c>Build.cs</c>: parameters, solution, <paramref name="paths"/>, Clean / Restore / Compile,
     /// then the template's own <paramref name="targets"/>.
     /// </summary>
-    internal static string BuildCs(SharedTargets shared, string paths, string targets) => $$"""
+    internal static string BuildCs(ScaffoldContext ctx, SharedTargets shared, string paths, string targets) => $$"""
         using Tamp;
         using Tamp.NetCli.V10;
 
-        class Build : TampBuild
+        sealed class Build : TampBuild
         {
             public static int Main(string[] args) => Execute<Build>(args);
 
             [Parameter("Build configuration")]
             Configuration Configuration = IsLocalBuild ? Configuration.Debug : Configuration.Release;
 
-            [Solution] readonly Solution Solution = null!;
+            {{SolutionAttribute(ctx)}} readonly Solution Solution = null!;
 
         {{paths}}
 

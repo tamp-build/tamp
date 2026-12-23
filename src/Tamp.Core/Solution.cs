@@ -218,7 +218,8 @@ public sealed class SolutionAttribute : ValueInjectionAttribute
             "Set Path explicitly — `[Solution(\"path/to/Foo.slnx\")]` — or place a solution file at the root.");
     }
 
-    private static IEnumerable<AbsolutePath> FindInSubtree(AbsolutePath root)
+    /// <summary>The solutions below <paramref name="root"/>, not in it. <c>tamp init</c> uses it too (#273).</summary>
+    internal static IEnumerable<AbsolutePath> FindInSubtree(AbsolutePath root)
     {
         var stack = new Stack<string>();
         stack.Push(root.Value);

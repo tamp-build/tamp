@@ -362,8 +362,115 @@ public sealed class InitCommandTests : IDisposable
         Run("--solution", explicitSolution);
 
         var buildCs = File.ReadAllText(Path.Combine(_root, "build", "Build.cs"));
-        Assert.Contains("[Solution] readonly Solution Solution = null!;", buildCs);
+        Assert.Contains("[Solution(\"Foo.slnx\")] readonly Solution Solution = null!;", buildCs);
         Assert.DoesNotContain("no-solution-found", _stdout.ToString());
+    }
+
+    // ─── #273: which solution, and what [Solution] says ──────────────────
+
+    private string AddFile(params string[] path)
+    {
+        var file = Path.Combine([_root, .. path]);
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        File.WriteAllText(file, "<Solution />");
+        return file;
+    }
+
+    // Without it the root of the build is wherever a .git, .tamp or solution turns up above the temp directory.
+    private void AddGitDirectory() => Directory.CreateDirectory(Path.Combine(_root, ".git"));
+
+    private string BuildCs(params string[] directory) => File.ReadAllText(Path.Combine([_root, .. directory, "build", "Build.cs"]));
+
+    [Theory]
+    [InlineData("A.slnx", "B.slnx")]
+    [InlineData("A.sln", "B.sln")]
+    [InlineData("a/A.slnx", "b/B.slnx")]
+    [InlineData("a/A.slnx", "b/B.sln")]
+    public void Several_Solutions_Without_The_Flag_Is_An_Error_That_Names_Them_And_The_Flag(string first, string second)
+    {
+        AddFile(first.Split('/'));
+        AddFile(second.Split('/'));
+
+        Assert.Equal(InitCommand.ExitUsage, Run());
+
+        var stderr = _stderr.ToString();
+        Assert.Contains("--solution", stderr);
+        Assert.Contains(Path.GetFileName(first), stderr);
+        Assert.Contains(Path.GetFileName(second), stderr);
+        Assert.False(Directory.Exists(Path.Combine(_root, "build")), "nothing may be written");
+    }
+
+    [Theory]
+    [InlineData("App.slnx")]
+    [InlineData("src/App.slnx")]
+    [InlineData("App.slnx", "App.sln")]
+    [InlineData("App.slnx", "samples/Samples.slnx")]
+    public void A_Solution_That_Auto_Discovery_Finds_Keeps_The_Bare_Attribute(params string[] files)
+    {
+        AddGitDirectory();
+        foreach (var file in files) AddFile(file.Split('/'));
+
+        Assert.Equal(InitCommand.ExitOk, Run());
+
+        Assert.Contains("[Solution] readonly", BuildCs());
+        Assert.DoesNotContain("no-solution-found", _stdout.ToString());
+    }
+
+    [Fact]
+    public void Solution_Flag_Writes_The_Path_Relative_To_The_Repository_With_Forward_Slashes()
+    {
+        AddGitDirectory();
+        var solution = AddFile("src", "a", "A.slnx");
+        AddFile("src", "b", "B.slnx");
+
+        Assert.Equal(InitCommand.ExitOk, Run("--solution", solution));
+
+        Assert.Contains("[Solution(\"src/a/A.slnx\")] readonly", BuildCs());
+    }
+
+    // The build resolves the path from the directory that holds .git, not from the one that holds build/.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Init_In_A_Subdirectory_Writes_The_Path_Relative_To_The_Repository_Root(bool withFlag)
+    {
+        AddGitDirectory();
+        var solution = AddFile("svc", "src", "Svc.slnx");
+        AddFile("other", "Other.slnx");
+        string[] flag = withFlag ? ["--solution", solution] : [];
+
+        var exit = InitCommand.Run([.. flag, Path.Combine(_root, "svc")], _stdout, _stderr, _feed);
+
+        Assert.Equal(InitCommand.ExitOk, exit);
+        Assert.Contains("[Solution(\"svc/src/Svc.slnx\")] readonly", BuildCs("svc"));
+    }
+
+    // In a worktree or submodule .git is a file. The path must be right in an ordinary clone too.
+    [Fact]
+    public void A_Worktree_Inside_The_Repository_Is_Its_Own_Root()
+    {
+        AddGitDirectory();
+        var solution = AddFile("wt", "a", "A.slnx");
+        File.WriteAllText(Path.Combine(_root, "wt", ".git"), "gitdir: ../.git/worktrees/wt");
+
+        InitCommand.Run(["--solution", solution, Path.Combine(_root, "wt")], _stdout, _stderr, _feed);
+
+        Assert.Contains("[Solution(\"a/A.slnx\")] readonly", BuildCs("wt"));
+    }
+
+    [Theory]
+    [InlineData("Missing.slnx")]
+    [InlineData("App.csproj")]
+    [InlineData("src")]
+    public void Solution_Flag_Must_Name_A_Solution_File(string path)
+    {
+        AddFile("App.csproj");
+        Directory.CreateDirectory(Path.Combine(_root, "src"));
+
+        Assert.Equal(InitCommand.ExitUsage, Run("--solution", Path.Combine(_root, path)));
+
+        Assert.Contains(Path.Combine(_root, path), _stderr.ToString());
+        Assert.False(Directory.Exists(Path.Combine(_root, "build")), "nothing may be written");
     }
 
     [Fact]

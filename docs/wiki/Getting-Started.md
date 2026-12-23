@@ -22,7 +22,7 @@ That's it. `tamp init` writes five files into the current directory:
 | Path | Purpose |
 |---|---|
 | `build/Build.cs` | Build script (shape varies by template) with Clean / Restore / Compile / Test / Default targets |
-| `build/Build.csproj` | Pins `Tamp.Core` and `Tamp.NetCli.V10` at the version of the CLI that scaffolded you |
+| `build/Build.csproj` | Pins `Tamp.Core` and `Tamp.NetCli.V10` at the version of the CLI that scaffolded you; independent of your repo's `Directory.*` files (see [below](#the-build-project-stands-apart-from-your-repos-msbuild-settings)) |
 | `.config/dotnet-tools.json` | Registers `dotnet-tamp` as a local tool (only if absent — your existing manifest is preserved) |
 | `tamp.sh` | POSIX entry-point shim that auto-restores the tool manifest on first run, then forwards to `dotnet tamp` |
 | `tamp.cmd` | Windows entry-point shim (same behavior as `tamp.sh`) |
@@ -49,7 +49,7 @@ After `tamp init`, your `build/Build.cs` looks like:
 using Tamp;
 using Tamp.NetCli.V10;
 
-class Build : TampBuild
+sealed class Build : TampBuild
 {
     public static int Main(string[] args) => Execute<Build>(args);
 
@@ -58,7 +58,7 @@ class Build : TampBuild
 
     [Solution] readonly Solution Solution = null!;
 
-    AbsolutePath Artifacts => RootDirectory / "artifacts";
+    static AbsolutePath Artifacts => RootDirectory / "artifacts";
 
     Target Clean => _ => _.Executes(() => CleanArtifacts());
 
@@ -121,7 +121,7 @@ tamp init                                 # default minimal template in cwd
 tamp init --template library              # pick a non-default template
 tamp init --template monorepo             # per-project Test fan-out
 tamp init --settings-style init           # wrapper settings as object initialisers, not fluent setters
-tamp init --solution path/to/Foo.slnx     # explicit solution (otherwise auto-detected)
+tamp init --solution path/to/Foo.slnx     # pick the solution; written into Build.cs
 tamp init --tamp-version 1.21.2           # pin this Tamp version; skips the NuGet lookup
 tamp init --dry-run                       # print would-write list; touch nothing
 tamp init --force                         # overwrite existing files
@@ -144,11 +144,26 @@ Four more flags are **parsed but not yet implemented**, and `tamp init --help` l
 `--template-source <pkg>` and `--offline` and `--with-ci <vendor>` (slated 0.3.0 of the scaffold
 surface), `--interactive` (0.4.0). Passing one is accepted and ignored rather than rejected.
 
-Solution detection: if there's exactly one `.slnx` (preferred) or `.sln` at the repo root, `tamp init` picks it up. Zero or multiple solutions — the scaffold falls back to `[Solution]`'s auto-discovery and tells you in the output.
+Which solution the build uses:
+
+- **One solution**, at the repo root or anywhere below it: `Build.cs` gets a bare `[Solution]`, which finds it at run time. A single `.slnx` at the root wins over `.sln` files beside it and over solutions in subdirectories.
+- **Several solutions**: `tamp init` stops, lists them, and asks for `--solution`.
+- **`--solution <path>`**: the path is relative to your current directory, like any command-line path. `Build.cs` gets it relative to the repository root, `[Solution("src/a/A.slnx")]`, and the build finds it from whichever directory you run `dotnet tamp`. The file must exist.
+- **No solution**: `Build.cs` gets a bare `[Solution]` and the output says that none was found.
+
+If you run `tamp init` in a subdirectory of a repository and the solution is further down, `Build.cs` gets the path from the repository root, because that is where a bare `[Solution]` starts to search.
 
 Versions in the generated `build/Build.csproj` are **pinned, never floating** — floating versions in build scripts have caused enough pain that we don't generate them. The pin is resolved at scaffold time: `tamp init` looks up the newest stable `Tamp.Core` on nuget.org and uses that, never anything older than the CLI doing the scaffolding. If NuGet can't be reached inside 5 seconds it falls back to the CLI's own version, so the on-ramp still works offline. `--tamp-version <x>` pins an explicit version and skips the lookup entirely; `TAMP_NUGET_FLAT_CONTAINER_URL` points the lookup at a different v3 feed.
 
 All three Tamp pins — `Tamp.Core`, `Tamp.NetCli.V10` and `dotnet-tamp` in the tool manifest — get the same version. To upgrade later, edit those references (there is no `tamp upgrade` yet).
+
+### The build project stands apart from your repo's MSBuild settings
+
+`build/Build.csproj` does not import your repository's `Directory.Build.props`, `Directory.Build.targets` or `Directory.Packages.props`. Those files describe the projects you ship; applied to the build script, they stop it from restoring or compiling (Central Package Management, an analyzer every project references, `TreatWarningsAsErrors` with a strict `AnalysisMode`, a `LangVersion`, `TargetFrameworks`).
+
+- **The build project manages its own package versions**, also when the rest of the repository uses Central Package Management. `dotnet add build/Build.csproj package <id>` writes the version into `Build.csproj`.
+- To share one of those files with the build project after all, remove its `<ImportDirectory…>false</…>` line at the top of `Build.csproj`.
+- `nuget.config`, `global.json` and `.editorconfig` still apply. An `.editorconfig` that raises analyzer rules to `error` therefore applies to the code you add to `Build.cs`.
 
 ### Template availability
 
@@ -156,9 +171,9 @@ All three embedded templates (`minimal`, `library`, `monorepo`) ship inside the 
 
 ## Bootstrapping a non-empty project
 
-`tamp init` works on existing repos that already have a `.slnx` / `.sln` solution. The probe finds your solution; the generated `Build.cs` references it via `[Solution]`. If you already have a `build/Build.cs` — `tamp init` refuses to overwrite and tells you; `--force` overwrites.
+`tamp init` works on existing repos that already have a `.slnx` / `.sln` solution. The probe finds your solution; the generated `Build.cs` references it via `[Solution]`. With several, pass `--solution`. If you already have a `build/Build.cs` — `tamp init` refuses to overwrite and tells you; `--force` overwrites.
 
-For repos with a layout the probe doesn't understand, `tamp init` still scaffolds the Build.cs and you wire up the `[Solution]` / sub-build details by hand. There is **one probe today**, for .NET solutions (`DotnetSolutionProbe`): it looks for a single `.slnx` or `.sln`. Yarn-workspace and Turborepo probes do not exist yet — the `monorepo` *template* fans `Test` out per project, but it does not detect a JS monorepo for you. Point `[Solution]` at the right place, or drop it (see below).
+For repos with a layout the probe doesn't understand, `tamp init` still scaffolds the Build.cs and you wire up the `[Solution]` / sub-build details by hand. There is **one probe today**, for .NET solutions (`DotnetSolutionProbe`): it looks for a single `.slnx` or `.sln`, at the root first and then below it. Yarn-workspace and Turborepo probes do not exist yet — the `monorepo` *template* fans `Test` out per project, but it does not detect a JS monorepo for you. Point `[Solution]` at the right place, or drop it (see below).
 
 ## What if I'm not building a .NET project?
 

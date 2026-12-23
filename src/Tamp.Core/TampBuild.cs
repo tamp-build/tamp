@@ -229,7 +229,11 @@ public abstract partial class TampBuild
         _ciHostResolved = false;
     }
 
-    private static string? LocateRootDirectory(string startDirectory)
+    /// <summary>
+    /// The root of a build under <paramref name="startDirectory"/>, or null. Internal so that <c>tamp init</c> can
+    /// write a path relative to the directory the build will resolve it against (#273).
+    /// </summary>
+    internal static string? LocateRootDirectory(string startDirectory)
     {
         var current = new DirectoryInfo(startDirectory);
         while (current is not null)
