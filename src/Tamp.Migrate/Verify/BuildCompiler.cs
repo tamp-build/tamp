@@ -24,6 +24,15 @@ internal sealed record CompileResult
 
     /// <summary>When the build failed with no compiler error to show for it: what it said instead.</summary>
     public IReadOnlyList<string> BuildErrors { get; init; } = [];
+
+    /// <summary>Source files the build's own source generators produced. 0 for a build that uses none.</summary>
+    public int GeneratedSources { get; init; }
+
+    /// <summary>
+    /// Whether <see cref="Errors"/> was computed with those files compiled in. False with a non-zero
+    /// <see cref="GeneratedSources"/> means the list may hold errors that generated code resolves.
+    /// </summary>
+    public bool GeneratedSourcesIncluded { get; init; }
 }
 
 /// <summary>
@@ -33,79 +42,146 @@ internal sealed record CompileResult
 internal interface IBuildCompiler
 {
     /// <param name="projectPath">Absolute path of the build project.</param>
-    CompileResult Compile(string projectPath);
+    /// <param name="timeout">How long the compile may take before it is stopped and reported as not verified.</param>
+    CompileResult Compile(string projectPath, TimeSpan timeout);
 }
 
 /// <summary>
-/// The real compile: <c>dotnet build</c> on the build project, with two things injected through
-/// <c>CustomAfterMicrosoftCommonTargets</c> and nothing written into the repository. <c>ErrorLog</c> makes the
-/// compiler write its diagnostics as SARIF (file, span, id, message, no console text to parse), one log per
-/// project and target framework. The <see cref="Probe"/> generator makes that log complete: csc stops at
-/// declaration errors before it binds method bodies, and the probe reports every error at every stage.
+/// The real compile: <c>dotnet build</c> on the build project, with one targets file injected through
+/// <c>CustomAfterMicrosoftCommonTargets</c> and nothing written into the repository. Just before the compile
+/// that file sets <c>ErrorLog</c>, so the compiler writes its diagnostics as SARIF (file, span, id, message, no
+/// console text to parse), and adds the <see cref="Probe"/> generator, which makes that log complete: csc
+/// stops at declaration errors before it binds method bodies, and the probe reports every error at every stage.
+/// When the build has source generators of its own, a second pass compiles their output in (see the probe).
 /// </summary>
-internal sealed class DotnetBuildCompiler : IBuildCompiler
+/// <param name="scratchRoot">Where the per-run scratch directory is made; the OS temp directory by default.</param>
+internal sealed class DotnetBuildCompiler(string? scratchRoot = null) : IBuildCompiler
 {
     private const string ProbeResource = "Tamp.Migrate.Probe.dll";
+    private const string ScratchPrefix = "tamp-migrate-verify-";
+
+    // Tamp.Migrate.Probe's CompileErrorProbe.GeneratedDirectory: the probe recognises generated sources by it.
+    internal const string GeneratedDirectory = "tamp-verify-generated";
+
+    /// <summary>The path prefix an error in generated code is reported under: it has no file in the repository.</summary>
+    internal const string GeneratedPrefix = "(generated)/";
 
     // Set by an outer `dotnet` (dotnet run, dotnet test, a build that shells out to this tool) for its own SDK.
     // Inherited, they point the build below at that SDK's MSBuild even when the repository's global.json picks another.
     private static readonly string[] InheritedMSBuildVariables = ["MSBuildSDKsPath", "MSBuildExtensionsPath", "MSBUILD_EXE_PATH"];
 
-    public CompileResult Compile(string projectPath)
+    public CompileResult Compile(string projectPath, TimeSpan timeout)
     {
         var projectDirectory = Path.GetDirectoryName(projectPath)!;
         if (ExecutableLocator.Current.ResolveDotnet(projectDirectory) is not { } dotnet)
             return NotBuilt("dotnet wasn't found (not the running host, not under DOTNET_ROOT, not on PATH), so the build project can't be compiled.");
 
-        var scratch = Directory.CreateTempSubdirectory("tamp-migrate-verify-").FullName;
+        // Physical, so a path the compiler reports under it (generated code) compares equal to the one made here.
+        var scratch = PhysicalPath.Of(scratchRoot is null
+            ? Directory.CreateTempSubdirectory(ScratchPrefix).FullName
+            : Directory.CreateDirectory(Path.Combine(scratchRoot, ScratchPrefix + Guid.NewGuid().ToString("N"))).FullName);
+        var clock = Stopwatch.StartNew();
         try
         {
             var targets = Path.Combine(scratch, "verify.targets");
             File.WriteAllText(targets, Targets);
             File.WriteAllBytes(Path.Combine(scratch, ProbeResource), Probe());
 
-            var psi = new ProcessStartInfo(dotnet)
-            {
-                WorkingDirectory = projectDirectory, // the repository's global.json picks the SDK
-                RedirectStandardInput = true, // closed below: the build must not read what this tool was given (an MCP stream, say)
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-            };
-            foreach (var a in Arguments(projectPath, targets)) psi.ArgumentList.Add(a);
-            foreach (var name in InheritedMSBuildVariables) psi.Environment.Remove(name);
+            // The property that imports the targets file is global, so it replaces the repository's own value
+            // of it. Read that first, and import it from the targets file.
+            var evaluated = Run(dotnet, EvaluateArguments(projectPath), projectDirectory, timeout - clock.Elapsed);
+            if (evaluated.TimedOut) return TimedOut(timeout);
+            var chained = evaluated.ExitCode == 0 ? ChainedTargets(evaluated.StandardOutput, projectDirectory) : null;
 
-            int exitCode;
-            string output;
-            try
+            var first = Path.Combine(scratch, "1") + Path.DirectorySeparatorChar;
+            var build = Run(dotnet, BuildArguments(projectPath, targets, first, chained), projectDirectory, timeout - clock.Elapsed);
+            if (build.TimedOut) return TimedOut(timeout);
+            if (build.ExitCode == 0) return new CompileResult { Succeeded = true };
+
+            var logs = Logs(first);
+            var generatedDirectory = Path.Combine(first, GeneratedDirectory) + Path.DirectorySeparatorChar;
+            var generated = Directory.Exists(generatedDirectory)
+                ? Directory.EnumerateFiles(generatedDirectory, "*.cs", SearchOption.AllDirectories).Count()
+                : 0;
+            var included = false;
+            if (generated > 0)
             {
-                using var process = Process.Start(psi)!;
-                process.StandardInput.Close();
-                var stdout = process.StandardOutput.ReadToEndAsync();
-                var stderr = process.StandardError.ReadToEndAsync();
-                process.WaitForExit();
-                exitCode = process.ExitCode;
-                output = stdout.GetAwaiter().GetResult() + "\n" + stderr.GetAwaiter().GetResult();
+                // The probe saw the compilation before the build's other generators added to it. Compile again,
+                // with what they wrote handed back for the probe to add.
+                var second = Path.Combine(scratch, "2") + Path.DirectorySeparatorChar;
+                var again = Run(dotnet, BuildArguments(projectPath, targets, second, chained, generatedDirectory), projectDirectory, timeout - clock.Elapsed);
+                if (again.TimedOut) return TimedOut(timeout);
+                var withGenerated = Logs(second);
+                if (withGenerated.Any(l => l.GeneratedIncluded > 0))
+                {
+                    logs = withGenerated;
+                    included = true;
+                }
             }
-            catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
-            {
-                return NotBuilt($"dotnet build couldn't be started ({ex.Message}).");
-            }
 
-            if (exitCode == 0) return new CompileResult { Succeeded = true };
-
-            var logs = Directory.EnumerateFiles(scratch, "*.sarif").OrderBy(f => f, StringComparer.Ordinal).Select(File.ReadAllText);
-            var (errors, complete) = SarifErrorLog.Merge(logs.Select(SarifErrorLog.Read));
+            var (errors, complete) = SarifErrorLog.Merge(logs);
             return errors.Count > 0
-                ? new CompileResult { Succeeded = false, Errors = errors, Complete = complete }
-                : new CompileResult { Succeeded = false, Complete = false, BuildErrors = BuildErrors(output, exitCode) };
+                ? new CompileResult
+                {
+                    Succeeded = false,
+                    Errors = errors.Select(e => InGenerated(e, generatedDirectory)).ToList(),
+                    Complete = complete,
+                    GeneratedSources = generated,
+                    GeneratedSourcesIncluded = included,
+                }
+                : new CompileResult { Succeeded = false, Complete = false, BuildErrors = BuildErrors(build.Output, build.ExitCode) };
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            return NotBuilt($"dotnet build couldn't be started ({ex.Message}).");
         }
         finally
         {
-            try { Directory.Delete(scratch, recursive: true); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* the OS temp directory; best effort */ }
+            Remove(scratch);
         }
+    }
+
+    // A scratch directory, so best effort; but a process that was just stopped can hold a file in it for a
+    // moment longer, so not on the first refusal.
+    private static void Remove(string scratch)
+    {
+        for (var attempt = 0; attempt < 20; attempt++)
+        {
+            try
+            {
+                Directory.Delete(scratch, recursive: true);
+                return;
+            }
+            catch (DirectoryNotFoundException) { return; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Thread.Sleep(100); }
+        }
+    }
+
+    private static List<SarifErrorLog.Log> Logs(string directory) =>
+        Directory.Exists(directory)
+            ? Directory.EnumerateFiles(directory, "*.sarif").OrderBy(f => f, StringComparer.Ordinal).Select(f => SarifErrorLog.Read(File.ReadAllText(f))).ToList()
+            : [];
+
+    // An error in a generated file is located in the scratch directory, which is about to go.
+    private static CompilerError InGenerated(CompilerError e, string generatedDirectory) =>
+        e.File is { } file && file.StartsWith(generatedDirectory, StringComparison.OrdinalIgnoreCase)
+            ? e with { File = GeneratedPrefix + file[generatedDirectory.Length..].Replace('\\', '/') }
+            : e;
+
+    /// <summary><c>dotnet msbuild</c>, evaluation only: the project's own value of the property the build below sets.</summary>
+    internal static IReadOnlyList<string> EvaluateArguments(string projectPath) =>
+        ["msbuild", projectPath, "-nologo", "-getProperty:CustomAfterMicrosoftCommonTargets"];
+
+    /// <summary>
+    /// The targets file the repository itself hooks in at the same place, as a path the verify targets can
+    /// import; null when it sets none. (MSBuild's own default for the property names a file that usually doesn't
+    /// exist; the import is conditional on it existing, as MSBuild's is.) A relative value is taken from the
+    /// project's directory.
+    /// </summary>
+    internal static string? ChainedTargets(string evaluated, string projectDirectory)
+    {
+        var value = evaluated.ReplaceLineEndings("\n").Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).LastOrDefault();
+        return string.IsNullOrEmpty(value) ? null : Path.GetFullPath(value, projectDirectory);
     }
 
     /// <summary>
@@ -113,25 +189,45 @@ internal sealed class DotnetBuildCompiler : IBuildCompiler
     /// assembly loaded, and locked, after this process has deleted its scratch directory. No MSBuild node reuse:
     /// a worker node that outlives the build keeps the output pipes this process is reading open.
     /// </summary>
-    internal static IReadOnlyList<string> Arguments(string projectPath, string targetsPath) =>
+    /// <param name="projectPath">The build project.</param>
+    /// <param name="targetsPath">The <see cref="Targets"/> file, written beside the probe.</param>
+    /// <param name="output">Where this pass's logs and generated sources go; ends with a separator.</param>
+    /// <param name="chained">The repository's own <c>CustomAfterMicrosoftCommonTargets</c>, to import.</param>
+    /// <param name="generated">A previous pass's generated sources, for the probe to compile in.</param>
+    internal static IReadOnlyList<string> BuildArguments(string projectPath, string targetsPath, string output, string? chained = null, string? generated = null) =>
     [
         "build", projectPath, "-nologo", "-v:q", "-nodeReuse:false",
-        "-p:UseSharedCompilation=false", "-p:CustomAfterMicrosoftCommonTargets=" + Escape(targetsPath),
+        "-p:UseSharedCompilation=false",
+        "-p:CustomAfterMicrosoftCommonTargets=" + Escape(targetsPath),
+        "-p:TampVerifyOutput=" + Escape(output),
+        .. chained is null ? [] : new[] { "-p:TampVerifyChainedTargets=" + Escape(chained) },
+        .. generated is null ? [] : new[] { "-p:TampVerifyGenerated=" + Escape(generated) },
     ];
 
     /// <summary>
     /// Imported at the end of Microsoft.Common.targets by every project of the build (the property is global, so
-    /// it reaches project references too). The log name is per project and framework, so a multi-targeted build
-    /// or a referenced project doesn't overwrite another's log.
+    /// it reaches project references too). Everything is set in a target that runs just before the compile,
+    /// not at evaluation: a repository that sets <c>ErrorLog</c> or trims <c>@(Analyzer)</c> in its own
+    /// Directory.Build.targets is evaluated after this file and would otherwise win. The log and the generated
+    /// files are named per project and framework, so a multi-targeted build or a referenced project doesn't
+    /// overwrite another's. (No trailing separator on the generated-files path: the compiler is handed it in
+    /// quotes, and a backslash before the closing quote escapes it.)
     /// </summary>
     internal const string Targets = """
         <Project>
-          <PropertyGroup>
-            <ErrorLog>$(MSBuildThisFileDirectory)$(MSBuildProjectName)-$(TargetFramework)-$([System.Guid]::NewGuid().ToString('N')).sarif,version=2.1</ErrorLog>
-          </PropertyGroup>
-          <ItemGroup>
-            <Analyzer Include="$(MSBuildThisFileDirectory)Tamp.Migrate.Probe.dll" />
-          </ItemGroup>
+          <Import Project="$(TampVerifyChainedTargets)" Condition="'$(TampVerifyChainedTargets)' != '' and Exists('$(TampVerifyChainedTargets)')" />
+          <Target Name="TampMigrateVerify" BeforeTargets="CoreCompile">
+            <PropertyGroup>
+              <ErrorLog>$(TampVerifyOutput)$(MSBuildProjectName)-$(TargetFramework)-$([System.Guid]::NewGuid().ToString('N')).sarif,version=2.1</ErrorLog>
+              <EmitCompilerGeneratedFiles>true</EmitCompilerGeneratedFiles>
+              <CompilerGeneratedFilesOutputPath>$(TampVerifyOutput)tamp-verify-generated/$(MSBuildProjectName)-$(TargetFramework)</CompilerGeneratedFilesOutputPath>
+            </PropertyGroup>
+            <ItemGroup>
+              <Analyzer Include="$(MSBuildThisFileDirectory)Tamp.Migrate.Probe.dll" />
+              <AdditionalFiles Include="$(TampVerifyGenerated)$(MSBuildProjectName)-$(TargetFramework)/**/*.cs" Condition="'$(TampVerifyGenerated)' != ''" />
+            </ItemGroup>
+            <MakeDir Directories="$(CompilerGeneratedFilesOutputPath)" />
+          </Target>
         </Project>
 
         """;
@@ -150,7 +246,49 @@ internal sealed class DotnetBuildCompiler : IBuildCompiler
     private static string Escape(string value) =>
         value.Replace("%", "%25", StringComparison.Ordinal).Replace(";", "%3B", StringComparison.Ordinal).Replace(",", "%2C", StringComparison.Ordinal);
 
+    private sealed record Finished(int ExitCode, string StandardOutput, string Output, bool TimedOut);
+
+    // One dotnet process, run to its end or to the deadline. On the deadline the whole process tree goes:
+    // MSBuild's worker nodes and the compiler are children, and would otherwise keep running (and keep this
+    // process's pipes open).
+    private static Finished Run(string dotnet, IReadOnlyList<string> arguments, string workingDirectory, TimeSpan remaining)
+    {
+        if (remaining <= TimeSpan.Zero) return new Finished(-1, "", "", TimedOut: true);
+        var psi = new ProcessStartInfo(dotnet)
+        {
+            WorkingDirectory = workingDirectory, // the repository's global.json picks the SDK
+            RedirectStandardInput = true, // closed below: the build must not read what this tool was given (an MCP stream, say)
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+        foreach (var a in arguments) psi.ArgumentList.Add(a);
+        foreach (var name in InheritedMSBuildVariables) psi.Environment.Remove(name);
+
+        using var process = Process.Start(psi)!;
+        process.StandardInput.Close();
+        var stdout = process.StandardOutput.ReadToEndAsync();
+        var stderr = process.StandardError.ReadToEndAsync();
+        if (!process.WaitForExit(remaining))
+        {
+            try { process.Kill(entireProcessTree: true); }
+            catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException) { /* it ended on its own */ }
+            process.WaitForExit();
+            return new Finished(-1, "", "", TimedOut: true);
+        }
+        // The streams end when the last process holding them does. That is normally this one; a straggler it
+        // left behind must not turn a build that finished into one that never returns.
+        if (!Task.WaitAll([stdout, stderr], StreamGrace)) return new Finished(process.ExitCode, "", "", TimedOut: false);
+        return new Finished(process.ExitCode, stdout.Result, stdout.Result + "\n" + stderr.Result, TimedOut: false);
+    }
+
+    private static readonly TimeSpan StreamGrace = TimeSpan.FromSeconds(30);
+
     private static CompileResult NotBuilt(string why) => new() { Succeeded = false, Complete = false, BuildErrors = [why] };
+
+    private static CompileResult TimedOut(TimeSpan timeout) => NotBuilt(
+        $"dotnet build did not finish within {timeout.TotalSeconds.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)} s and was stopped (--verify-timeout <seconds> raises the limit).");
 
     private static readonly Regex ErrorLine = new(@"(?<![\w.])error\s+(?<id>[A-Za-z]+\d+)\s*:\s*(?<text>.*?)(?:\s+\[[^\]]+\])?$",
         RegexOptions.Multiline | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(2));
@@ -173,24 +311,63 @@ internal sealed class DotnetBuildCompiler : IBuildCompiler
     }
 }
 
+/// <summary>A path with every symbolic link in it resolved: the path the operating system reports back.</summary>
+internal static class PhysicalPath
+{
+    /// <summary>
+    /// The compiler reports files by their physical path, so a repository reached through a link
+    /// (<c>/tmp/link/repo</c>, or macOS's <c>/var</c>, which is <c>/private/var</c>) has to be named the same way
+    /// here or no error would be found in the build's files. A path that can't be resolved is returned as given.
+    /// </summary>
+    public static string Of(string path) => Of(Path.GetFullPath(path), hops: 0);
+
+    private static string Of(string full, int hops)
+    {
+        try
+        {
+            var root = Path.GetPathRoot(full) ?? "";
+            var current = root;
+            var parts = full[root.Length..].Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries);
+            for (var i = 0; i < parts.Length; i++)
+            {
+                current = Path.Combine(current, parts[i]);
+                FileSystemInfo info = Directory.Exists(current) ? new DirectoryInfo(current) : new FileInfo(current);
+                if (info.LinkTarget is null) continue;
+                if (hops >= 40 || info.ResolveLinkTarget(returnFinalTarget: true) is not { } target) return full;
+                // The target can itself sit behind a link further up: resolve it, and what is left, from the top.
+                return Of(Path.Combine([target.FullName, .. parts[(i + 1)..]]), hops + 1);
+            }
+            return current.Length == 0 ? full : current;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            return full;
+        }
+    }
+}
+
 /// <summary>Reads a compiler error log (<c>-errorlog</c>, SARIF 2.1) written during a verify build.</summary>
 internal static class SarifErrorLog
 {
-    // Tamp.Migrate.Probe's ids (CompileErrorProbe.RanId / ErrorId). That assembly targets netstandard2.0 and
-    // loads into the compiler, not into this tool, so the ids are repeated here; a test keeps them in step.
+    // Tamp.Migrate.Probe's ids (CompileErrorProbe.RanId / ErrorId / GeneratedId). That assembly targets
+    // netstandard2.0 and loads into the compiler, not into this tool, so the ids are repeated here; a test
+    // keeps them in step.
     internal const string ProbeRanId = "TAMPV000";
     internal const string ProbeErrorId = "TAMPV001";
+    internal const string ProbeGeneratedId = "TAMPV002";
 
     /// <param name="Reported">What the compiler itself reported as an error: its current stage only, plus analyzers.</param>
     /// <param name="Probed">Every error of the compilation, relayed by the probe.</param>
     /// <param name="ProbeRan">The probe ran in this compile, so <paramref name="Probed"/> is the whole list.</param>
-    internal sealed record Log(IReadOnlyList<CompilerError> Reported, IReadOnlyList<CompilerError> Probed, bool ProbeRan);
+    /// <param name="GeneratedIncluded">How many generated source files of an earlier pass the probe compiled in.</param>
+    internal sealed record Log(IReadOnlyList<CompilerError> Reported, IReadOnlyList<CompilerError> Probed, bool ProbeRan, int GeneratedIncluded = 0);
 
     public static Log Read(string sarif)
     {
         var reported = new List<CompilerError>();
         var probed = new List<CompilerError>();
         var ran = false;
+        var generated = 0;
         JsonDocument document;
         try { document = JsonDocument.Parse(sarif); }
         catch (JsonException) { return new Log(reported, probed, ran); } // a compiler killed mid-write: no errors from this log
@@ -203,6 +380,7 @@ internal static class SarifErrorLog
             var (file, line, column, endLine, endColumn) = Location(result);
 
             if (id == ProbeRanId) ran = true;
+            else if (id == ProbeGeneratedId) generated += int.TryParse(message, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var n) ? n : 0;
             else if (id == ProbeErrorId)
             {
                 // "<id>: <the compiler's message>"
@@ -212,7 +390,7 @@ internal static class SarifErrorLog
             else if (Text(result, "level") == "error")
                 reported.Add(new CompilerError(file, line, column, endLine, endColumn, id, message));
         }
-        return new Log(reported, probed, ran);
+        return new Log(reported, probed, ran, generated);
     }
 
     /// <summary>

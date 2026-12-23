@@ -11,7 +11,7 @@ namespace Tamp.Migrate.Tests;
 /// <summary>
 /// The compile side of <c>--verify</c> (tamp-build/tamp#198), short of starting a build: the compiler's SARIF
 /// log read from canned text, and the embedded probe generator run in process. The <c>dotnet build</c> process
-/// itself is not started here (it would restore Tamp packages from the network); see the PR for the manual runs.
+/// itself is started in <see cref="VerifyBuildTests"/>, on a project that needs no package.
 /// </summary>
 public sealed class VerifyCompilerTests
 {
@@ -176,12 +176,88 @@ public sealed class VerifyCompilerTests
         Assert.Single(output.SyntaxTrees); // it adds no source
     }
 
+    // ------------------------------------------------------------------ the probe and the build's other generators
+
+    private const string GeneratedPath = "/scratch/1/tamp-verify-generated/_build-net10.0/Some.Generator/Build.g.cs";
+
+    private static (IReadOnlyList<Diagnostic> Reported, Compilation Output) Probe(string source, params (string Path, string Text)[] additional)
+    {
+        var tree = CSharpSyntaxTree.ParseText(source, new CSharpParseOptions(LanguageVersion.Latest), path: BuildCs);
+        var compilation = CSharpCompilation.Create("Probed", [tree],
+            ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator).Select(p => MetadataReference.CreateFromFile(p)),
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        var probe = Assembly.Load(DotnetBuildCompiler.Probe());
+        var generator = (IIncrementalGenerator)Activator.CreateInstance(probe.GetTypes().Single(t => typeof(IIncrementalGenerator).IsAssignableFrom(t)))!;
+        CSharpGeneratorDriver
+            .Create([generator.AsSourceGenerator()], additional.Select(a => (AdditionalText)new Text(a.Path, a.Text)), new CSharpParseOptions(LanguageVersion.Latest))
+            .RunGeneratorsAndUpdateCompilation(compilation, out var output, out var reported);
+        return (reported, output);
+    }
+
+    private sealed class Text(string path, string text) : AdditionalText
+    {
+        public override string Path => path;
+        public override Microsoft.CodeAnalysis.Text.SourceText GetText(CancellationToken cancellationToken = default) =>
+            Microsoft.CodeAnalysis.Text.SourceText.From(text);
+    }
+
+    // What a build with a source generator of its own looks like before that generator has run.
+    private const string HalfOfAPartial = "partial class Build\n{\n    private static partial int Pattern();\n    int Use() => Pattern();\n}\n";
+
+    /// <summary>
+    /// A generator is handed the compilation as it was before any generator ran, so the probe alone sees a
+    /// partial method nobody implements. That error doesn't exist in the build.
+    /// </summary>
+    [Fact]
+    public void Alone_The_Probe_Reports_What_Another_Generator_Would_Have_Completed()
+    {
+        var (reported, _) = Probe(HalfOfAPartial);
+
+        Assert.StartsWith("CS8795: ", Assert.Single(reported, d => d.Id == SarifErrorLog.ProbeErrorId).GetMessage(), StringComparison.Ordinal);
+        Assert.DoesNotContain(reported, d => d.Id == SarifErrorLog.ProbeGeneratedId);
+    }
+
+    [Fact]
+    public void Given_The_Other_Generators_Output_The_Probe_Compiles_It_In_And_Says_So()
+    {
+        var (reported, output) = Probe(HalfOfAPartial,
+            (GeneratedPath, "partial class Build\n{\n    private static partial int Pattern() => 1;\n}\n"),
+            ("/repo/build/notes.cs", "this is not C#, and not generated: an additional file of the build's own"));
+
+        Assert.DoesNotContain(reported, d => d.Id == SarifErrorLog.ProbeErrorId);
+        Assert.Equal("1", Assert.Single(reported, d => d.Id == SarifErrorLog.ProbeGeneratedId).GetMessage());
+        Assert.Single(output.SyntaxTrees); // compiled in for the count only: the build's own compilation is untouched
+    }
+
+    [Fact]
+    public void An_Error_In_Generated_Code_Is_Located_In_The_Generated_File()
+    {
+        var (reported, _) = Probe(HalfOfAPartial,
+            (GeneratedPath, "partial class Build\n{\n    private static partial int Pattern() => Missing;\n}\n"));
+
+        var error = Assert.Single(reported, d => d.Id == SarifErrorLog.ProbeErrorId);
+        Assert.StartsWith("CS0103: ", error.GetMessage(), StringComparison.Ordinal);
+        Assert.Equal(GeneratedPath, error.Location.GetLineSpan().Path);
+        Assert.Equal(2, error.Location.GetLineSpan().StartLinePosition.Line);
+    }
+
+    [Fact]
+    public void The_Log_Says_How_Many_Generated_Files_Were_Compiled_In()
+    {
+        var log = SarifErrorLog.Read(Sarif(
+            Result(SarifErrorLog.ProbeRanId, "note", "ran"),
+            Result(SarifErrorLog.ProbeGeneratedId, "note", "3")));
+
+        Assert.Equal(3, log.GeneratedIncluded);
+        Assert.Equal(0, SarifErrorLog.Read(Sarif(Result(SarifErrorLog.ProbeRanId, "note", "ran"))).GeneratedIncluded);
+    }
+
     // ------------------------------------------------------------------ the dotnet build invocation
 
     [Fact]
     public void The_Build_Is_Given_The_Targets_File_And_No_Compiler_Server()
     {
-        var args = DotnetBuildCompiler.Arguments("/repo/build/_build.csproj", "/tmp/a,b;c/verify.targets");
+        var args = DotnetBuildCompiler.BuildArguments("/repo/build/_build.csproj", "/tmp/a,b;c/verify.targets", "/tmp/a,b;c/1/");
 
         Assert.Equal("build", args[0]);
         Assert.Equal("/repo/build/_build.csproj", args[1]);
@@ -189,19 +265,85 @@ public sealed class VerifyCompilerTests
         Assert.Contains("-nodeReuse:false", args);
         // `,` and `;` would end the property's value on an MSBuild command line.
         Assert.Contains("-p:CustomAfterMicrosoftCommonTargets=/tmp/a%2Cb%3Bc/verify.targets", args);
+        Assert.Contains("-p:TampVerifyOutput=/tmp/a%2Cb%3Bc/1/", args);
+        Assert.DoesNotContain(args, a => a.StartsWith("-p:TampVerifyChainedTargets", StringComparison.Ordinal));
+        Assert.DoesNotContain(args, a => a.StartsWith("-p:TampVerifyGenerated", StringComparison.Ordinal));
     }
 
     [Fact]
-    public void The_Targets_File_Sets_The_Error_Log_And_Adds_The_Probe()
+    public void The_Second_Pass_Is_Given_The_Repositorys_Own_Targets_And_The_First_Passs_Generated_Files()
+    {
+        var args = DotnetBuildCompiler.BuildArguments("/repo/build/_build.csproj", "/tmp/s/verify.targets", "/tmp/s/2/",
+            chained: "/repo/eng/after.targets", generated: "/tmp/s/1/tamp-verify-generated/");
+
+        Assert.Contains("-p:TampVerifyChainedTargets=/repo/eng/after.targets", args);
+        Assert.Contains("-p:TampVerifyGenerated=/tmp/s/1/tamp-verify-generated/", args);
+    }
+
+    /// <summary>
+    /// Everything the targets file sets, it sets in a target that runs just before the compile. Set at
+    /// evaluation, a repository's Directory.Build.targets (evaluated later) would win: its own ErrorLog, and
+    /// no log in the scratch directory.
+    /// </summary>
+    [Fact]
+    public void The_Targets_File_Sets_The_Error_Log_And_Adds_The_Probe_Just_Before_The_Compile()
     {
         var project = XDocument.Parse(DotnetBuildCompiler.Targets).Root!;
+        var target = Assert.Single(project.Elements("Target"));
+        Assert.Equal("CoreCompile", target.Attribute("BeforeTargets")!.Value);
+        Assert.Empty(project.Elements("PropertyGroup"));
+        Assert.Empty(project.Elements("ItemGroup"));
 
-        var errorLog = Assert.Single(project.Descendants("ErrorLog")).Value;
-        Assert.StartsWith("$(MSBuildThisFileDirectory)", errorLog, StringComparison.Ordinal);
+        var errorLog = Assert.Single(target.Descendants("ErrorLog")).Value;
+        Assert.StartsWith("$(TampVerifyOutput)", errorLog, StringComparison.Ordinal);
         Assert.EndsWith(".sarif,version=2.1", errorLog, StringComparison.Ordinal);
         Assert.Contains("$(MSBuildProjectName)", errorLog, StringComparison.Ordinal); // a referenced project doesn't overwrite the build's log
         Assert.Contains("$(TargetFramework)", errorLog, StringComparison.Ordinal);
-        Assert.Equal("$(MSBuildThisFileDirectory)Tamp.Migrate.Probe.dll", Assert.Single(project.Descendants("Analyzer")).Attribute("Include")!.Value);
+        Assert.Equal("$(MSBuildThisFileDirectory)Tamp.Migrate.Probe.dll", Assert.Single(target.Descendants("Analyzer")).Attribute("Include")!.Value);
+
+        // The compiler writes what the build's generators produce where the next pass, and the probe, find it.
+        Assert.Equal("true", Assert.Single(target.Descendants("EmitCompilerGeneratedFiles")).Value);
+        var generated = Assert.Single(target.Descendants("CompilerGeneratedFilesOutputPath")).Value;
+        Assert.StartsWith($"$(TampVerifyOutput){DotnetBuildCompiler.GeneratedDirectory}/", generated, StringComparison.Ordinal);
+        var handedBack = Assert.Single(target.Descendants("AdditionalFiles"));
+        Assert.StartsWith("$(TampVerifyGenerated)$(MSBuildProjectName)-$(TargetFramework)/", handedBack.Attribute("Include")!.Value, StringComparison.Ordinal);
+        Assert.Equal("'$(TampVerifyGenerated)' != ''", handedBack.Attribute("Condition")!.Value);
+    }
+
+    /// <summary>
+    /// The property that brings the targets file in is global, so it replaces the repository's own value of
+    /// it. That value is read first and imported from the targets file, on the same condition MSBuild imports
+    /// it on (its default names a file that usually isn't there).
+    /// </summary>
+    [Fact]
+    public void The_Repositorys_Own_Value_Of_The_Hook_Is_Imported_Not_Replaced()
+    {
+        var import = Assert.Single(XDocument.Parse(DotnetBuildCompiler.Targets).Root!.Elements("Import"));
+        Assert.Equal("$(TampVerifyChainedTargets)", import.Attribute("Project")!.Value);
+        Assert.Equal("'$(TampVerifyChainedTargets)' != '' and Exists('$(TampVerifyChainedTargets)')", import.Attribute("Condition")!.Value);
+
+        Assert.Equal(["msbuild", "/repo/build/_build.csproj", "-nologo", "-getProperty:CustomAfterMicrosoftCommonTargets"],
+            DotnetBuildCompiler.EvaluateArguments("/repo/build/_build.csproj"));
+
+        var directory = Path.GetDirectoryName(BuildCs)!;
+        var absolute = Path.Combine(directory, "eng", "after.targets");
+        Assert.Null(DotnetBuildCompiler.ChainedTargets("", directory));
+        Assert.Null(DotnetBuildCompiler.ChainedTargets("\r\n", directory));
+        Assert.Equal(absolute, DotnetBuildCompiler.ChainedTargets(absolute + "\r\n", directory));
+        Assert.Equal(absolute, DotnetBuildCompiler.ChainedTargets(Path.Combine("eng", "after.targets") + "\n", directory));
+    }
+
+    /// <summary>The probe's name for the directory and this tool's are two constants in two assemblies.</summary>
+    [Fact]
+    public void The_Probe_And_The_Tool_Agree_On_Their_Names()
+    {
+        var probe = Assembly.Load(DotnetBuildCompiler.Probe()).GetTypes().Single(t => typeof(IIncrementalGenerator).IsAssignableFrom(t));
+        string Constant(string name) => (string)probe.GetField(name)!.GetRawConstantValue()!;
+
+        Assert.Equal(DotnetBuildCompiler.GeneratedDirectory, Constant("GeneratedDirectory"));
+        Assert.Equal(SarifErrorLog.ProbeRanId, Constant("RanId"));
+        Assert.Equal(SarifErrorLog.ProbeErrorId, Constant("ErrorId"));
+        Assert.Equal(SarifErrorLog.ProbeGeneratedId, Constant("GeneratedId"));
     }
 
     [Fact]

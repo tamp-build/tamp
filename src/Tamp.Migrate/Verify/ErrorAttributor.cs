@@ -12,15 +12,28 @@ namespace Tamp.Migrate.Verify;
 /// to none. Pure: it reads the sources as they stand (the markers are the ones in the files now, so it works
 /// the same after a person or an agent has resolved some) and compiles nothing.
 ///
+/// The metric this feeds is the count of errors with <em>no</em> marker behind them, so every rule below is
+/// drawn to under-claim. A marker that claims too much hides a broken line; one that claims too little puts a
+/// line on the list that a person then looks at.
+///
 /// An error is flagged in one of three ways, tried in this order. Everything else is unflagged.
 /// <list type="number">
-/// <item><b>In place.</b> It starts inside the using, statement or member a marker sits on (the innermost
-/// one). A marker above a <em>type</em> is the exception: it does not claim the type's body, or even its whole
-/// header. It claims only the header entries its rule names (the attribute, the base-list entry), because a
-/// marker for one interface says nothing about the others in the list.</item>
-/// <item><b>At a declaration.</b> The expression that fails names a field, property, method or event of the
-/// build whose declaration carries a marker: <c>GitRepository.Tags</c> under the marker on the
-/// <c>[GitRepository]</c> field.</item>
+/// <item><b>In place.</b> It starts in the code a marker sits on. The rewriter puts a marker above the nearest
+/// using, statement or member around the site it is about, so a site in a statement has its marker on that
+/// statement, and the claim stops where another statement would carry its own. A marker above a
+/// <em>statement</em> has that statement less the statements nested in it: above <c>foreach (…) { … }</c>, the
+/// header and not the body. A marker above a <em>member</em> has the member less the block bodies of the
+/// lambdas in it: above a target, its fluent chain and expression lambdas, not the block of its
+/// <c>Executes(() =&gt; { … })</c>. Two kinds of marker are narrower still, because their rule says what they
+/// are about. One above a member whose rule names a call found in it (<c>OnlyWhen</c>) claims that call and
+/// its arguments. One above a <em>type</em> claims the attributes and base-list entries its rule names, and
+/// nothing else of the type.</item>
+/// <item><b>At a declaration.</b> The failing expression is, or hangs off, a field, property, method or event
+/// of the same type whose declaration carries a marker that is about the declaration: <c>GitRepository.Tags</c>
+/// under the marker on the <c>[GitRepository]</c> field. Only the root of the receiver chain counts, never an
+/// argument, and never a member of some other class that happens to have the same name. An operator that
+/// doesn't apply (<c>dir / Configuration</c>) counts for either operand; a conditional (<c>c ? A : B</c>)
+/// only when both of its values are flagged.</item>
 /// <item><b>At the build project.</b> It is on a <c>using</c> for a namespace that isn't NUKE's and no longer
 /// resolves, and the build project carries its marker: a package NUKE brought in transitively.</item>
 /// </list>
@@ -36,14 +49,14 @@ internal sealed class ErrorAttributor
     private static readonly CSharpParseOptions ParseOptions = new(LanguageVersion.Latest);
 
     private readonly Dictionary<string, FileModel> _files = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, FlaggedBy> _declarations = new(StringComparer.Ordinal);
+    private readonly Dictionary<(string Type, string Member), FlaggedBy> _declarations = [];
     private readonly FlaggedBy? _project;
 
     /// <param name="sources">The build's C# files as they are now; paths relative to the repository root.</param>
     /// <param name="project">The build project, for the marker in it; null when there is none.</param>
     /// <param name="ruleNames">
-    /// The names a rule matches (<c>mapping.yaml</c>'s <c>match.names</c>), by rule id: what a marker above a
-    /// type declaration is about. Empty for an id the mapping doesn't have.
+    /// The names a rule is about, by rule id (<see cref="Verifier.RuleNames"/>): what it matches in
+    /// <c>mapping.yaml</c> and what it rewrites that to. Empty for an id the mapping doesn't have.
     /// </param>
     public ErrorAttributor(IEnumerable<SourceFile> sources, SourceFile? project, Func<string, IReadOnlyCollection<string>> ruleNames)
     {
@@ -51,7 +64,7 @@ internal sealed class ErrorAttributor
         {
             var model = FileModel.Create(source, ruleNames);
             _files[source.Path] = model;
-            foreach (var (name, by) in model.Declarations) _declarations.TryAdd(name, by);
+            foreach (var (key, by) in model.Declarations) _declarations.TryAdd(key, by);
         }
         _project = project is null ? null : ProjectMarker(project);
     }
@@ -62,11 +75,12 @@ internal sealed class ErrorAttributor
     /// <param name="e">An error whose <see cref="CompilerError.File"/> is relative to the repository root.</param>
     private FlaggedBy? FlaggedBy(CompilerError e)
     {
-        if (e.File is null || !_files.TryGetValue(e.File, out var file) || file.Span(e) is not { } span) return null;
+        if (e.File is null || File(e.File) is not { } found || found.Model.Span(e) is not { } span) return null;
+        var (path, file) = found;
 
-        // 1. In place: the innermost marked span the error starts in.
-        var region = file.Regions.Where(r => r.Span.Contains(span.Start)).OrderBy(r => r.Span.Length).ThenBy(r => r.Line).FirstOrDefault();
-        if (region is not null) return new FlaggedBy(FlaggedVia.Marker, region.RuleId, e.File, region.Line);
+        // 1. In place: the innermost claim the error starts in.
+        var region = file.Regions.Where(r => r.Contains(span.Start)).OrderBy(r => r.Span.Length).ThenBy(r => r.Line).FirstOrDefault();
+        if (region is not null) return new FlaggedBy(FlaggedVia.Marker, region.RuleId, path, region.Line);
 
         var node = file.Root.FindNode(span, getInnermostNodeForTie: true);
 
@@ -74,44 +88,104 @@ internal sealed class ErrorAttributor
         if (node.FirstAncestorOrSelf<UsingDirectiveSyntax>() is { } directive)
             return _project is not null && e.Id is "CS0246" or "CS0234" && !IsNuke(directive) ? _project : null;
 
-        // 2. At a declaration: the failing expression names a flagged member of the build.
-        if (Scope(node) is { } scope)
-            foreach (var name in References(scope))
-                if (_declarations.TryGetValue(name, out var declaration)) return declaration;
+        // 2. At a declaration: the failing expression is a flagged member of the type it is written in.
+        return Subject(node) is { } subject ? Declaration(subject, TypePath(node)) : null;
+    }
 
-        return null;
+    private FlaggedBy? Declaration(ExpressionSyntax expression, string type)
+    {
+        switch (Unwrap(expression))
+        {
+            // An operator that doesn't apply to its operands: either one can be the flagged one.
+            case BinaryExpressionSyntax binary:
+                return Declaration(binary.Left, type) ?? Declaration(binary.Right, type);
+            // The value is one or the other: the error is the marker's only if both are flagged.
+            case ConditionalExpressionSyntax conditional:
+                return Declaration(conditional.WhenFalse, type) is null ? null : Declaration(conditional.WhenTrue, type);
+            case var other:
+                return Root(other) is var (name, qualified) && (qualified || !Shadowed(name))
+                    && _declarations.TryGetValue((type, name.Identifier.Text), out var declaration) ? declaration : null;
+        }
+    }
+
+    // The compiler names a file the way the build named it. On a case-insensitive file system that can differ
+    // in case from how the directory listing spelled it.
+    private (string Path, FileModel Model)? File(string path)
+    {
+        if (_files.TryGetValue(path, out var exact)) return (path, exact);
+        var others = _files.Where(f => string.Equals(f.Key, path, StringComparison.OrdinalIgnoreCase)).Take(2).ToList();
+        return others.Count == 1 ? (others[0].Key, others[0].Value) : null;
     }
 
     /// <summary>
     /// The expression an error is about. For "X has no member Y" the compiler underlines <c>Y</c>, and what
-    /// matters is <c>X</c>: the receiver. Otherwise it is the expression the compiler underlined. Null when
-    /// the error isn't on an expression (a member's signature, say): there is nothing it "names".
+    /// matters is <c>X</c>, the chain it hangs off. Otherwise it is the expression the compiler underlined.
+    /// Arguments of calls along a chain are never looked at: <c>string.Concat("a", Configuration).Missing</c>
+    /// is not about <c>Configuration</c>.
     /// </summary>
-    private static ExpressionSyntax? Scope(SyntaxNode node) => node switch
+    private static ExpressionSyntax? Subject(SyntaxNode node) => node switch
     {
         { Parent: MemberAccessExpressionSyntax access } when access.Name == node => access.Expression,
         { Parent: MemberBindingExpressionSyntax binding } when binding.Name == node
             && binding.FirstAncestorOrSelf<ConditionalAccessExpressionSyntax>() is { } conditional => conditional.Expression,
         ArgumentSyntax argument => argument.Expression,
-        ExpressionSyntax expression => expression,
+        ExpressionSyntax self => self,
         _ => null,
     };
 
-    /// <summary>
-    /// The names an expression reads as its own (<c>X</c>, <c>this.X</c>), not as someone else's member
-    /// (<c>y.X</c>). Lambda bodies are not searched: an error on a whole lambda isn't about every name in it.
-    /// </summary>
-    private static IEnumerable<string> References(ExpressionSyntax scope) =>
-        scope.DescendantNodesAndSelf(n => n is not AnonymousFunctionExpressionSyntax)
-            .OfType<IdentifierNameSyntax>()
-            .Where(id => id.Parent switch
+    // Where a chain of member accesses, calls and indexers starts: `X` in `X.A(b).C[d]`, `X` in `this.X.A`.
+    private static (IdentifierNameSyntax Name, bool Qualified)? Root(ExpressionSyntax expression) => Unwrap(expression) switch
+    {
+        IdentifierNameSyntax name => (name, false),
+        MemberAccessExpressionSyntax { Expression: ThisExpressionSyntax or BaseExpressionSyntax, Name: IdentifierNameSyntax name } => (name, true),
+        MemberAccessExpressionSyntax access => Root(access.Expression),
+        InvocationExpressionSyntax invocation => Root(invocation.Expression),
+        ElementAccessExpressionSyntax element => Root(element.Expression),
+        ConditionalAccessExpressionSyntax conditional => Root(conditional.Expression),
+        _ => null,
+    };
+
+    private static ExpressionSyntax Unwrap(ExpressionSyntax expression) => expression switch
+    {
+        ParenthesizedExpressionSyntax parenthesized => Unwrap(parenthesized.Expression),
+        CastExpressionSyntax cast => Unwrap(cast.Expression),
+        PostfixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.SuppressNullableWarningExpression } suppressed => Unwrap(suppressed.Operand),
+        _ => expression,
+    };
+
+    // A parameter or a local of the same name is what an unqualified name means; the member is hidden there.
+    private static bool Shadowed(IdentifierNameSyntax name)
+    {
+        var text = name.Identifier.Text;
+        foreach (var ancestor in name.Ancestors())
+        {
+            var parameters = ancestor switch
             {
-                MemberAccessExpressionSyntax access when access.Name == id => access.Expression is ThisExpressionSyntax or BaseExpressionSyntax,
-                MemberBindingExpressionSyntax or QualifiedNameSyntax or NameColonSyntax or NameEqualsSyntax => false,
-                AssignmentExpressionSyntax { Parent: InitializerExpressionSyntax } assignment when assignment.Left == id => false,
-                _ => true,
-            })
-            .Select(id => id.Identifier.Text);
+                SimpleLambdaExpressionSyntax lambda => [lambda.Parameter],
+                ParenthesizedLambdaExpressionSyntax lambda => lambda.ParameterList.Parameters,
+                AnonymousMethodExpressionSyntax { ParameterList: { } list } => list.Parameters,
+                LocalFunctionStatementSyntax function => function.ParameterList.Parameters,
+                BaseMethodDeclarationSyntax method => method.ParameterList.Parameters,
+                _ => (IEnumerable<ParameterSyntax>)[],
+            };
+            if (parameters.Any(p => p.Identifier.Text == text)) return true;
+            if (ancestor is not MemberDeclarationSyntax member) continue;
+
+            return member.DescendantNodes().Any(n => n switch
+            {
+                VariableDeclaratorSyntax { Parent.Parent: not BaseFieldDeclarationSyntax } local => local.Identifier.Text == text,
+                SingleVariableDesignationSyntax designation => designation.Identifier.Text == text,
+                ForEachStatementSyntax each => each.Identifier.Text == text,
+                CatchDeclarationSyntax caught => caught.Identifier.Text == text,
+                _ => false,
+            });
+        }
+        return false;
+    }
+
+    // The type a node is written in, outermost first: `Build`, `Build.Nested`. Partial parts share it.
+    private static string TypePath(SyntaxNode node) =>
+        string.Join('.', node.AncestorsAndSelf().OfType<BaseTypeDeclarationSyntax>().Reverse().Select(t => t.Identifier.Text));
 
     private static bool IsNuke(UsingDirectiveSyntax directive) =>
         directive.Name?.ToString() is { } name && (name == "Nuke" || name.StartsWith("Nuke.", StringComparison.Ordinal));
@@ -125,14 +199,18 @@ internal sealed class ErrorAttributor
         return new FlaggedBy(FlaggedVia.BuildProject, match.Groups["id"].Value, project.Path, line);
     }
 
-    private sealed record Region(TextSpan Span, string RuleId, int Line);
+    /// <summary>What one marker claims: a span, less the nested code another marker would be on.</summary>
+    private sealed record Region(TextSpan Span, IReadOnlyList<TextSpan> Nested, string RuleId, int Line)
+    {
+        public bool Contains(int position) => Span.Contains(position) && !Nested.Any(n => n.Contains(position));
+    }
 
     private sealed class FileModel
     {
         public required SyntaxNode Root { get; init; }
         public required SourceText Text { get; init; }
         public List<Region> Regions { get; } = [];
-        public List<(string Name, FlaggedBy By)> Declarations { get; } = [];
+        public List<((string Type, string Member) Key, FlaggedBy By)> Declarations { get; } = [];
 
         public static FileModel Create(SourceFile source, Func<string, IReadOnlyCollection<string>> ruleNames)
         {
@@ -157,10 +235,12 @@ internal sealed class ErrorAttributor
                 var line = model.Text.Lines.GetLineFromPosition(trivia.SpanStart).LineNumber + 1;
                 foreach (var id in matches.Select(m => m.Groups["id"].Value))
                 {
-                    foreach (var span in Claimed(anchor, ruleNames(id)))
-                        model.Regions.Add(new Region(span, id, line));
-                    foreach (var name in Declared(anchor))
-                        model.Declarations.Add((name, new FlaggedBy(FlaggedVia.Declaration, id, source.Path, line)));
+                    var names = ruleNames(id);
+                    var nested = Own(anchor).Where(n => Nested(anchor, n)).Select(n => n.Span).ToList();
+                    foreach (var span in Claimed(anchor, names))
+                        model.Regions.Add(new Region(span, nested, id, line));
+                    foreach (var name in Declared(anchor, names))
+                        model.Declarations.Add(((TypePath(anchor.Parent!), name), new FlaggedBy(FlaggedVia.Declaration, id, source.Path, line)));
                 }
             }
             return model;
@@ -182,26 +262,77 @@ internal sealed class ErrorAttributor
             return position <= textLine.EndIncludingLineBreak ? position : null;
         }
 
-        // What a marker on this node claims by containment.
-        private static IEnumerable<TextSpan> Claimed(SyntaxNode anchor, IReadOnlyCollection<string> names) => anchor switch
+        // A node's own code: everything in it down to, and including, the nested code its marker doesn't
+        // reach, and nothing inside that.
+        private static IEnumerable<SyntaxNode> Own(SyntaxNode anchor) =>
+            anchor.DescendantNodes(n => n == anchor || !Nested(anchor, n));
+
+        // Where a marker stops. Above a statement: at the statements inside it (the body of a loop, the block
+        // of a lambda), each of which would carry the marker for a site of its own. Above a member: at the
+        // block bodies of its lambdas, so a target's marker has its fluent chain and not what Executes runs. A
+        // method's own body stays with the method.
+        private static bool Nested(SyntaxNode anchor, SyntaxNode node) => anchor is MemberDeclarationSyntax
+            ? node is BlockSyntax { Parent: AnonymousFunctionExpressionSyntax }
+            : node is StatementSyntax;
+
+        // What a marker on this node claims by containment (before the nested statements are taken out).
+        private static IEnumerable<TextSpan> Claimed(SyntaxNode anchor, IReadOnlyCollection<string> names)
         {
-            BaseTypeDeclarationSyntax type => type.AttributeLists.SelectMany(l => l.Attributes)
-                .Where(a => names.Contains(Syntax.AttributeName(a))).Select(a => a.Span)
-                .Concat((type.BaseList?.Types ?? default).Where(t => SimpleName(t.Type) is { } n && names.Contains(n)).Select(t => t.Span)),
-            BaseNamespaceDeclarationSyntax => [],
-            _ => [anchor.Span],
+            switch (anchor)
+            {
+                case BaseTypeDeclarationSyntax type:
+                    return type.AttributeLists.SelectMany(l => l.Attributes)
+                        .Where(a => names.Contains(Syntax.AttributeName(a))).Select(a => a.Span)
+                        .Concat((type.BaseList?.Types ?? default).Where(t => SimpleName(t.Type) is { } n && names.Contains(n)).Select(t => t.Span));
+                case BaseNamespaceDeclarationSyntax:
+                    return [];
+                case MemberDeclarationSyntax:
+                    // A marker that is there for a call in the member (`.OnlyWhen(...)` in a target's chain) has
+                    // that call, not the rest of the chain.
+                    var calls = Own(anchor).OfType<InvocationExpressionSyntax>().Where(i => Called(i) is { } called && names.Contains(called.Identifier.Text)).ToList();
+                    return calls.Count > 0 ? calls.Select(Call) : [anchor.Span];
+                default:
+                    return [anchor.Span];
+            }
+        }
+
+        private static SimpleNameSyntax? Called(InvocationExpressionSyntax invocation) => invocation.Expression switch
+        {
+            MemberAccessExpressionSyntax access => access.Name,
+            MemberBindingExpressionSyntax binding => binding.Name,
+            SimpleNameSyntax name => name,
+            _ => null,
         };
 
-        // The members a marker flags at their declaration. Types aren't among them: a marker above a class is
-        // about an entry in its header, and every error in the build that mentions the class would otherwise ride on it.
-        private static IEnumerable<string> Declared(SyntaxNode anchor) => anchor switch
+        // A call, from its name to its closing parenthesis. In a fluent chain the receiver is the calls before
+        // it, which are not this marker's; a plain receiver (`Log` in `Log.Information(..)`) is part of the call.
+        private static TextSpan Call(InvocationExpressionSyntax invocation)
         {
-            BaseFieldDeclarationSyntax field => field.Declaration.Variables.Select(v => v.Identifier.Text),
-            PropertyDeclarationSyntax property => [property.Identifier.Text],
-            MethodDeclarationSyntax method => [method.Identifier.Text],
-            EventDeclarationSyntax @event => [@event.Identifier.Text],
-            _ => [],
-        };
+            var start = invocation.Expression is MemberAccessExpressionSyntax access
+                ? access.Expression.DescendantNodesAndSelf().OfType<InvocationExpressionSyntax>().Any() ? access.Name.SpanStart : access.SpanStart
+                : Called(invocation)!.SpanStart;
+            return TextSpan.FromBounds(start, invocation.Span.End);
+        }
+
+        // The members a marker flags at their declaration: only when the marker is about the declaration, which
+        // shows in its head (an attribute, the declared type or the member's own name is one the rule names).
+        // A marker that sits on a target because of a call in its chain doesn't flag the target. Types aren't
+        // here at all: every error in the build that mentions the class would otherwise ride on its marker.
+        private static IEnumerable<string> Declared(SyntaxNode anchor, IReadOnlyCollection<string> names)
+        {
+            var (declared, type) = anchor switch
+            {
+                BaseFieldDeclarationSyntax field => (field.Declaration.Variables.Select(v => v.Identifier.Text).ToList(), field.Declaration.Type),
+                PropertyDeclarationSyntax property => ([property.Identifier.Text], property.Type),
+                MethodDeclarationSyntax method => ([method.Identifier.Text], method.ReturnType),
+                _ => ((List<string>)[], (TypeSyntax?)null),
+            };
+            if (type is null) return [];
+            var head = ((MemberDeclarationSyntax)anchor).AttributeLists.SelectMany(l => l.Attributes).Select(Syntax.AttributeName)
+                .Concat(type.DescendantNodesAndSelf().OfType<SimpleNameSyntax>().Select(n => n.Identifier.Text))
+                .Concat(declared);
+            return head.Any(names.Contains) ? declared : [];
+        }
 
         private static string? SimpleName(TypeSyntax type) => type switch
         {

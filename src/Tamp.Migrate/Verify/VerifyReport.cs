@@ -8,19 +8,25 @@ namespace Tamp.Migrate.Verify;
 // MigrateExitCodes.cs, nothing else from Tamp.Migrate, no Roslyn. A consumer that must not reference
 // Tamp.Migrate, such as `tamp mcp` in Tamp.Cli, links this file and reads the section with VerifyReport.Read.
 
-/// <summary>The four outcomes of a verify run. The exit code follows from it (<see cref="MigrateExitCodes"/>).</summary>
+/// <summary>The outcomes of a verify run. The exit code follows from it (<see cref="MigrateExitCodes"/>).</summary>
 internal static class VerifyStatus
 {
     /// <summary>The build compiles.</summary>
     public const string Clean = "clean";
 
-    /// <summary>There are compiler errors, and a marker accounts for every one of them.</summary>
+    /// <summary>There are compiler errors, the list is the whole list, and a marker accounts for every one of them.</summary>
     public const string Flagged = "flagged";
+
+    /// <summary>
+    /// The compiler stopped early (a syntax error, or the probe didn't run), so the list is partial. Every error
+    /// in it is flagged, but the ones not reported yet may not be: not a pass.
+    /// </summary>
+    public const string Incomplete = "incomplete";
 
     /// <summary>At least one compiler error has no marker behind it: the tool left broken code without saying so.</summary>
     public const string Unflagged = "unflagged";
 
-    /// <summary>The build never reached the compiler (no project, no dotnet, a failed restore): nothing was counted.</summary>
+    /// <summary>The build never reached the compiler (no project, no dotnet, a failed restore, a timeout): nothing was counted.</summary>
     public const string NotCompiled = "not-compiled";
 }
 
@@ -89,16 +95,34 @@ internal sealed record VerifyReport
     /// <summary>With <see cref="VerifyStatus.NotCompiled"/>: why, in the build's own words.</summary>
     public IReadOnlyList<string> BuildErrors { get; init; } = [];
 
-    /// <summary>The exit code this result stands for.</summary>
+    /// <summary>Source files the build's own source generators produced. 0 for a build that uses none.</summary>
+    public int GeneratedSources { get; init; }
+
+    /// <summary>
+    /// Whether the errors were computed with those files compiled in. False with a non-zero
+    /// <see cref="GeneratedSources"/>: the list may hold errors that generated code resolves (a partial method a
+    /// generator implements), so its counts are an upper bound, not the definitive list.
+    /// </summary>
+    public bool GeneratedSourcesIncluded { get; init; }
+
+    /// <summary>
+    /// The exit code this result stands for. Only the two statuses that are a pass exit 0: a status this
+    /// version doesn't know (a report written by a later one) is not a pass.
+    /// </summary>
     [JsonIgnore]
     public int ExitCode => Status switch
     {
+        VerifyStatus.Clean or VerifyStatus.Flagged => MigrateExitCodes.Success,
         VerifyStatus.Unflagged => MigrateExitCodes.UnflaggedErrors,
-        VerifyStatus.NotCompiled => MigrateExitCodes.VerifyNotCompiled,
-        _ => MigrateExitCodes.Success,
+        _ => MigrateExitCodes.NotVerified,
     };
 
-    public static VerifyReport Compiled(string project, IReadOnlyList<VerifiedError> errors, bool complete = true)
+    /// <param name="project">The build project, relative to the repository root.</param>
+    /// <param name="errors">Every error the compile reported, attributed.</param>
+    /// <param name="complete">False when the compiler stopped early and <paramref name="errors"/> is partial.</param>
+    /// <param name="generatedSources">Source files the build's own generators produced.</param>
+    /// <param name="generatedSourcesIncluded">Whether <paramref name="errors"/> was computed with them compiled in.</param>
+    public static VerifyReport Compiled(string project, IReadOnlyList<VerifiedError> errors, bool complete = true, int generatedSources = 0, bool generatedSourcesIncluded = false)
     {
         var ordered = errors
             .OrderBy(e => e.File is null ? 0 : 1).ThenBy(e => e.File, StringComparer.Ordinal)
@@ -108,8 +132,11 @@ internal sealed record VerifyReport
         return new VerifyReport
         {
             Project = project,
-            Status = ordered.Count == 0 ? VerifyStatus.Clean : unflagged == 0 ? VerifyStatus.Flagged : VerifyStatus.Unflagged,
+            // An unflagged error is one whatever else is missing. Without one, a partial list proves nothing.
+            Status = unflagged > 0 ? VerifyStatus.Unflagged : !complete ? VerifyStatus.Incomplete : ordered.Count == 0 ? VerifyStatus.Clean : VerifyStatus.Flagged,
             Complete = complete,
+            GeneratedSources = generatedSources,
+            GeneratedSourcesIncluded = generatedSourcesIncluded,
             Errors = ordered.Count,
             UnderMarker = ordered.Count(UnderAMarker),
             AtDeclaration = ordered.Count(AtADeclaration),
@@ -151,6 +178,8 @@ internal sealed record VerifyReport
                 UnderMarker = Number(v, "underMarker"),
                 AtDeclaration = Number(v, "atDeclaration"),
                 Unflagged = Number(v, "unflagged"),
+                GeneratedSources = Number(v, "generatedSources"),
+                GeneratedSourcesIncluded = v.TryGetProperty("generatedSourcesIncluded", out var g) && g.ValueKind == JsonValueKind.True,
                 Files = Items(v, "files").Select(f => new VerifyFileSummary(
                     Text(f, "file") ?? "", Number(f, "errors"), Number(f, "underMarker"), Number(f, "atDeclaration"), Number(f, "unflagged"))).ToList(),
                 Diagnostics = Items(v, "diagnostics").Select(d => new VerifiedError(

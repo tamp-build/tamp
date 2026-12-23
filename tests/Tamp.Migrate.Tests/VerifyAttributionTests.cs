@@ -37,8 +37,132 @@ public sealed class VerifyAttributionTests
         Assert.Null(errors[1].FlaggedBy); // the next statement has no marker: it is not under this one
     }
 
+    // ------------------------------------------------------------------ what a marker on a member or a compound statement claims
+
+    /// <summary>
+    /// The reviewer's case, on canned diagnostics (VerifyCommandTests has it through the real rewriter): the
+    /// marker is there for <c>.OnlyWhen(..)</c>. It has that call. It does not have the body of
+    /// <c>Executes</c>, in either lambda form, or any other call of the chain.
+    /// </summary>
     [Fact]
-    public void A_Marker_On_A_Member_Covers_The_Member_And_The_Innermost_Marker_Wins()
+    public void A_Marker_For_One_Call_In_A_Targets_Chain_Claims_That_Call_Only()
+    {
+        var source = Lines(
+            "class Build",
+            "{",
+            "    // TAMP-MIGRATE(target_dsl.only-when): evaluated once",
+            "    Target Notify => _ => _",
+            "        .DependsOn(MissingTarget)",
+            "        .OnlyWhen(() => MissingCondition)",
+            "        .Executes(() =>",
+            "        {",
+            "            SharedBuildHelpers.Announce(\"done\");",
+            "        });",
+            "",
+            "    // TAMP-MIGRATE(target_dsl.only-when): evaluated once",
+            "    Target Tell => _ => _.Executes(() => OtherHelpers.Announce(\"done\")).OnlyWhen(() => true);",
+            "}");
+
+        var errors = Attribute(source,
+            Error(source, "MissingCondition", "CS0103"),
+            Error(source, "SharedBuildHelpers", "CS0103"),
+            Error(source, "MissingTarget", "CS0103"),
+            Error(source, "OtherHelpers", "CS0103"));
+
+        Assert.Equal(new FlaggedBy(FlaggedVia.Marker, "target_dsl.only-when", File, 3), errors[0].FlaggedBy);
+        Assert.Null(errors[1].FlaggedBy); // the block of Executes
+        Assert.Null(errors[2].FlaggedBy); // another call of the chain, before the one the marker is for
+        Assert.Null(errors[3].FlaggedBy); // an expression lambda of another call, also before it in the chain
+    }
+
+    [Fact]
+    public void A_Marker_Whose_Rule_Names_No_Call_Claims_The_Member_Less_The_Block_Bodies_Of_Its_Lambdas()
+    {
+        // `tool.dotnet` is a tool family's id, not a rule with names: the marker can be about anything in the
+        // target's own code, so it has all of that. What it can't be about is a statement in a lambda's block:
+        // the rewriter would have put the marker on that statement.
+        var source = Lines(
+            "class Build",
+            "{",
+            "    // TAMP-MIGRATE(tool.dotnet): DotNetPublish has no mapping",
+            "    Target Publish => _ => _",
+            "        .After(MissingTarget)",
+            "        .Executes(() => DotNetPublish(s => s.SetProject(MissingProject)));",
+            "",
+            "    // TAMP-MIGRATE(tool.dotnet): DotNetPublish has no mapping",
+            "    Target Ship => _ => _",
+            "        .Requires(() => DotNetPublish(MissingSetting))",
+            "        .Executes(() =>",
+            "        {",
+            "            SharedBuildHelpers.Announce(\"done\");",
+            "        });",
+            "}");
+
+        var errors = Attribute(source,
+            Error(source, "MissingTarget", "CS0103"),
+            Error(source, "MissingProject", "CS0103"),
+            Error(source, "MissingSetting", "CS0103"),
+            Error(source, "SharedBuildHelpers", "CS0103"));
+
+        Assert.NotNull(errors[0].FlaggedBy);
+        Assert.NotNull(errors[1].FlaggedBy); // an expression lambda is the target's own code
+        Assert.NotNull(errors[2].FlaggedBy);
+        Assert.Null(errors[3].FlaggedBy);
+    }
+
+    /// <summary>A method's own body stays with the marker above the method: the NSwag case (<c>BuildDefaults</c>).</summary>
+    [Fact]
+    public void A_Marker_On_A_Method_Claims_Its_Body_But_Not_The_Blocks_Of_Lambdas_In_It()
+    {
+        var source = Lines(
+            "class Build",
+            "{",
+            "    // TAMP-MIGRATE(tool.dotnet): DotNetBuildSettings now names Tamp's type, whose setters differ.",
+            "    DotNetBuildSettings BuildDefaults(DotNetBuildSettings s)",
+            "    {",
+            "        Each(p => { InLambda.Call(); });",
+            "        return s.SetAssemblyVersion(VersionPrefix);",
+            "    }",
+            "}");
+
+        var errors = Attribute(source, Error(source, "SetAssemblyVersion", "CS1061"), Error(source, "InLambda", "CS0103"));
+
+        Assert.Equal(new FlaggedBy(FlaggedVia.Marker, "tool.dotnet", File, 3), errors[0].FlaggedBy);
+        Assert.Null(errors[1].FlaggedBy);
+    }
+
+    [Fact]
+    public void A_Marker_On_A_Compound_Statement_Claims_The_Header_Not_The_Body()
+    {
+        var source = Lines(
+            "class Build",
+            "{",
+            "    void Run()",
+            "    {",
+            "        // TAMP-MIGRATE(injection.solution-all-projects): confirm",
+            "        foreach (var project in Solution.MissingProjects)",
+            "        {",
+            "            InLoop.Call();",
+            "        }",
+            "        // TAMP-MIGRATE(tool.dotnet): DotNetPack has no mapping",
+            "        projects.ForEach(p => DotNetPack(MissingSetting, () => { InBlock.Call(); }));",
+            "    }",
+            "}");
+
+        var errors = Attribute(source,
+            Error(source, "MissingProjects", "CS1061"),
+            Error(source, "InLoop", "CS0103"),
+            Error(source, "MissingSetting", "CS0103"),
+            Error(source, "InBlock", "CS0103"));
+
+        Assert.Equal("injection.solution-all-projects", errors[0].FlaggedBy?.RuleId);
+        Assert.Null(errors[1].FlaggedBy); // the loop's body: a site there has its marker there
+        Assert.Equal("tool.dotnet", errors[2].FlaggedBy?.RuleId); // an expression lambda is the statement's own code
+        Assert.Null(errors[3].FlaggedBy); // a lambda's block is not
+    }
+
+    [Fact]
+    public void A_Marker_On_A_Member_Claims_Its_Call_And_The_Innermost_Marker_Wins()
     {
         var source = Lines(
             "class Build",
@@ -215,6 +339,136 @@ public sealed class VerifyAttributionTests
         Assert.All(errors, e => Assert.Null(e.FlaggedBy));
     }
 
+    /// <summary>Only where the chain starts counts: an argument along the way is not what failed.</summary>
+    [Fact]
+    public void A_Flagged_Member_Passed_As_An_Argument_Does_Not_Flag_The_Chain()
+    {
+        var source = Lines(
+            "class Build : TampBuild",
+            "{",
+            "    // TAMP-MIGRATE(boilerplate.configuration-class): Configuration is now Tamp's built-in enum.",
+            "    [Parameter] readonly Configuration Configuration;",
+            "    void Run()",
+            "    {",
+            "        var a = string.Concat(\"a\", Configuration).NoSuchMember;",
+            "        var b = Configuration.NoSuchValue;",
+            "        var c = Configuration.ToString().Lenght;",
+            "    }",
+            "}");
+
+        var errors = Attribute(source,
+            Error(source, "NoSuchMember", "CS1061"),
+            Error(source, "NoSuchValue", "CS1061"),
+            Error(source, "Lenght", "CS1061"));
+
+        Assert.Null(errors[0].FlaggedBy);
+        Assert.Equal("boilerplate.configuration-class", errors[1].FlaggedBy?.RuleId); // the chain starts at the member
+        Assert.Equal("boilerplate.configuration-class", errors[2].FlaggedBy?.RuleId);
+    }
+
+    /// <summary>The value of <c>c ? A : B</c> is one or the other, so both have to be flagged for the error to be the marker's.</summary>
+    [Fact]
+    public void A_Conditional_Is_Flagged_Only_When_Both_Of_Its_Values_Are()
+    {
+        var source = Lines(
+            "class Build : TampBuild",
+            "{",
+            "    // TAMP-MIGRATE(injection.secret): The field is now a Secret.",
+            "    [Secret] Secret NuGetApiKey;",
+            "    // TAMP-MIGRATE(injection.secret): The field is now a Secret.",
+            "    [Secret] Secret MyGetApiKey;",
+            "    Secret Unmarked;",
+            "    string Both => IsTaggedBuild ? NuGetApiKey : MyGetApiKey;",
+            "    string One => IsLocalBuild ? NuGetApiKey : Unmarked;",
+            "    string Condition => MyGetApiKey ? Unmarked : Unmarked;",
+            "}");
+
+        var errors = Attribute(source,
+            Error(source, "IsTaggedBuild ? NuGetApiKey : MyGetApiKey", "CS0029"),
+            Error(source, "IsLocalBuild ? NuGetApiKey : Unmarked", "CS0029"),
+            Error(source, "MyGetApiKey ? Unmarked : Unmarked", "CS0029"));
+
+        Assert.Equal(new FlaggedBy(FlaggedVia.Declaration, "injection.secret", File, 3), errors[0].FlaggedBy);
+        Assert.Null(errors[1].FlaggedBy);
+        Assert.Null(errors[2].FlaggedBy);
+    }
+
+    /// <summary>A marker that sits on a target because of a call in its chain is not about the target.</summary>
+    [Fact]
+    public void A_Target_Marked_For_A_Call_In_It_Is_Not_A_Flagged_Declaration()
+    {
+        var source = Lines(
+            "class Build : TampBuild",
+            "{",
+            "    // TAMP-MIGRATE(target_dsl.only-when): evaluated once",
+            "    Target Notify => _ => _.OnlyWhen(() => true);",
+            "    // TAMP-MIGRATE(tool.dotnet): DotNetPublish has no mapping",
+            "    Target Publish => _ => _.Executes(() => DotNetPublish());",
+            "    void Run()",
+            "    {",
+            "        var a = Describe(Notify).Lenght;",
+            "        var b = Notify.NoSuchMember;",
+            "        var c = Publish.NoSuchMember;",
+            "    }",
+            "}");
+
+        var errors = Attribute(source,
+            Error(source, "Lenght", "CS1061"),
+            Error(source, "NoSuchMember", "CS1061"),
+            Error(source, "NoSuchMember", "CS1061", occurrence: 2));
+
+        Assert.All(errors, e => Assert.Null(e.FlaggedBy));
+    }
+
+    /// <summary>A name is looked up in the type that declares the flagged member, and nowhere else.</summary>
+    [Fact]
+    public void A_Member_Of_Another_Class_With_The_Same_Name_Is_Not_The_Flagged_One()
+    {
+        var source = Lines(
+            "partial class Build : TampBuild",
+            "{",
+            "    // TAMP-MIGRATE(boilerplate.configuration-class): Configuration is now Tamp's built-in enum.",
+            "    [Parameter] readonly Configuration Configuration;",
+            "}",
+            "partial class Build",
+            "{",
+            "    void Run() { var a = Configuration.InAnotherPart; }",
+            "}",
+            "class Helpers",
+            "{",
+            "    string Configuration { get; set; }",
+            "    void Run() { var a = Configuration.NoSuchThing; }",
+            "}");
+
+        var errors = Attribute(source, Error(source, "InAnotherPart", "CS1061"), Error(source, "NoSuchThing", "CS1061"));
+
+        Assert.Equal("boilerplate.configuration-class", errors[0].FlaggedBy?.RuleId); // a partial part is the same type
+        Assert.Null(errors[1].FlaggedBy);
+    }
+
+    [Fact]
+    public void A_Local_Or_A_Parameter_Of_The_Same_Name_Hides_The_Flagged_Member()
+    {
+        var source = Lines(
+            "class Build : TampBuild",
+            "{",
+            "    // TAMP-MIGRATE(injection.secret): The field is now a Secret.",
+            "    [Secret] readonly Secret ApiKey;",
+            "    void Local() { var ApiKey = 1; var a = ApiKey.NoLocal; var b = this.ApiKey.NoField; }",
+            "    void Parameter(int ApiKey) { var a = ApiKey.NoParameter; }",
+            "    void Lambda() => Each(ApiKey => ApiKey.NoLambda);",
+            "}");
+
+        var errors = Attribute(source,
+            Error(source, "NoLocal", "CS1061"), Error(source, "NoParameter", "CS1061"), Error(source, "NoLambda", "CS1061"),
+            Error(source, "NoField", "CS1061"));
+
+        Assert.Null(errors[0].FlaggedBy);
+        Assert.Null(errors[1].FlaggedBy);
+        Assert.Null(errors[2].FlaggedBy);
+        Assert.Equal("injection.secret", errors[3].FlaggedBy?.RuleId); // `this.` says which one is meant
+    }
+
     [Fact]
     public void An_Error_On_A_Whole_Lambda_Does_Not_Ride_On_The_Names_Inside_It()
     {
@@ -331,8 +585,7 @@ public sealed class VerifyAttributionTests
     private static IReadOnlyList<VerifiedError> Attribute(string source, params CompilerError[] errors) => Attribute(source, null, errors);
 
     private static IReadOnlyList<VerifiedError> Attribute(string source, SourceFile? project, params CompilerError[] errors) =>
-        new ErrorAttributor([new SourceFile(File, source)], project, id => Mapping.Rules.FirstOrDefault(r => r.Id == id)?.Names ?? [])
-            .Attribute(errors);
+        new ErrorAttributor([new SourceFile(File, source)], project, Verifier.RuleNames(Mapping)).Attribute(errors);
 
     /// <summary>An error underlining the n-th occurrence of <paramref name="text"/> (whole-word) in the source.</summary>
     internal static CompilerError Error(string source, string text, string id, int occurrence = 1, string file = File)

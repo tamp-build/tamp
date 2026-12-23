@@ -38,7 +38,7 @@ public sealed class MigrateForwarderTests
     {
         Assert.Equal([0, 2, 3, 4, 5], Tamp.Migrate.MigrateExitCodes.All.Order());
         Assert.Equal(4, Tamp.Migrate.MigrateExitCodes.UnflaggedErrors);
-        Assert.Equal(5, Tamp.Migrate.MigrateExitCodes.VerifyNotCompiled);
+        Assert.Equal(5, Tamp.Migrate.MigrateExitCodes.NotVerified);
         Assert.All(Tamp.Migrate.MigrateExitCodes.All, code => Assert.False(MigrateForwarder.DispatchFailed(code)));
     }
 

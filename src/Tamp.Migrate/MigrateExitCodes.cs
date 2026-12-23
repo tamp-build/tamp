@@ -7,7 +7,10 @@ namespace Tamp.Migrate;
 /// </summary>
 internal static class MigrateExitCodes
 {
-    /// <summary>Migrated (or reported, with <c>--dry-run</c>). With <c>--verify</c>: no unflagged compiler error.</summary>
+    /// <summary>
+    /// Migrated (or reported, with <c>--dry-run</c>). With <c>--verify</c>: the migrated build was compiled, the
+    /// error list is the whole list, and no error in it is unflagged.
+    /// </summary>
     public const int Success = 0;
 
     /// <summary>Bad arguments, or no build directory.</summary>
@@ -23,11 +26,13 @@ internal static class MigrateExitCodes
     public const int UnflaggedErrors = 4;
 
     /// <summary>
-    /// <c>--verify</c>: the build project couldn't be compiled at all (no project, no dotnet, a failed restore),
-    /// so there is no error count to report. Not a pass.
+    /// <c>--verify</c>: the build could not be verified. Either it never reached the compiler (no project, no
+    /// dotnet, a failed restore, a compile that ran past its time limit), or the compiler stopped early and its
+    /// error list is partial, with no unflagged error in the part it did report. Not a pass: nobody knows yet
+    /// whether unflagged errors remain.
     /// </summary>
-    public const int VerifyNotCompiled = 5;
+    public const int NotVerified = 5;
 
     /// <summary>Every code above: an exit with one of these means the tool ran and has said what it found.</summary>
-    public static readonly int[] All = [Success, Usage, DirtyTree, UnflaggedErrors, VerifyNotCompiled];
+    public static readonly int[] All = [Success, Usage, DirtyTree, UnflaggedErrors, NotVerified];
 }

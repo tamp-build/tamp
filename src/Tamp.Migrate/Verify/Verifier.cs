@@ -18,8 +18,9 @@ internal static class Verifier
     /// <param name="buildDirectory">The build project's directory, relative to the root.</param>
     /// <param name="sources">The build's C# files as they are on disk now; paths relative to the root.</param>
     /// <param name="compiler">Compiles the build project: <c>dotnet build</c>, or a stand-in under test.</param>
-    /// <param name="mapping">For the names each rule matches: what a marker above a type declaration is about.</param>
-    public static VerifyReport Run(string root, string buildDirectory, IReadOnlyList<SourceFile> sources, IBuildCompiler compiler, MigrationMapping mapping)
+    /// <param name="mapping">For the names each rule is about: what a marker above a type or a target claims.</param>
+    /// <param name="timeout">How long the compile may take.</param>
+    public static VerifyReport Run(string root, string buildDirectory, IReadOnlyList<SourceFile> sources, IBuildCompiler compiler, MigrationMapping mapping, TimeSpan timeout)
     {
         var buildRoot = Path.Combine(root, buildDirectory);
         if (FindProject(buildRoot, out var problem) is not { } project)
@@ -34,16 +35,41 @@ internal static class Verifier
                 + "Run the migration without --dry-run first; if it couldn't rewrite the project, convert it by hand.",
             ]);
 
-        var result = compiler.Compile(project);
+        var result = compiler.Compile(project, timeout);
         if (result.Succeeded) return VerifyReport.Compiled(projectPath, []);
         if (result.Errors.Count == 0)
             return VerifyReport.NotCompiled(projectPath, result.BuildErrors.Count > 0 ? result.BuildErrors : ["The build failed without a compiler error."]);
 
-        var attributor = new ErrorAttributor(sources, new SourceFile(projectPath, projectText),
-            id => mapping.Rules.FirstOrDefault(r => r.Id == id)?.Names ?? []);
+        var attributor = new ErrorAttributor(sources, new SourceFile(projectPath, projectText), RuleNames(mapping));
         var errors = result.Errors.Select(e => e with { File = e.File is null ? null : Relative(root, e.File) });
-        return VerifyReport.Compiled(projectPath, attributor.Attribute(errors), result.Complete);
+        return VerifyReport.Compiled(projectPath, attributor.Attribute(errors), result.Complete, result.GeneratedSources, result.GeneratedSourcesIncluded);
     }
+
+    /// <summary>
+    /// The names each rule is about, by rule id: what it matches (<c>match.names</c>) and what the rewrite turns
+    /// that into, since the markers are read in the migrated source. <c>OnlyWhenStatic</c> is <c>OnlyWhen</c>
+    /// there; <c>ProceedAfterFailure()</c> is <c>FailureMode(..)</c>; a member that was NUKE's
+    /// <c>Configuration : Enumeration</c> is typed <c>Configuration</c>.
+    /// </summary>
+    internal static Func<string, IReadOnlyCollection<string>> RuleNames(MigrationMapping mapping)
+    {
+        var names = mapping.Rules.ToDictionary(r => r.Id, r =>
+        {
+            var set = new HashSet<string>(r.Names, StringComparer.Ordinal);
+            if (r.RewriteTo is { } to)
+            {
+                if (r.RewriteKind == "rename") set.Add(to);
+                else if (TemplateCall.Match(to) is { Success: true } call) set.Add(call.Groups["name"].Value);
+            }
+            if (r.Handler == "configuration-class") set.Add("Configuration");
+            return (IReadOnlyCollection<string>)set;
+        }, StringComparer.Ordinal);
+        return id => names.GetValueOrDefault(id) ?? [];
+    }
+
+    // "{receiver}.FailureMode(FailureMode.Continue)" -> FailureMode
+    private static readonly System.Text.RegularExpressions.Regex TemplateCall = new(
+        @"^\{receiver\}\.(?<name>\w+)\(", System.Text.RegularExpressions.RegexOptions.CultureInvariant, TimeSpan.FromSeconds(2));
 
     /// <returns>The build project in <paramref name="buildRoot"/>, or null and why there isn't exactly one to pick.</returns>
     internal static string? FindProject(string buildRoot, out string problem)
@@ -72,10 +98,17 @@ internal static class Verifier
     }
 
     // Under the root: relative, with forward slashes (the report's convention). Elsewhere (a referenced project
-    // outside the repository): as given.
+    // outside the repository, generated code): as given. The root is a physical path (Program resolves it), and
+    // so is what the compiler reports; a file the build itself reaches through a link is resolved before it is
+    // given up on.
     private static string Relative(string root, string path)
     {
-        var relative = Path.GetRelativePath(root, path);
-        return relative.StartsWith("..", StringComparison.Ordinal) || Path.IsPathRooted(relative) ? path : relative.Replace('\\', '/');
+        if (!Path.IsPathRooted(path)) return path;
+        foreach (var candidate in new[] { path, PhysicalPath.Of(path) })
+        {
+            var relative = Path.GetRelativePath(root, candidate);
+            if (!relative.StartsWith("..", StringComparison.Ordinal) && !Path.IsPathRooted(relative)) return relative.Replace('\\', '/');
+        }
+        return path;
     }
 }

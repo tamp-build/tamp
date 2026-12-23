@@ -16,7 +16,7 @@ internal static class MigrateForwarder
     /// <summary>
     /// Whether a <c>dotnet tool execute</c> exit code means the tool itself never ran. Tamp.Migrate's own codes
     /// (<see cref="Tamp.Migrate.MigrateExitCodes"/>: success, usage, a dirty working tree, and <c>--verify</c>'s
-    /// unflagged errors / could not compile) mean it ran and has already said what it found, so the "needs the
+    /// unflagged errors / could not be verified) mean it ran and has already said what it found, so the "needs the
     /// .NET 10 SDK" hint below would be noise under a correct message. That file is the tool's own, linked into
     /// this project, so a code added there is recognised here without a second edit.
     /// </summary>

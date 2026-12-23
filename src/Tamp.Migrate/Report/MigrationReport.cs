@@ -112,12 +112,17 @@ public sealed class MigrationReport
         }
 
         md.AppendLine($"`{v.Project}` has **{v.Errors} compiler error(s)**; **{v.Unflagged} unflagged**.").AppendLine();
+        if (v.Status == VerifyStatus.Incomplete)
+            md.AppendLine("**Not verified.** The compiler stopped before its later stages (it does on a syntax error, and when the build keeps the verify probe from loading), so this is only part of the list. None of the errors below is unflagged, but the ones the compiler has not reported yet may be. This is not a pass: fix these and verify again.").AppendLine();
+        else if (!v.Complete)
+            md.AppendLine("**This list is not complete.** The compiler stopped before its later stages (it does on a syntax error, and when the build keeps the verify probe from loading), so more errors can appear once these are fixed.").AppendLine();
+        if (v.GeneratedSources > 0)
+            md.AppendLine(v.GeneratedSourcesIncluded
+                ? $"The build uses source generators. Their output ({v.GeneratedSources} file(s)) was compiled in on a second pass, so code that a generator completes is not listed as an error."
+                : $"**These counts are an upper bound.** The build uses source generators ({v.GeneratedSources} generated file(s)) and their output could not be compiled in, so the list may include errors that generated code resolves.").AppendLine();
         md.AppendLine("An error under a marker, or one that depends on something flagged where it is declared, is the migration");
         md.AppendLine("working as designed: the site was flagged and left for a person or an agent. An **unflagged** error is code");
         md.AppendLine("the migration left broken without saying so.").AppendLine();
-        if (!v.Complete)
-            md.AppendLine("**This list is not complete.** The compiler stopped before its later stages (it does on a syntax error), so more errors can appear once these are fixed.").AppendLine();
-
         md.AppendLine("| File | Errors | Under a marker | At a flagged declaration | Unflagged |").AppendLine("|---|---|---|---|---|");
         foreach (var f in v.Files)
             md.AppendLine($"| `{f.File}` | {f.Errors} | {f.UnderMarker} | {f.AtDeclaration} | {f.Unflagged} |");
