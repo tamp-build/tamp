@@ -156,6 +156,17 @@ public sealed class ScaffoldedBuildCompilesTests : IDisposable
         }
     }
 
+    /// <summary>#244: in a linked worktree <c>.git</c> is a file, and the build went on to a root further up.</summary>
+    [Fact]
+    public void Scaffolded_Build_Uses_The_Solution_It_Was_Given_In_A_Linked_Worktree()
+    {
+        Init("minimal", SettingsStyle.Fluent, Repo.TwoSolutionsAndFlag, linkedWorktree: true);
+
+        var build = Assert.Single(PlannedCommands("Compile"), l => l.Contains(" build "));
+
+        Assert.Contains(Path.Combine(_root, "a", "App.slnx"), build);
+    }
+
     /// <summary>
     /// #272. The other tests compile with Roslyn and never see what MSBuild and NuGet make of the project,
     /// so this one runs the real <c>dotnet build</c>, against packages made from the assemblies in this repo.
@@ -208,7 +219,7 @@ public sealed class ScaffoldedBuildCompilesTests : IDisposable
 
     // ------------------------------------------------------------------ helpers
 
-    private void Init(string template, SettingsStyle style, Repo repo)
+    private void Init(string template, SettingsStyle style, Repo repo, bool linkedWorktree = false)
     {
         const string solution = """
             <Solution>
@@ -218,7 +229,9 @@ public sealed class ScaffoldedBuildCompilesTests : IDisposable
             </Solution>
             """;
         // With no solution at the root, .git is what tells the build where the root is.
-        Directory.CreateDirectory(Path.Combine(_root, ".git"));
+        var git = Path.Combine(_root, ".git");
+        if (linkedWorktree) File.WriteAllText(git, "gitdir: ../app/.git/worktrees/feature\n");
+        else Directory.CreateDirectory(git);
         var app = Path.Combine(_root, repo == Repo.TwoSolutionsAndFlag ? "a" : "", "App.slnx");
         if (repo == Repo.TwoSolutionsAndFlag)
         {

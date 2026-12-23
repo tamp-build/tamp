@@ -237,13 +237,10 @@ public static class InitCommand
 
     /// <summary>
     /// What <see cref="TampBuild.RootDirectory"/> will be for a build scaffolded into <paramref name="directory"/>.
-    /// The directory itself when it has a <c>.git</c> of either kind (it is a file in a worktree or submodule, which
-    /// must not send a path relative to the parent repository into a committed file), or when no root exists yet.
+    /// The directory itself when no root exists yet.
     /// </summary>
-    private static AbsolutePath BuildRootFor(AbsolutePath directory) =>
-        !Path.Exists(Path.Combine(directory.Value, ".git")) && TampBuild.LocateRootDirectory(directory.Value) is { } root
-            ? AbsolutePath.Create(root)
-            : directory;
+    private static AbsolutePath BuildRootFor(AbsolutePath directory)
+        => TampBuild.LocateRootDirectory(directory.Value) is { } root ? AbsolutePath.Create(root) : directory;
 
     /// <summary>
     /// Say which Tamp version the scaffold pins and where it came from (#119), plus a

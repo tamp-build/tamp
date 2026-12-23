@@ -78,7 +78,7 @@ Terminology used across the Tamp project. Cross-referenced with the page that ex
 
 **AbsolutePath** — first-class normalised absolute path. `/` operator for combining; methods for read/write/glob/hash/copy/move. ([Tooling Primitives](Tooling-Primitives))
 
-**RootDirectory** — the consumer repository's root. Resolved by walking up looking for `.git`, `.tamp`, or a solution file.
+**RootDirectory** — the consumer repository's root. Resolved by walking up looking for `.git`, `.tamp`, or a solution file. A linked git worktree or a submodule is a root of its own.
 
 **TemporaryDirectory** — `RootDirectory / .tamp / temp`. Tamp's per-build scratch space.
 

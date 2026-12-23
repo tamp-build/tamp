@@ -41,7 +41,8 @@ public abstract partial class TampBuild
     /// <summary>
     /// The root of the consumer's repository. Computed by walking up from
     /// the build assembly's location and stopping at the first directory
-    /// containing any of: <c>.git</c>, a <c>.slnx</c> or <c>.sln</c> file,
+    /// containing any of: <c>.git</c> (a directory, or the file that a linked
+    /// worktree or submodule has instead), a <c>.slnx</c> or <c>.sln</c> file,
     /// or a <c>.tamp</c> subdirectory. Cached after first access.
     /// </summary>
     public static AbsolutePath RootDirectory
@@ -238,7 +239,7 @@ public abstract partial class TampBuild
         var current = new DirectoryInfo(startDirectory);
         while (current is not null)
         {
-            if (Directory.Exists(Path.Combine(current.FullName, ".git"))) return current.FullName;
+            if (GitRepository.HasGit(current.FullName)) return current.FullName;
             if (Directory.Exists(Path.Combine(current.FullName, ".tamp"))) return current.FullName;
             if (Directory.GetFiles(current.FullName, "*.slnx", SearchOption.TopDirectoryOnly).Length > 0)
                 return current.FullName;

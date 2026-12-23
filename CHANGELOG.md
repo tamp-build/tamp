@@ -93,6 +93,12 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
   - A `[Secret]` declared as `String` or `string?` is converted too. One that is a property, which the migrator leaves alone, is no longer said to have been converted.
   - **Running the migrator on a finished build changes nothing and reports no markers.** It put markers back on `[GitRepository]`, `[Secret]` and `.Requires(() => X != null)`. In a build with nothing of NUKE's left, a construct that is Tamp's as well is now reported only while its marker is still there. NUKE's leftover scripts are a warning instead of markers.
 
+- **A build in a linked git worktree or a submodule now uses its own root, branch and commit** ([#244](https://github.com/tamp-build/tamp/issues/244)). There `.git` is a file, and Tamp only looked for a directory, so it went on to a parent. In a worktree inside the main checkout, `[GitRepository]` reported **the main checkout's branch and commit**, so versions and tags could name the wrong commit; in one beside it, the build stopped with "No .git directory found". `RootDirectory` was wrong in the same way when the worktree had no solution file at its root, and with it `artifacts/`, `.tamp/`, `Produces` and a `[Solution("a/A.slnx")]` written by `tamp init`. An ordinary clone is not affected.
+
+  **If your build runs inside a submodule and has no solution file at the submodule's root**, `RootDirectory` is now the submodule and no longer the repository around it. This includes a shared `build/` folder that is itself a submodule: write `[Solution("../App.slnx")]` and `RootDirectory.Parent` there.
+
+  A worktree whose main repository is not there (one mounted alone into a container, for example) has no commit to read: `[GitRepository]` fails and names the missing path.
+
 ### Added
 
 - **Docs: an agent playbook for finishing a NUKE migration, and a second dogfood** ([#200](https://github.com/tamp-build/tamp/issues/200), [#201](https://github.com/tamp-build/tamp/issues/201), part of [#58](https://github.com/tamp-build/tamp/issues/58)). The [playbook](docs/nuke-migration/agent-playbook.md) is what to do after `tamp migrate nuke`: what to record from NUKE first, the order to resolve markers in, what to run, and when to stop and ask. The [write-up](docs/nuke-migration/dogfood-ntfycator.md) follows a `Nuke.Components` build to green and says what is missing before the preview label can come off.
