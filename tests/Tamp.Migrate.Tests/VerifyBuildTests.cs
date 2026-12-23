@@ -203,6 +203,31 @@ public sealed class VerifyBuildTests : IDisposable
     }
 
     /// <summary>
+    /// The build project names nothing of NUKE's: <c>Directory.Build.props</c> gives it another project, and that one
+    /// is where it comes from. A project stands in for the package, so the real restore needs no network.
+    /// </summary>
+    [Fact]
+    public void A_Nuke_Reference_Behind_A_Props_File_And_Another_Project_Is_Found_And_Nothing_Is_Compiled()
+    {
+        var real = Repository(Fixed);
+        foreach (var name in new[] { "Shared", "Nuke.Fake" })
+        {
+            Directory.CreateDirectory(Path.Combine(real, name));
+            var reference = name == "Shared" ? "<ItemGroup><ProjectReference Include=\"../Nuke.Fake/Nuke.Fake.csproj\" /></ItemGroup></Project>" : "</Project>";
+            File.WriteAllText(Path.Combine(real, name, name + ".csproj"), Project.Replace("</Project>", reference, StringComparison.Ordinal));
+        }
+        File.WriteAllText(Path.Combine(real, "build", "Directory.Build.props"),
+            "<Project><ItemGroup><ProjectReference Include=\"../Shared/Shared.csproj\" /></ItemGroup></Project>\n");
+        var scratch = Directory.CreateDirectory(Path.Combine(_temp, "scratch")).FullName;
+
+        var result = new DotnetBuildCompiler(scratch).Compile(Path.Combine(real, "build", "_build.csproj"), TimeSpan.FromMinutes(10));
+
+        Assert.Equal("Nuke.Fake", result.NukePackage);
+        Assert.False(result.Succeeded);
+        Assert.False(Directory.Exists(Path.Combine(real, "build", "bin")));
+    }
+
+    /// <summary>
     /// A compile that runs past its limit is stopped and reported as such. The limit here is one that no
     /// <c>dotnet</c> process can meet, so the outcome doesn't depend on how fast the machine is.
     /// </summary>

@@ -255,6 +255,39 @@ public sealed class VerifyCommandTests : IDisposable
         Assert.Equal(before, Snapshot());
     }
 
+    [Fact]
+    public void Verify_Refuses_A_Build_That_Only_Resolves_To_Nuke()
+    {
+        Write(CleanBuild);
+
+        var exit = Program.Run(["nuke", "--root", _root, "--verify", "--allow-dirty"],
+            new CannedCompiler(new CompileResult { Succeeded = false, NukePackage = "Nuke.Common" }));
+
+        Assert.Equal(MigrateExitCodes.NotVerified, exit);
+        var verify = VerifyReport.Read(File.ReadAllText(Path.Combine(_root, "tamp-migration.json")))!;
+        Assert.Equal(VerifyStatus.NotCompiled, verify.Status);
+        Assert.Contains("still references Nuke.Common", Assert.Single(verify.BuildErrors), StringComparison.Ordinal);
+    }
+
+    /// <summary>What <c>migration_status</c> tells a current result from another build's by.</summary>
+    [Fact]
+    public void The_Result_Says_Which_Build_It_Is_Of_And_When_It_Was_Taken()
+    {
+        Write(CleanBuild);
+        Program.Run(["nuke", "--root", _root, "--verify", "--allow-dirty"], new CannedCompiler(new CompileResult { Succeeded = true }));
+        VerifyReport Read() => VerifyReport.Read(File.ReadAllText(Path.Combine(_root, "tamp-migration.json")))!;
+
+        var verify = Read();
+        Assert.StartsWith("sha256:", verify.InputsHash, StringComparison.Ordinal);
+        Assert.Equal(BuildInputs.Hash(_root, "build"), verify.InputsHash);
+        Assert.Matches(@"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$", verify.TakenAt);
+
+        // Build output is not an input.
+        Directory.CreateDirectory(Path.Combine(_root, "build", "obj"));
+        File.WriteAllText(Path.Combine(_root, "build", "obj", "x.cs"), "");
+        Assert.Equal(verify.InputsHash, BuildInputs.Hash(_root, "build"));
+    }
+
     // ------------------------------------------------------------------ could not compile
 
     [Fact]
@@ -479,7 +512,9 @@ public sealed class VerifyCommandTests : IDisposable
         Assert.Equal(MigrateExitCodes.UnflaggedErrors, exit);
         var verify = VerifyReport.Read(File.ReadAllText(Path.Combine(_root, "tamp-migration.json")))!;
         Assert.Equal(2, verify.Unflagged);
-        Assert.Contains(verify.Diagnostics, d => d.File == elsewhere);
+        // Marked, by name: where it is on this machine is nobody's business who reads the report.
+        Assert.Contains(verify.Diagnostics, d => d.File == "(outside the repository)/Helpers.cs");
+        Assert.DoesNotContain("shared-", File.ReadAllText(Path.Combine(_root, "tamp-migration.json")), StringComparison.Ordinal);
         Assert.Contains(verify.Diagnostics, d => d.File == "(generated)/G/Regex.g.cs");
     }
 
@@ -683,7 +718,7 @@ public sealed class VerifyCommandTests : IDisposable
     {
         var declared = typeof(MigrateExitCodes).GetFields().Where(f => f.IsLiteral).Select(f => (int)f.GetRawConstantValue()!).Order();
         Assert.Equal(declared, MigrateExitCodes.All.Order());
-        Assert.Equal([0, 2, 3, 4, 5], MigrateExitCodes.All.Order());
+        Assert.Equal([0, 2, 3, 4, 5, 6], MigrateExitCodes.All.Order());
     }
 
     // ------------------------------------------------------------------ helpers

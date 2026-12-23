@@ -107,9 +107,11 @@ public sealed class MigrationReport
             after = Some(t.After),
             triggers = Some(t.Triggers),
             triggeredBy = Some(t.TriggeredBy),
+            optional = t.Optional.Count > 0 ? t.Optional : null,
             unresolved = Some(t.Unresolved),
         }),
         inheritedFrom = Some(g.InheritedFrom),
+        conditional = Some(g.Conditional),
     };
 
     private static IReadOnlyList<string>? Some(IReadOnlyList<string> names) => names.Count > 0 ? names : null;
@@ -168,6 +170,9 @@ public sealed class MigrationReport
             md.AppendLine().AppendLine(
                 $"The build class also took members from {string.Join(", ", g.InheritedFrom.Select(i => $"`{i}`"))}, declared outside the build's source: "
                 + "targets and edges they brought in are **not** in this graph.");
+        if (g.Conditional.Count > 0)
+            md.AppendLine().AppendLine(
+                $"The source was read with no symbols defined. These regions have a target or an edge in them, so check them by hand: {string.Join(", ", g.Conditional.Select(c => $"`{c}`"))}.");
 
         static string Edges(NukeTarget t)
         {
@@ -178,6 +183,7 @@ public sealed class MigrationReport
             Add("After", t.After);
             Add("Triggers", t.Triggers);
             Add("TriggeredBy", t.TriggeredBy);
+            Add("only if the component is there", t.Optional.Select(o => $"{o.Edge} {o.Target}").ToList());
             if (t.Unresolved.Count > 0) parts.Add("not read: " + string.Join(" ", t.Unresolved.Select(u => $"`{u}`")));
             return parts.Count == 0 ? "none" : string.Join("; ", parts);
 

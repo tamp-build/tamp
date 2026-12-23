@@ -36,7 +36,7 @@ public sealed class MigrateForwarderTests
     [Fact]
     public void The_Tools_Exit_Codes_Are_Its_Own_List()
     {
-        Assert.Equal([0, 2, 3, 4, 5], Tamp.Migrate.MigrateExitCodes.All.Order());
+        Assert.Equal([0, 2, 3, 4, 5, 6], Tamp.Migrate.MigrateExitCodes.All.Order());
         Assert.Equal(4, Tamp.Migrate.MigrateExitCodes.UnflaggedErrors);
         Assert.Equal(5, Tamp.Migrate.MigrateExitCodes.NotVerified);
         Assert.All(Tamp.Migrate.MigrateExitCodes.All, code => Assert.False(MigrateForwarder.DispatchFailed(code)));
@@ -107,6 +107,72 @@ public sealed class MigrateForwarderTests
 
         Assert.True(run.TimedOut);
         Assert.Null(run.StartFailure);
+    }
+
+    /// <summary>
+    /// The .NET 10 SDK asks before it downloads a package, and the captured run has nobody to answer. An SDK option,
+    /// so before the package id: after it, it would be the tool's.
+    /// </summary>
+    [Fact]
+    public void Only_The_Captured_Run_Confirms_The_Download()
+    {
+        Assert.Equal(
+            ["tool", "execute", "--yes", "--allow-roll-forward", "Tamp.Migrate@1.22.0", "nuke", "--dry-run"],
+            MigrateForwarder.Arguments("1.22.0", ["nuke", "--dry-run"], confirmed: true));
+        Assert.DoesNotContain("--yes", MigrateForwarder.Arguments("1.22.0", ["nuke"]));
+
+        IReadOnlyList<string>? asked = null;
+        MigrateForwarder.CaptureWith((_, arguments, _) => { asked = arguments; return MigrateRun.NotStarted("test"); }, ["nuke"], TimeSpan.FromMinutes(1));
+        Assert.NotNull(asked);
+        Assert.Equal("--yes", asked[2]);
+    }
+
+    /// <summary>A child that reads standard input gets its end at once; it neither waits nor reads the MCP stream.</summary>
+    [Fact]
+    public void A_Captured_Run_Has_No_Standard_Input()
+    {
+        // Both copy standard input to standard output until it ends.
+        var (reader, arguments) = OperatingSystem.IsWindows()
+            ? (Path.Combine(Environment.SystemDirectory, "findstr.exe"), new[] { "x" })
+            : ("/bin/cat", Array.Empty<string>());
+
+        var run = MigrateForwarder.CaptureProcess(reader, arguments, TimeSpan.FromSeconds(60));
+
+        Assert.Null(run.StartFailure);
+        Assert.False(run.TimedOut);
+        Assert.Equal("", run.Stdout);
+    }
+
+    // ------------------------------------------------------------------ the build project behind `tamp mcp`
+
+    /// <summary>The invoker goes through the captured run (no standard input), and a read has a time limit; a real run has none.</summary>
+    [Fact]
+    public void The_Build_Is_Run_Captured_And_A_Read_Is_Bounded()
+    {
+        var limits = new List<TimeSpan>();
+        var invoker = new Mcp.BuildProjectInvoker("build/Build.csproj", (_, arguments, limit) =>
+        {
+            Assert.Equal(["run", "--project", "build/Build.csproj", "--"], arguments.Take(4));
+            limits.Add(limit);
+            return new MigrateRun(0, "out", "err");
+        });
+
+        Assert.Equal((0, "out", "err"), invoker.Run(["--list", "--all", "--format", "json"]));
+        invoker.Run(["Pack", "--plan", "--format", "json"]);
+        invoker.Run(["Deploy", "--enforce", "agent"]);
+
+        Assert.Equal([Mcp.BuildProjectInvoker.ReadLimit, Mcp.BuildProjectInvoker.ReadLimit, Timeout.InfiniteTimeSpan], limits);
+    }
+
+    [Fact]
+    public void A_Build_That_Does_Not_Answer_In_Time_Is_A_Failure_That_Says_So()
+    {
+        var invoker = new Mcp.BuildProjectInvoker("build/Build.csproj", (_, _, _) => new MigrateRun(-1, "half a cat", "") { TimedOut = true });
+
+        var (exit, stdout, stderr) = invoker.Run(["--list"]);
+
+        Assert.Equal((-1, ""), (exit, stdout));
+        Assert.Contains("did not answer within 10 minutes", stderr, StringComparison.Ordinal);
     }
 
     [Fact]

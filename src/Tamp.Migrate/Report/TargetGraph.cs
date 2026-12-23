@@ -10,6 +10,12 @@ namespace Tamp.Migrate.Report;
 // its `migration_status` tool. The extraction itself needs a parser and lives in Rewriting/TargetGraphExtractor.cs.
 
 /// <summary>
+/// An edge from one of NUKE's <c>Try*</c> calls: it is there only when the build has the component that declares
+/// the other target. <c>Edge</c> is the list it would be in (<c>dependsOn</c>, <c>before</c>, …).
+/// </summary>
+internal sealed record OptionalEdge(string Edge, string Target);
+
+/// <summary>
 /// One NUKE target and the edges its fluent chain declares, as written. Names are target names; nothing is
 /// resolved or inverted here (<see cref="GraphParity"/> does that when it compares).
 /// </summary>
@@ -36,6 +42,9 @@ internal sealed record NukeTarget
 
     public IReadOnlyList<string> TriggeredBy { get; init; } = [];
 
+    /// <summary>Edges of <c>.TryDependsOn&lt;T&gt;(..)</c> and its siblings.</summary>
+    public IReadOnlyList<OptionalEdge> Optional { get; init; } = [];
+
     /// <summary>
     /// Edge calls in the chain whose targets could not be read as names from the syntax (<c>.DependsOn&lt;IPack&gt;()</c>,
     /// <c>.Inherit&lt;ICompile&gt;()</c>, a computed argument), as written. Their edges are not in the lists above.
@@ -56,6 +65,12 @@ internal sealed record NukeTargetGraph
     /// such as <c>ICompile</c>). Their targets and edges are not in <see cref="Targets"/>.
     /// </summary>
     public IReadOnlyList<string> InheritedFrom { get; init; } = [];
+
+    /// <summary>
+    /// <c>#if</c> regions with a target or an edge in them, as <c>file:line #if CONDITION</c>. The source was read with
+    /// no symbols defined, so what is in <see cref="Targets"/> from them, or missing, may not be what NUKE compiled.
+    /// </summary>
+    public IReadOnlyList<string> Conditional { get; init; } = [];
 
     /// <summary>
     /// Reads the <c>nukeGraph</c> section of a <c>tamp-migration.json</c>. Null when the report has none (it was
@@ -86,9 +101,13 @@ internal sealed record NukeTargetGraph
                         After = Json.Names(t, "after"),
                         Triggers = Json.Names(t, "triggers"),
                         TriggeredBy = Json.Names(t, "triggeredBy"),
+                        Optional = Json.Items(t, "optional")
+                            .Where(o => Json.Text(o, "edge") is not null && Json.Text(o, "target") is not null)
+                            .Select(o => new OptionalEdge(Json.Text(o, "edge")!, Json.Text(o, "target")!)).ToList(),
                         Unresolved = Json.Names(t, "unresolved"),
                     }).ToList(),
                 InheritedFrom = Json.Names(g, "inheritedFrom"),
+                Conditional = Json.Names(g, "conditional"),
             };
         }
     }
@@ -164,6 +183,18 @@ internal sealed record TampTargetGraph
     }
 }
 
+/// <summary>What the parity check says.</summary>
+internal static class ParityStatus
+{
+    /// <summary>Every target and edge of the NUKE graph was compared, and the two graphs are the same.</summary>
+    public const string Match = "match";
+
+    /// <summary>No difference in what could be compared, but <see cref="GraphParity.Caveats"/> names what could not be.</summary>
+    public const string MatchWithGaps = "match-with-gaps";
+
+    public const string Different = "different";
+}
+
 /// <summary>What kind of difference a <see cref="TargetDifference"/> is.</summary>
 internal static class ParityKind
 {
@@ -188,7 +219,7 @@ internal sealed record TargetDifference(string Target, string Kind, IReadOnlyLis
 
 /// <summary>
 /// The graph-parity diff: NUKE's recorded graph against Tamp's current one, per target. Empty
-/// <see cref="Differences"/> means the two agree.
+/// <see cref="Differences"/> means the two agree only when there are no <see cref="Caveats"/> either.
 /// <para>
 /// Edges are compared by what they mean, not by which target they were written on. Each is put in one
 /// direction first: <c>A.DependentFor(B)</c> is <c>B dependsOn A</c>; <c>A.Before(B)</c> is <c>B after A</c>;
@@ -204,8 +235,11 @@ internal sealed record GraphParity
 
     public IReadOnlyList<TargetDifference> Differences { get; init; } = [];
 
-    /// <summary>What the static extraction could not see, so a reader knows which differences may be down to it.</summary>
+    /// <summary>What could not be compared: a difference there is not in <see cref="Differences"/>.</summary>
     public IReadOnlyList<string> Caveats { get; init; } = [];
+
+    /// <summary>One of <see cref="ParityStatus"/>.</summary>
+    public string Status => Differences.Count > 0 ? ParityStatus.Different : Caveats.Count > 0 ? ParityStatus.MatchWithGaps : ParityStatus.Match;
 
     public const string DependsOn = "dependsOn";
     public const string After = "after";
@@ -216,8 +250,10 @@ internal sealed record GraphParity
     public static GraphParity Compare(NukeTargetGraph nuke, TampTargetGraph tamp)
     {
         var nukeEdges = new EdgeSet();
+        var optional = new EdgeSet();
         foreach (var t in nuke.Targets)
         {
+            foreach (var o in t.Optional) AddOptional(optional, t.Name, o);
             foreach (var x in t.DependsOn) nukeEdges.Add(DependsOn, t.Name, x);
             foreach (var x in t.DependentFor) nukeEdges.Add(DependsOn, x, t.Name);
             foreach (var x in t.After) nukeEdges.Add(After, t.Name, x);
@@ -241,10 +277,12 @@ internal sealed record GraphParity
         // (a component's target): it is not "extra" in Tamp, and it is missing there when Tamp has none.
         var known = new HashSet<string>(declared, StringComparer.Ordinal);
         known.UnionWith(nukeEdges.Names);
+        // Named only by a Try* call: it may never have been in the NUKE build, so it is neither missing nor extra.
+        var perhaps = optional.Names.Where(n => !known.Contains(n)).ToHashSet(StringComparer.Ordinal);
         var inTamp = tamp.Targets.Select(t => t.Name).ToHashSet(StringComparer.Ordinal);
 
         var differences = new List<TargetDifference>();
-        foreach (var name in known.Union(inTamp).Order(StringComparer.Ordinal))
+        foreach (var name in known.Union(inTamp).Where(n => !perhaps.Contains(n)).Order(StringComparer.Ordinal))
         {
             if (!inTamp.Contains(name))
             {
@@ -265,7 +303,7 @@ internal sealed record GraphParity
                 var missing = before.Except(now, StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList();
                 // What NUKE gave a target it did not declare in the source is unknown, so nothing Tamp has on it is "extra".
                 var extra = declared.Contains(name)
-                    ? now.Except(before, StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList()
+                    ? now.Except(before, StringComparer.Ordinal).Except(optional.Of(kind, name), StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList()
                     : [];
                 if (missing.Count > 0 || extra.Count > 0) edges.Add(new EdgeDifference(kind, missing, extra));
             }
@@ -277,21 +315,43 @@ internal sealed record GraphParity
             NukeTargets = nuke.Targets.Count,
             TampTargets = tamp.Targets.Count,
             Differences = differences,
-            Caveats = CaveatsOf(nuke),
+            Caveats = CaveatsOf(nuke, optional.Except(nukeEdges).Except(tampEdges)),
         };
     }
 
-    private static List<string> CaveatsOf(NukeTargetGraph nuke)
+    private static void AddOptional(EdgeSet edges, string target, OptionalEdge o)
+    {
+        switch (o.Edge)
+        {
+            case "dependsOn": edges.Add(DependsOn, target, o.Target); break;
+            case "dependentFor": edges.Add(DependsOn, o.Target, target); break;
+            case "after": edges.Add(After, target, o.Target); break;
+            case "before": edges.Add(After, o.Target, target); break;
+            case "triggers": edges.Add(Triggers, target, o.Target); break;
+            case "triggeredBy": edges.Add(Triggers, o.Target, target); break;
+        }
+    }
+
+    private static List<string> CaveatsOf(NukeTargetGraph nuke, EdgeSet notInTamp)
     {
         var caveats = new List<string>();
         if (nuke.InheritedFrom.Count > 0)
             caveats.Add(
                 $"The NUKE build class also took members from {string.Join(", ", nuke.InheritedFrom)}, declared outside the build's source. "
-                + "Targets and edges they brought in are not in the recorded NUKE graph, so a target Tamp has from the matching component is listed as extra-in-tamp.");
+                + "Targets and edges they brought in are not in the recorded NUKE graph. One that is MISSING in Tamp is therefore not detected: "
+                + "check each component's targets by hand. One that Tamp has from the matching component is listed as extra-in-tamp.");
         foreach (var t in nuke.Targets.Where(t => t.Unresolved.Count > 0))
             caveats.Add(
                 $"NUKE target {t.Name}: {string.Join(" ", t.Unresolved)} could not be read as target names from the source, "
-                + "so the edges it declared are not in the recorded NUKE graph.");
+                + "so the edges it declared are not in the recorded NUKE graph, and one that is missing in Tamp is not detected.");
+        foreach (var region in nuke.Conditional)
+            caveats.Add(
+                $"{region} (line of the NUKE source) has a target or an edge in it. The source was read with no symbols defined, "
+                + "so what NUKE compiled there may differ from the recorded graph. Compare that region by hand.");
+        foreach (var (kind, target, other) in notInTamp.All)
+            caveats.Add(
+                $"NUKE's {target} {kind} {other} was a Try* call, which counts only when the build has {other}. Tamp has no such edge. "
+                + "If the NUKE build had that component, the edge was lost.");
         return caveats;
     }
 
@@ -311,6 +371,18 @@ internal sealed record GraphParity
             Names.Add(other);
         }
 
+        public IEnumerable<(string Kind, string Target, string Other)> All =>
+            _edges.SelectMany(e => e.Value.Select(other => (e.Key.Kind, e.Key.Target, Other: other)))
+                .OrderBy(e => e.Target, StringComparer.Ordinal).ThenBy(e => e.Kind, StringComparer.Ordinal).ThenBy(e => e.Other, StringComparer.Ordinal);
+
+        public EdgeSet Except(EdgeSet others)
+        {
+            var left = new EdgeSet();
+            foreach (var (kind, target, other) in All)
+                if (!others.Of(kind, target).Contains(other, StringComparer.Ordinal)) left.Add(kind, target, other);
+            return left;
+        }
+
         public IReadOnlyCollection<string> Of(string kind, string target) =>
             _edges.TryGetValue((kind, target), out var set) ? set : [];
     }
@@ -320,7 +392,14 @@ internal sealed record GraphParity
 file static class Json
 {
     public static string? Text(JsonElement e, string name) =>
-        e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() : null;
+        e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.String ? String(p) : null;
+
+    // Half of an escaped surrogate pair parses, and throws when it is read (ReportFile.Open says so for a report).
+    private static string? String(JsonElement e)
+    {
+        try { return e.GetString(); }
+        catch (InvalidOperationException) { return null; }
+    }
 
     public static int Number(JsonElement e, string name) =>
         e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.Number && p.TryGetInt32(out var n) ? n : 0;
@@ -329,5 +408,5 @@ file static class Json
         e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.Array ? p.EnumerateArray().ToList() : [];
 
     public static List<string> Names(JsonElement e, string name) =>
-        Items(e, name).Where(i => i.ValueKind == JsonValueKind.String).Select(i => i.GetString()!).ToList();
+        Items(e, name).Where(i => i.ValueKind == JsonValueKind.String).Select(String).OfType<string>().ToList();
 }

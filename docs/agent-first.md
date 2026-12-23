@@ -237,7 +237,12 @@ every satellite.
 
 Two read tools let an agent finish what [`tamp migrate nuke`](adr/0021-nuke-to-tamp-migration.md) left marked: resolve
 a marker, call `compile_diagnostics`, call `migration_status`, repeat. The migration is done when no marker is left,
-the compile is `clean` and parity is `match`. Neither tool changes a source file.
+the compile is `clean`, and parity is `match`, or is `match-with-gaps` and you have checked every caveat by hand.
+Neither tool changes a source file.
+
+Both run code from the repository. `compile_diagnostics` builds the build project, which executes the repository's
+MSBuild targets, analyzers and source generators. `migration_status` restores, builds and runs the migrated build
+project to list its targets.
 
 **`compile_diagnostics`** runs `tamp migrate nuke --dry-run --verify`. That writes `tamp-migration.json` and
 `tamp-migration.md` at the repository root and the build's `bin/` and `obj/`, restores the build's packages, and fetches
@@ -268,26 +273,35 @@ the `Tamp.Migrate` tool (.NET 10 SDK). Arguments: `unflaggedOnly` (default `fals
 | `unflagged` | at least one error has none |
 | `incomplete` | the compiler stopped early and the list is partial: **not a pass** |
 | `not-compiled` | the build never reached the compiler (or ran out of time), so nothing was counted: **not a pass** |
+| `not-run` | the check itself could not be made: the tool could not be fetched, crashed or ran out of time, or `tamp-migration.json` is damaged. It says nothing about the build |
 
 The counts always cover every error; `unflaggedOnly` and `maxDiagnostics` bound the list only, and unflagged errors come
 first. `via` is `marker`, `declaration` or `build-project`. These fields appear only when they apply: `notVerified` (why,
-for the last two statuses), `buildErrors` (for `not-compiled`), and `generatedSources` with `generatedSourcesIncluded`
+for the last three statuses), `buildErrors` (for `not-compiled`), and `generatedSources` with `generatedSourcesIncluded`
 for a build that uses source generators (`false` means the counts are an upper bound).
 
+`file` is relative to the repository root; a file elsewhere is `(outside the repository)/` and its name. `buildErrors`
+holds only errors that have an id. Of an error about a command the build ran (`MSB3073`) it gives the exit code and
+not the command.
+
+A `tamp-migration.json` that can't be read (a merge conflict in it, say) stops the run and is left as it is: it may be
+the only record of the NUKE target graph.
+
 **`migration_status`** reads the source and the report. To get Tamp's current graph it builds and lists the build
-project, as `list_targets` does; a project that still references `Nuke.*` is not run. Argument: `maxMarkers`
-(default 100).
+project, as `list_targets` does. A build that is still NUKE's is not run: one whose source uses `NukeBuild`, or whose
+restored packages include any `Nuke.*`, however it is referenced. When that can't be determined it is not run either.
+Argument: `maxMarkers` (default 100).
 
 ```json
 {
-  "report": { "path": "tamp-migration.json", "exists": true, "writtenAt": "2026-12-23T10:00:00Z", "olderThan": "build/Build.cs" },
+  "report": { "path": "tamp-migration.json", "exists": true },
   "markers": {
     "count": 1,
     "byRule": [ { "ruleId": "logging.serilog", "count": 1 } ],
     "items": [ { "file": "build/Build.cs", "line": 19, "ruleId": "logging.serilog", "text": "…" } ],
     "truncated": false
   },
-  "verify": { "status": "unflagged", "unflagged": 1, "errors": 2, "takenAt": "2026-12-23T10:00:00Z", "stale": true, "note": "…" },
+  "verify": { "status": "unflagged", "unflagged": 1, "errors": 2, "takenAt": "2026-12-23T10:00:00Z", "freshness": "stale", "note": "…" },
   "parity": {
     "status": "different", "nukeTargets": 4, "tampTargets": 4,
     "differences": [
@@ -301,13 +315,20 @@ project, as `list_targets` does; a project that still references `Nuke.*` is not
 - `markers` is read from the source on every call, and it decides what is left. The report's own lists (`sites` and
   `carriedMarkers`) are what one run saw: they can still name a marker you have resolved since, and they leave out one
   in a disabled `#if` region.
-- `report.olderThan` names a build file changed since the report was written; `verify.stale` is then `true`.
-  `verify.status` is `none` when there is no verify result.
-- `parity.status` is `match`, `different` or `unavailable` (with a `reason`). It compares the NUKE graph recorded in
+- `report.problem` says why a report that is there can't be read. `verify.status` is then `unreadable`; it is `none`
+  when there is no verify result.
+- `verify.freshness` compares a hash of the build's files with the one recorded when the result was taken: `current`,
+  `stale`, or `unknown` for a result with no hash. It covers the build directory's sources, projects, props and
+  targets, and `Directory.*.props` / `.targets`, `Directory.Packages.props`, `global.json` and `nuget.config` from
+  there up to the root. It does not cover a project elsewhere that the build references.
+- `parity.status` is `match` (everything was compared), `match-with-gaps` (no difference found, but `caveats` names
+  what could not be compared), `different`, or `unavailable` (with a `reason`). It compares the NUKE graph recorded in
   the report at migration time with Tamp's graph now. A difference's `kind` is `missing-in-tamp`, `extra-in-tamp` or
   `edges`; an edge is `dependsOn`, `after` or `triggers`. Restating an edge on its other end is not a difference:
   `A.Before(B)` is `B.After(A)`.
-- `parity.caveats` says what could not be read from the NUKE source, such as targets a component package brought in.
+- `parity.caveats` says what could not be compared: targets a component package brought in, an edge the syntax does
+  not name, a target or edge under `#if`, a `Try*` edge Tamp does not have. **One that is missing in Tamp is not
+  detected**, so check each by hand.
 
 ## Capability tiers — correct-by-default
 

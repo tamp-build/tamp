@@ -65,9 +65,11 @@ internal static class MigrateForwarder
     /// half) and everything it prints is captured, never written through. Past <paramref name="timeout"/> the
     /// process tree is stopped.
     /// </summary>
-    public static MigrateRun Capture(IReadOnlyList<string> args, TimeSpan timeout) =>
+    public static MigrateRun Capture(IReadOnlyList<string> args, TimeSpan timeout) => CaptureWith(CaptureProcess, args, timeout);
+
+    internal static MigrateRun CaptureWith(Func<string, IReadOnlyList<string>, TimeSpan, MigrateRun> run, IReadOnlyList<string> args, TimeSpan timeout) =>
         ExecutableLocator.Current.ResolveDotnet() is { } dotnet
-            ? CaptureProcess(dotnet, Arguments(PackageVersion, args), timeout)
+            ? run(dotnet, Arguments(PackageVersion, args, confirmed: true), timeout)
             : MigrateRun.NotStarted(Mcp.BuildProjectInvoker.DotnetNotFound);
 
     /// <summary><see cref="Capture"/> for a given executable and its whole argument list.</summary>
@@ -99,7 +101,7 @@ internal static class MigrateForwarder
             }
             // Normally both streams end with the process. A process it left behind can hold a pipe open, and then
             // what has been read by now is all there is to wait for.
-            Task.WaitAll(readers, TimeSpan.FromSeconds(5));
+            Task.WaitAll(readers, TimeSpan.FromSeconds(30));
             return new MigrateRun(timedOut ? -1 : process.ExitCode, Text(stdout), Text(stderr)) { TimedOut = timedOut };
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or IOException)
@@ -129,8 +131,14 @@ internal static class MigrateForwarder
     /// The <c>dotnet</c> arguments: <c>tool execute --allow-roll-forward Tamp.Migrate@&lt;v&gt; &lt;args…&gt;</c>.
     /// SDK options go before the package id; everything after it goes to the tool unchanged.
     /// </summary>
-    internal static IReadOnlyList<string> Arguments(string version, IReadOnlyList<string> args) =>
-        ["tool", "execute", "--allow-roll-forward", $"{PackageId}@{version}", .. args];
+    /// <param name="version">The version of Tamp.Migrate to run.</param>
+    /// <param name="args">The tool's own arguments.</param>
+    /// <param name="confirmed">
+    /// Pass <c>--yes</c>. The .NET 10 SDK asks before it downloads a package, and with nobody to answer it exits 1.
+    /// A person at a console is still asked.
+    /// </param>
+    internal static IReadOnlyList<string> Arguments(string version, IReadOnlyList<string> args, bool confirmed = false) =>
+        ["tool", "execute", .. confirmed ? new[] { "--yes" } : [], "--allow-roll-forward", $"{PackageId}@{version}", .. args];
 
     /// <summary>This CLI's package version: Tamp.Migrate ships on the same release train.</summary>
     internal static string PackageVersion

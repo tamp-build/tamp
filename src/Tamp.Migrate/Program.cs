@@ -102,6 +102,14 @@ internal static class Program
             return ExitDirtyTree;
         }
 
+        // Before anything is rewritten: every run replaces the report, so one that can't be read would be lost.
+        var recorded = ReportFile.Open(Path.Combine(root, ReportFile.Name));
+        if (ReportWriter.Problem(root, recorded) is { } unusable)
+        {
+            Console.Error.WriteLine($"tamp-migrate: {unusable}.");
+            return MigrateExitCodes.Report;
+        }
+
         var files = SourceFiles(root, buildRoot);
         var repositoryFiles = Directory.EnumerateFileSystemEntries(root, "*", SearchOption.TopDirectoryOnly)
             .Concat(Directory.EnumerateFiles(buildRoot, "*", SearchOption.TopDirectoryOnly))
@@ -134,16 +142,19 @@ internal static class Program
 
         // Every run rewrites the report, and a build that is already migrated has no NUKE graph left in its source.
         // Keep the one recorded while it was still NUKE's: the parity check compares Tamp's graph against it.
-        result.Report.NukeGraph ??= RecordedGraph(root);
+        result.Report.NukeGraph ??= recorded.Text is { } previous ? NukeTargetGraph.Read(previous) : null;
 
         // The rewrite is on disk, so its report goes there before anything else can go wrong: a compile that is
         // interrupted must not leave a migrated tree with no account of what was done to it.
-        WriteReports(root, result.Report);
+        if (!WriteReports(root, result.Report)) return MigrateExitCodes.Report;
 
         // With --dry-run nothing was rewritten, so this compiles the build as it stands (a migrated one, re-checked).
         if (verify)
         {
             Console.WriteLine($"tamp-migrate: verify: compiling the build project under {buildDir} ...");
+            // Before the compile: an edit made while it runs is not in the result.
+            var inputs = BuildInputs.Hash(root, buildDir);
+            var takenAt = DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
             try
             {
                 result.Report.Verify = Verifier.Run(root, buildDir, SourceFiles(root, buildRoot), compiler, mapping, verifyTimeout);
@@ -154,7 +165,8 @@ internal static class Program
             {
                 result.Report.Verify = VerifyReport.NotCompiled(buildDir, [$"--verify failed before it had a result ({ex.GetType().Name}): {ex.Message}"]);
             }
-            WriteReports(root, result.Report);
+            result.Report.Verify = result.Report.Verify with { InputsHash = inputs, TakenAt = takenAt };
+            if (!WriteReports(root, result.Report)) return MigrateExitCodes.Report;
         }
 
         // Quartz.NET-style forks (Fallout) or a build that's already Tamp: say so rather than report silence.
@@ -173,21 +185,18 @@ internal static class Program
         return result.Report.Verify is { } verified ? Announce(verified) : MigrateExitCodes.Success;
     }
 
-    // The NUKE graph in the report a previous run left at the root; null when there is no report or no graph in it.
-    private static NukeTargetGraph? RecordedGraph(string root)
+    private static bool WriteReports(string root, MigrationReport report)
     {
         try
         {
-            var report = Path.Combine(root, "tamp-migration.json");
-            return File.Exists(report) ? NukeTargetGraph.Read(File.ReadAllText(report)) : null;
+            ReportWriter.Write(root, report);
+            return true;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
-    }
-
-    private static void WriteReports(string root, MigrationReport report)
-    {
-        File.WriteAllText(Path.Combine(root, "tamp-migration.json"), report.ToJson());
-        File.WriteAllText(Path.Combine(root, "tamp-migration.md"), report.ToMarkdown());
+        catch (IOException ex)
+        {
+            Console.Error.WriteLine($"tamp-migrate: {ex.Message}");
+            return false;
+        }
     }
 
     // The verify result on the console, and the exit code it stands for.
@@ -264,6 +273,7 @@ internal static class Program
         w.WriteLine("  4 --verify found unflagged compiler errors, 5 --verify could not verify the build: it did not");
         w.WriteLine("  compile at all (no project, a failed restore, the time limit), or the compiler stopped early");
         w.WriteLine("  (a syntax error) and its partial error list has no unflagged error in it. 5 is not a pass.");
+        w.WriteLine("  6 the tamp-migration.json at the root can't be read or replaced; it is left as it was.");
     }
 }
 

@@ -362,11 +362,53 @@ public sealed class VerifyCompilerTests
     }
 
     [Fact]
-    public void A_Build_That_Failed_Without_Any_Error_Line_Shows_Its_Last_Words()
+    public void A_Build_That_Failed_Without_Any_Error_Line_Says_So_And_Repeats_Nothing()
     {
         var why = DotnetBuildCompiler.BuildErrors("MSBUILD : something went wrong\nBuild FAILED.\n", 134);
 
-        Assert.Equal("dotnet build exited 134 with no compiler error in its log.", why[0]);
-        Assert.Contains("Build FAILED.", why);
+        Assert.StartsWith("dotnet build exited 134 with no compiler error in its log", Assert.Single(why), StringComparison.Ordinal);
+        Assert.DoesNotContain("something went wrong", why[0], StringComparison.Ordinal);
+    }
+
+    /// <summary>A build's output can hold a value on its way to being masked, or the command line it was passed in.</summary>
+    [Fact]
+    public void What_A_Build_Printed_For_The_Runner_And_The_Commands_It_Ran_Are_Not_Repeated()
+    {
+        var why = DotnetBuildCompiler.BuildErrors("""
+            ::add-mask::hunter2
+            ::error file=x::error ABC1: hunter2
+              /repo/build/_build.csproj(9,5): error MSB3073: The command "login --token hunter2" exited with code 7. [/repo/build/_build.csproj]
+              /repo/build/_build.csproj(9,5): error MSB3073: The command "login --pin 4242
+              /repo/build/_build.csproj : error NU1301: Unable to load the service index for source https://me:hunter2@feed.example/index.json?sig=hunter2. [/repo/build/_build.csproj]
+            """, 1);
+
+        Assert.Equal(
+        [
+            "MSB3073: a command the build runs exited with code 7 (the command is left out)",
+            "MSB3073: a command the build runs failed (the command is left out)",
+            "NU1301: Unable to load the service index for source https://feed.example/index.json",
+        ], why);
+    }
+
+    // ------------------------------------------------------------------ is it NUKE's?
+
+    [Fact]
+    public void The_Assets_File_Lists_Every_Package_However_It_Came_In()
+    {
+        var directory = Directory.CreateTempSubdirectory("tamp-assets-").FullName;
+        try
+        {
+            var assets = Path.Combine(directory, "project.assets.json");
+            File.WriteAllText(assets, """{"libraries":{"Acme.Build/2.0.0":{"type":"package"},"Nuke.Common/9.0.4":{"type":"package"}}}""");
+
+            Assert.Equal("Nuke.Common", ResolvedPackages.Read(0, "warning: x\n" + assets + "\n", directory).Nuke);
+            // No answer is not "no".
+            Assert.NotNull(ResolvedPackages.Read(1, assets, directory).Problem);
+            Assert.NotNull(ResolvedPackages.Read(0, "", directory).Problem);
+            Assert.NotNull(ResolvedPackages.Read(0, assets + ".none", directory).Problem);
+            File.WriteAllText(assets, "{}");
+            Assert.NotNull(ResolvedPackages.Read(0, assets, directory).Problem);
+        }
+        finally { Directory.Delete(directory, recursive: true); }
     }
 }

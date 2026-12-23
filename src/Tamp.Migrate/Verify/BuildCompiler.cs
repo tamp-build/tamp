@@ -25,6 +25,12 @@ internal sealed record CompileResult
     /// <summary>When the build failed with no compiler error to show for it: what it said instead.</summary>
     public IReadOnlyList<string> BuildErrors { get; init; } = [];
 
+    /// <summary>
+    /// The <c>Nuke.*</c> package the project resolves to, however it is referenced; it was not compiled then. Null for
+    /// a build that has none.
+    /// </summary>
+    public string? NukePackage { get; init; }
+
     /// <summary>Source files the build's own source generators produced. 0 for a build that uses none.</summary>
     public int GeneratedSources { get; init; }
 
@@ -86,6 +92,13 @@ internal sealed class DotnetBuildCompiler(string? scratchRoot = null) : IBuildCo
             var targets = Path.Combine(scratch, "verify.targets");
             File.WriteAllText(targets, Targets);
             File.WriteAllBytes(Path.Combine(scratch, ProbeResource), Probe());
+
+            // Is it NUKE's? Only the resolved graph knows. When the restore fails there is no answer, and the build
+            // below fails on the same restore and says why.
+            var resolved = Run(dotnet, ResolvedPackages.Arguments(projectPath), projectDirectory, timeout - clock.Elapsed);
+            if (resolved.TimedOut) return TimedOut(timeout);
+            if (ResolvedPackages.Read(resolved.ExitCode, resolved.StandardOutput, projectDirectory).Nuke is { } nuke)
+                return new CompileResult { Succeeded = false, Complete = false, NukePackage = nuke };
 
             // The property that imports the targets file is global, so it replaces the repository's own value
             // of it. Read that first, and import it from the targets file.
@@ -296,18 +309,19 @@ internal sealed class DotnetBuildCompiler(string? scratchRoot = null) : IBuildCo
     /// <summary>
     /// A build that failed without a compiler error failed before compiling: restore (NU1101), the SDK
     /// (NETSDK1045), MSBuild itself. Those aren't in the compiler's log, so this is the one place console text is
-    /// read, and only to tell the person why nothing was counted.
+    /// read, and only to tell the person why nothing was counted. Errors with an id only: what else a build prints can be
+    /// anything, a secret on its way to being masked included, and this goes into a file and to an agent.
     /// </summary>
     internal static IReadOnlyList<string> BuildErrors(string output, int exitCode)
     {
-        var lines = ErrorLine.Matches(output.ReplaceLineEndings("\n"))
-            .Select(m => $"{m.Groups["id"].Value}: {m.Groups["text"].Value.Trim()}")
+        var readable = string.Join('\n', output.ReplaceLineEndings("\n").Split('\n').Where(l => !SafeOutput.IsRunnerCommand(l)));
+        var lines = ErrorLine.Matches(readable)
+            .Select(m => SafeOutput.Error(m.Groups["id"].Value, m.Groups["text"].Value.Trim()))
             .Distinct(StringComparer.Ordinal)
             .Take(20)
             .ToList();
         if (lines.Count > 0) return lines;
-        var tail = output.ReplaceLineEndings("\n").Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).TakeLast(5);
-        return [$"dotnet build exited {exitCode} with no compiler error in its log.", .. tail];
+        return [$"dotnet build exited {exitCode} with no compiler error in its log and no error with an id in its output. Run dotnet build on the build project to see what it prints."];
     }
 }
 

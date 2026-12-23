@@ -1,4 +1,3 @@
-using System.Xml.Linq;
 using Tamp.Migrate.Mapping;
 using Tamp.Migrate.Rewriting;
 
@@ -28,14 +27,11 @@ internal static class Verifier
 
         var projectPath = Relative(root, project);
         var projectText = File.ReadAllText(project);
-        if (ReferencesNuke(projectText))
-            return VerifyReport.NotCompiled(projectPath,
-            [
-                $"{projectPath} still references Nuke.* packages, and --verify never compiles or restores a NUKE build. "
-                + "Run the migration without --dry-run first; if it couldn't rewrite the project, convert it by hand.",
-            ]);
+        if (NukeReferences.InProject(projectText)) return StillNuke(projectPath, "Nuke.*");
 
         var result = compiler.Compile(project, timeout);
+        // The project doesn't say so itself: Directory.Build.props, a property, another project or package does.
+        if (result.NukePackage is { } package) return StillNuke(projectPath, package);
         if (result.Succeeded) return VerifyReport.Compiled(projectPath, []);
         if (result.Errors.Count == 0)
             return VerifyReport.NotCompiled(projectPath, result.BuildErrors.Count > 0 ? result.BuildErrors : ["The build failed without a compiler error."]);
@@ -44,6 +40,12 @@ internal static class Verifier
         var errors = result.Errors.Select(e => e with { File = e.File is null ? null : Relative(root, e.File) });
         return VerifyReport.Compiled(projectPath, attributor.Attribute(errors), result.Complete, result.GeneratedSources, result.GeneratedSourcesIncluded);
     }
+
+    private static VerifyReport StillNuke(string projectPath, string package) => VerifyReport.NotCompiled(projectPath,
+    [
+        $"{projectPath} still references {package} packages, and --verify never compiles a NUKE build. "
+        + "Run the migration without --dry-run first; if it couldn't rewrite the reference (it may be in a props file or another project), convert it by hand.",
+    ]);
 
     /// <summary>
     /// The names each rule is about, by rule id: what it matches (<c>match.names</c>) and what the rewrite turns
@@ -85,20 +87,8 @@ internal static class Verifier
         return null;
     }
 
-    // An unreadable project is left for the build to complain about.
-    private static bool ReferencesNuke(string projectText)
-    {
-        try
-        {
-            return XDocument.Parse(projectText).Descendants()
-                .Where(e => e.Name.LocalName == "PackageReference")
-                .Any(e => (e.Attribute("Include")?.Value ?? "").StartsWith("Nuke.", StringComparison.OrdinalIgnoreCase));
-        }
-        catch (System.Xml.XmlException) { return false; }
-    }
-
-    // Under the root: relative, with forward slashes (the report's convention). Elsewhere (a referenced project
-    // outside the repository, generated code): as given. The root is a physical path (Program resolves it), and
+    // Under the root: relative, with forward slashes (the report's convention). Generated code: as given. A file
+    // outside the repository: said to be, and named without its path. The root is a physical path (Program resolves it), and
     // so is what the compiler reports; a file the build itself reaches through a link is resolved before it is
     // given up on.
     private static string Relative(string root, string path)
@@ -109,6 +99,6 @@ internal static class Verifier
             var relative = Path.GetRelativePath(root, candidate);
             if (!relative.StartsWith("..", StringComparison.Ordinal) && !Path.IsPathRooted(relative)) return relative.Replace('\\', '/');
         }
-        return path;
+        return VerifyReport.Outside + Path.GetFileName(path);
     }
 }

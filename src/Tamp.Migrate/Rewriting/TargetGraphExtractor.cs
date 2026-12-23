@@ -1,6 +1,8 @@
+using System.Text.RegularExpressions;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Text;
 using Tamp.Migrate.Report;
 
 namespace Tamp.Migrate.Rewriting;
@@ -16,7 +18,8 @@ internal static class TargetGraphExtractor
 {
     private const string NukeBuild = "NukeBuild";
 
-    // The call on the chain -> the list it goes to. NUKE's Try* forms declare the same edge, conditionally.
+    // The call on the chain -> the list it goes to. NUKE's Try* forms declare the edge only when the build has the
+    // component, which the syntax can't always say, so they are recorded as conditional.
     private static readonly Dictionary<string, string> EdgeCalls = new(StringComparer.Ordinal)
     {
         ["DependsOn"] = "DependsOn", ["TryDependsOn"] = "DependsOn",
@@ -28,6 +31,11 @@ internal static class TargetGraphExtractor
     };
 
     private const int UnresolvedTextLimit = 120;
+
+    // A target, or a call that declares an edge, in the text of an #if region. Text, because a disabled region has no syntax.
+    private static readonly Regex GraphCode = new(
+        @"\bTarget\s+\w+\s*(=>|\{|$)|\.\s*(Try)?(DependsOn|DependentFor|Before|After|Triggers|TriggeredBy)\s*[<(]|\.\s*(Inherit|Base)\s*[<(]",
+        RegexOptions.CultureInvariant | RegexOptions.Multiline, TimeSpan.FromSeconds(2));
 
     /// <returns>
     /// The graph, or null when no class in <paramref name="trees"/> derives from <c>NukeBuild</c>: the source is
@@ -53,18 +61,25 @@ internal static class TargetGraphExtractor
             .Order(StringComparer.Ordinal)
             .ToList();
 
+        // The types a build class is made of. A target on an interface nothing implements is not in NUKE's graph.
+        var hierarchy = new Hierarchy(types);
+        var inBuild = buildClasses.Concat(buildClasses.SelectMany(hierarchy.Ancestors)).ToHashSet(StringComparer.Ordinal);
+
+        var declarations = roots.SelectMany(r => r.DescendantNodes().OfType<PropertyDeclarationSyntax>())
+            .Where(p => RightmostName(p.Type) == "Target")
+            .Select(p => (Property: p, Type: (p.Parent as BaseTypeDeclarationSyntax)?.Identifier.Text ?? ""))
+            .Where(d => inBuild.Contains(d.Type))
+            .ToList();
+
         var targets = new List<Declared>();
-        foreach (var property in roots.SelectMany(r => r.DescendantNodes().OfType<PropertyDeclarationSyntax>()))
+        foreach (var sameName in declarations.GroupBy(d => d.Property.Identifier.Text, StringComparer.Ordinal))
         {
-            if (RightmostName(property.Type) != "Target") continue;
-            var name = property.Identifier.Text;
-            var target = targets.FirstOrDefault(t => t.Name == name);
-            if (target is null)
-            {
-                var span = property.GetLocation().GetLineSpan();
-                targets.Add(target = new Declared(name, property.SyntaxTree.FilePath.Replace('\\', '/'), span.StartLinePosition.Line + 1));
-            }
-            ReadChain(property, target);
+            // An override replaces the target it overrides, edges and all.
+            var effective = sameName.Where(d => !sameName.Any(other => hierarchy.Derives(other.Type, d.Type))).ToList();
+            var first = effective[0].Property;
+            var target = new Declared(sameName.Key, first.SyntaxTree.FilePath.Replace('\\', '/'), first.GetLocation().GetLineSpan().StartLinePosition.Line + 1);
+            targets.Add(target);
+            foreach (var (property, type) in effective) ReadWithBase(property, type, sameName.ToList(), hierarchy, target);
         }
 
         return new NukeTargetGraph
@@ -80,21 +95,51 @@ internal static class TargetGraphExtractor
                 After = t.Of("After"),
                 Triggers = t.Of("Triggers"),
                 TriggeredBy = t.Of("TriggeredBy"),
+                Optional = t.Optional,
                 Unresolved = t.Unresolved,
             }).ToList(),
             InheritedFrom = inheritedFrom,
+            Conditional = roots.SelectMany(ConditionalRegions).ToList(),
         };
+    }
+
+    // The declaration's own chain and, where it calls `.Base()`, that of the declaration it overrides.
+    private static void ReadWithBase(
+        PropertyDeclarationSyntax property, string type, List<(PropertyDeclarationSyntax Property, string Type)> sameName, Hierarchy types, Declared target)
+    {
+        if (!ReadChain(property, target)) return;
+        var above = sameName.Where(d => types.Derives(type, d.Type)).ToList();
+        var nearest = above.Where(d => !above.Any(other => types.Derives(other.Type, d.Type))).ToList();
+        if (nearest.Count == 0) target.Unresolved.Add(".Base()"); // a component's, declared in its package
+        foreach (var (baseProperty, baseType) in nearest) ReadWithBase(baseProperty, baseType, sameName, types, target);
+    }
+
+    // Every outermost #if … #endif with a target or an edge in it: which branch NUKE compiled is not in the syntax, so
+    // neither the branch that was read nor the one that was skipped can be vouched for.
+    private static IEnumerable<string> ConditionalRegions(SyntaxNode root)
+    {
+        var text = root.SyntaxTree.GetText();
+        var depth = 0;
+        DirectiveTriviaSyntax? opened = null;
+        for (var d = root.GetFirstDirective(); d is not null; d = d.GetNextDirective())
+        {
+            if (d is IfDirectiveTriviaSyntax && depth++ == 0) opened = d;
+            else if (d is EndIfDirectiveTriviaSyntax && depth > 0 && --depth == 0
+                && GraphCode.IsMatch(text.ToString(TextSpan.FromBounds(opened!.Span.End, d.SpanStart)).ReplaceLineEndings("\n")))
+                yield return $"{root.SyntaxTree.FilePath.Replace('\\', '/')}:{opened.GetLocation().GetLineSpan().StartLinePosition.Line + 1} {opened.ToString().Trim()}";
+        }
     }
 
     // `Target X => _ => _.A(..).B(..)`: the calls on the chain that starts at the lambda's parameter. A call
     // inside an argument (the body of Executes) is not on the chain and is not read.
-    private static void ReadChain(PropertyDeclarationSyntax property, Declared target)
+    // Returns whether the chain calls `.Base()`.
+    private static bool ReadChain(PropertyDeclarationSyntax property, Declared target)
     {
         if (property.ExpressionBody?.Expression is not LambdaExpressionSyntax { ExpressionBody: { } body } lambda
             || Parameter(lambda) is not { } parameter)
         {
             target.Unresolved.Add("(the target is not written as a fluent chain, so its edges were not read)");
-            return;
+            return false;
         }
 
         var calls = new List<InvocationExpressionSyntax>();
@@ -112,14 +157,20 @@ internal static class TargetGraphExtractor
         if (e is not IdentifierNameSyntax start || start.Identifier.Text != parameter)
         {
             target.Unresolved.Add("(the target is not written as a fluent chain, so its edges were not read)");
-            return;
+            return false;
         }
 
         calls.Reverse(); // source order
+        var callsBase = false;
         foreach (var call in calls)
         {
             var called = ((MemberAccessExpressionSyntax)call.Expression).Name;
             var method = called.Identifier.Text;
+            if (method == "Base" && call.ArgumentList.Arguments.Count == 0)
+            {
+                callsBase = true;
+                continue;
+            }
             if (method == "Inherit")
             {
                 target.Unresolved.Add(Written(called, call));
@@ -131,9 +182,16 @@ internal static class TargetGraphExtractor
             var names = arguments.Select(a => called is GenericNameSyntax ? SelectedMember(a.Expression) : NamedTarget(a.Expression)).ToList();
             // `.DependsOn<IPack>()` is every target IPack declares, which the build's source does not say.
             if (arguments.Count == 0 || names.Any(n => n is null)) target.Unresolved.Add(Written(called, call));
-            foreach (var n in names.OfType<string>()) target.Add(list, n);
+            foreach (var n in names.OfType<string>())
+            {
+                if (method.StartsWith("Try", StringComparison.Ordinal)) target.AddOptional(EdgeName(list), n);
+                else target.Add(list, n);
+            }
         }
+        return callsBase;
     }
+
+    private static string EdgeName(string list) => char.ToLowerInvariant(list[0]) + list[1..];
 
     private static string? Parameter(LambdaExpressionSyntax lambda) => lambda switch
     {
@@ -177,6 +235,26 @@ internal static class TargetGraphExtractor
         _ => null,
     };
 
+    // The types declared in the build's source, by name (a partial type is one type), and what each derives from.
+    private sealed class Hierarchy(IEnumerable<BaseTypeDeclarationSyntax> types)
+    {
+        private readonly ILookup<string, string> _bases = types
+            .SelectMany(t => (t.BaseList?.Types.Select(b => RightmostName(b.Type)).OfType<string>() ?? []).Select(b => (Type: t.Identifier.Text, Base: b)))
+            .ToLookup(x => x.Type, x => x.Base, StringComparer.Ordinal);
+
+        public bool Derives(string type, string from) => type != from && Ancestors(type).Contains(from);
+
+        public HashSet<string> Ancestors(string type)
+        {
+            var found = new HashSet<string>(StringComparer.Ordinal);
+            var next = new Stack<string>([type]);
+            while (next.TryPop(out var at))
+                foreach (var b in _bases[at])
+                    if (found.Add(b)) next.Push(b);
+            return found;
+        }
+    }
+
     private sealed class Declared(string name, string file, int line)
     {
         private readonly Dictionary<string, List<string>> _edges = new(StringComparer.Ordinal);
@@ -185,6 +263,13 @@ internal static class TargetGraphExtractor
         public string File => file;
         public int Line => line;
         public List<string> Unresolved { get; } = [];
+        public List<OptionalEdge> Optional { get; } = [];
+
+        public void AddOptional(string edge, string target)
+        {
+            var added = new OptionalEdge(edge, target);
+            if (!Optional.Contains(added)) Optional.Add(added);
+        }
 
         public void Add(string list, string target)
         {

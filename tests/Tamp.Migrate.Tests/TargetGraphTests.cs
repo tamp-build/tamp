@@ -72,8 +72,9 @@ public sealed class TargetGraphTests : IDisposable
         Assert.Equal("B: dependsOn=A before=C after=A triggers=D triggeredBy=A", Edges(graph, "B"));
         // The generic form names the members its lambdas select.
         Assert.Equal("C: dependsOn=Pack,Push dependentFor=B", Edges(graph, "C"));
-        // NUKE's Try* forms declare the same edge; a name given twice is one edge.
-        Assert.Equal("D: dependsOn=Test,A,C after=A", Edges(graph, "D"));
+        // A name given twice is one edge. NUKE's Try* forms declare theirs only if the component is there.
+        Assert.Equal("D: dependsOn=A,C", Edges(graph, "D"));
+        Assert.Equal([new OptionalEdge("dependsOn", "Test"), new OptionalEdge("after", "A")], graph.Targets.Single(t => t.Name == "D").Optional);
         Assert.Equal("Mine: dependsOn=A", Edges(graph, "Mine"));
     }
 
@@ -136,6 +137,97 @@ public sealed class TargetGraphTests : IDisposable
 
         Assert.Equal(["Restore", "Compile"], graph.Targets.Select(t => t.Name));
         Assert.Equal(["IHazSolution", "IPack"], graph.InheritedFrom);
+    }
+
+    /// <summary>NUKE runs the override, so the edges are its own; `.Base()` is how it adds those of what it overrides.</summary>
+    [Theory]
+    [InlineData("_.DependsOn(Clean)", "Compile: dependsOn=Clean", "")]
+    [InlineData("_.Base().DependsOn(Clean)", "Compile: dependsOn=Clean,Restore after=Clean", "")]
+    [InlineData("_.Inherit<IOther>()", "Compile:", ".Inherit<IOther>()")]
+    public void An_Overridden_Target_Has_The_Edges_Of_The_Override(string chain, string edges, string unresolved)
+    {
+        var graph = Extract($$"""
+            using Nuke.Common;
+            abstract class Root : NukeBuild
+            {
+                protected virtual Target Compile => _ => _.After(Clean);
+            }
+            abstract class Shared : Root
+            {
+                protected Target Clean => _ => _;
+                protected Target Restore => _ => _;
+                protected override Target Compile => _ => _.Base().DependsOn(Restore);
+            }
+            class Build : Shared
+            {
+                protected override Target Compile => _ => {{chain}};
+            }
+            """);
+
+        Assert.Equal(edges, Edges(graph, "Compile"));
+        var compile = graph.Targets.Single(t => t.Name == "Compile");
+        Assert.Equal(unresolved.Length == 0 ? [] : [unresolved], compile.Unresolved);
+        Assert.Equal(14, compile.Line);
+    }
+
+    [Fact]
+    public void The_Base_Of_A_Components_Target_Is_Not_In_The_Source()
+    {
+        var graph = Extract("using Nuke.Common;\nclass Build : NukeBuild, ICompile { Target Compile => _ => _.Base(); }\n");
+
+        Assert.Equal([".Base()"], Assert.Single(graph.Targets).Unresolved);
+    }
+
+    [Fact]
+    public void A_Target_On_An_Interface_The_Build_Does_Not_Implement_Is_Not_In_The_Graph()
+    {
+        var graph = Extract("""
+            using Nuke.Common;
+            interface IUnused : INukeBuild { Target Sign => _ => _; }
+            interface IUsed : INukeBuild { Target Lint => _ => _; }
+            class Build : NukeBuild, IUsed { Target Compile => _ => _; }
+            """);
+
+        Assert.Equal(["Lint", "Compile"], graph.Targets.Select(t => t.Name));
+    }
+
+    /// <summary>
+    /// The branch NUKE compiled depends on symbols the syntax doesn't have. Neither the skipped branch nor the one
+    /// that was read can be vouched for, so both are gaps; a region with nothing of the graph in it is not.
+    /// </summary>
+    [Fact]
+    public void A_Target_Or_Edge_Under_A_Condition_Is_Recorded_As_A_Gap()
+    {
+        var graph = Extract("""
+            using Nuke.Common;
+            #if NET10_0
+            using System.Threading;
+            #endif
+            class Build : NukeBuild
+            {
+                Target Restore => _ => _;
+                Target Compile => _ => _
+            #if NET10_0_OR_GREATER
+                    .DependsOn(Restore)
+            #endif
+                    ;
+            #if NET10_0_OR_GREATER
+            #if DEBUG
+                Target Pack => _ => _.DependsOn(Compile);
+            #endif
+            #endif
+            #if !LEGACY
+                Target Sign => _ => _;
+            #endif
+            }
+            """);
+
+        Assert.Equal(["build/Build.cs:9 #if NET10_0_OR_GREATER", "build/Build.cs:13 #if NET10_0_OR_GREATER", "build/Build.cs:18 #if !LEGACY"], graph.Conditional);
+        // The same graph on Tamp's side, with what was skipped lost: no difference to show, and not a match.
+        var parity = GraphParity.Compare(graph, TampTargetGraph.ReadCatalog(Catalog(T("Restore"), T("Compile"), T("Sign")))!);
+        Assert.Empty(parity.Differences);
+        Assert.Equal(ParityStatus.MatchWithGaps, parity.Status);
+        Assert.Equal(3, parity.Caveats.Count);
     }
 
     // ------------------------------------------------------------------ in the report
@@ -230,6 +322,82 @@ public sealed class TargetGraphTests : IDisposable
         Assert.Equal(MigrateExitCodes.Success, Program.Run(["nuke", "--root", _root, "--dry-run"], new NoCompile()));
         Assert.Equal(Describe(recorded), Describe(ReadGraph()!));
         Assert.Contains("## NUKE target graph (2 target(s))", File.ReadAllText(Path.Combine(_root, "tamp-migration.md")), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A merge conflict in the report, then an agent's next compile_diagnostics: the run stops with the file as it
+    /// was, because the NUKE graph in it can't be made again. The same for a real migration, before it rewrites.
+    /// </summary>
+    [Theory]
+    [InlineData("<<<<<<< HEAD\n=======\n>>>>>>> other\n{\"nukeGraph\":{\"targets\":[]}}", "--dry-run")]
+    [InlineData("{\"nukeGraph\":{\"targets\":[{\"name\":\"\\ud800\"}]}}", "--dry-run")]
+    [InlineData("", "--allow-dirty")]
+    public void A_Report_That_Cannot_Be_Read_Stops_The_Run_And_Is_Not_Overwritten(string damaged, string flag)
+    {
+        Write(TwoTargets);
+        var report = Path.Combine(_root, "tamp-migration.json");
+        File.WriteAllText(report, damaged);
+
+        var exit = Program.Run(["nuke", "--root", _root, flag, "--verify"], new NoCompile());
+
+        Assert.Equal(MigrateExitCodes.Report, exit);
+        Assert.Equal(damaged, File.ReadAllText(report));
+        Assert.Equal(TwoTargets, File.ReadAllText(Path.Combine(_root, "build", "Build.cs")));
+        Assert.False(File.Exists(Path.Combine(_root, "tamp-migration.md")));
+    }
+
+    /// <summary>Written beside it and renamed: when the new report can't go in, the old one is whole and nothing is left over.</summary>
+    [Fact]
+    public void A_Report_Is_Replaced_Whole_Or_Not_At_All()
+    {
+        Write(TwoTargets);
+        Assert.Equal(MigrateExitCodes.Success, Program.Run(["nuke", "--root", _root, "--dry-run"], new NoCompile()));
+        var report = Path.Combine(_root, "tamp-migration.json");
+        var recorded = File.ReadAllText(report);
+        File.Delete(Path.Combine(_root, "tamp-migration.md"));
+        Directory.CreateDirectory(Path.Combine(_root, "tamp-migration.md")); // a directory can't be renamed over
+
+        Assert.Equal(MigrateExitCodes.Report, Program.Run(["nuke", "--root", _root, "--dry-run"], new NoCompile()));
+
+        Assert.Equal(recorded, File.ReadAllText(report));
+        Assert.Empty(Directory.EnumerateFiles(_root, "*.tmp"));
+    }
+
+    /// <summary>A full disk, or a run that is stopped, halfway through the write: the old report is still whole.</summary>
+    [Fact]
+    public void A_Write_That_Fails_Halfway_Leaves_The_Old_Report()
+    {
+        var report = Path.Combine(_root, "tamp-migration.json");
+        File.WriteAllText(report, "old");
+
+        Assert.Throws<IOException>(() => ReportWriter.Replace(report, path =>
+        {
+            File.WriteAllText(path, "ha");
+            throw new IOException("disk full");
+        }));
+
+        Assert.Equal("old", File.ReadAllText(report));
+        Assert.Empty(Directory.EnumerateFiles(_root, "*.tmp"));
+    }
+
+    [Theory]
+    [InlineData("tamp-migration.json")]
+    [InlineData("tamp-migration.md")]
+    public void Nothing_Is_Written_Through_A_Link_Out_Of_The_Repository(string name)
+    {
+        var outside = Path.Combine(_root, "outside.txt");
+        var repository = Directory.CreateDirectory(Path.Combine(_root, "repository")).FullName;
+        File.WriteAllText(outside, "{}");
+        try { File.CreateSymbolicLink(Path.Combine(repository, name), outside); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return; } // this account may not make one
+        var build = Directory.CreateDirectory(Path.Combine(repository, "build")).FullName;
+        File.WriteAllText(Path.Combine(build, "Build.cs"), TwoTargets);
+
+        var exit = Program.Run(["nuke", "--root", repository, "--allow-dirty"], new NoCompile());
+
+        Assert.Equal(MigrateExitCodes.Report, exit);
+        Assert.Equal("{}", File.ReadAllText(outside));
+        Assert.Equal(TwoTargets, File.ReadAllText(Path.Combine(build, "Build.cs"))); // stopped before the rewrite
     }
 
     [Fact]
@@ -354,11 +522,52 @@ public sealed class TargetGraphTests : IDisposable
         // Publish did not get the dependency Sign gave it.
         Assert.Equal(["Publish: edges dependsOn -Sign", "Restore: extra-in-tamp"], parity.Differences.Select(Describe));
         Assert.Contains("ICompile", Assert.Single(parity.Caveats), StringComparison.Ordinal);
+        Assert.Equal(ParityStatus.Different, parity.Status);
 
         var without = TampTargetGraph.ReadCatalog(Catalog(T("Pack"), T("Sign")))!;
         Assert.Equal(
             ["Compile: missing-in-tamp", "Pack: edges dependsOn -Compile", "Publish: missing-in-tamp"],
             GraphParity.Compare(nuke, without).Differences.Select(Describe));
+    }
+
+    /// <summary>The build may never have had the component: its absence is not a difference, and not a clean match.</summary>
+    [Fact]
+    public void A_Conditional_Edge_That_Is_Missing_Is_A_Caveat_And_One_That_Is_There_Is_Nothing()
+    {
+        var nuke = Extract("using Nuke.Common;\nclass Build : NukeBuild { Target Compile => _ => _.TryDependsOn<IRestore>(x => x.Restore); }\n");
+
+        var without = GraphParity.Compare(nuke, TampTargetGraph.ReadCatalog(Catalog(T("Compile")))!);
+        Assert.Empty(without.Differences);
+        Assert.Equal(ParityStatus.MatchWithGaps, without.Status);
+        Assert.Contains("Compile dependsOn Restore", Assert.Single(without.Caveats), StringComparison.Ordinal);
+
+        var with = GraphParity.Compare(nuke, TampTargetGraph.ReadCatalog(Catalog(T("Compile", dependsOn: "Restore"), T("Restore")))!);
+        Assert.Empty(with.Differences);
+        Assert.Empty(with.Caveats);
+        Assert.Equal(ParityStatus.Match, with.Status);
+    }
+
+    [Fact]
+    public void A_Lost_Edge_Or_Component_Target_That_Was_Never_Read_Is_Not_A_Match()
+    {
+        var edge = Extract("using Nuke.Common;\nclass Build : NukeBuild { Target Compile => _ => _; Target Pack => _ => _.DependsOn(new Target[] { Compile }); }\n");
+        var parity = GraphParity.Compare(edge, TampTargetGraph.ReadCatalog(Catalog(T("Compile"), T("Pack")))!);
+        Assert.Empty(parity.Differences);
+        Assert.Equal(ParityStatus.MatchWithGaps, parity.Status);
+
+        var component = Extract("using Nuke.Common;\nclass Build : NukeBuild, ICompile { Target Hello => _ => _; }\n");
+        parity = GraphParity.Compare(component, TampTargetGraph.ReadCatalog(Catalog(T("Hello")))!);
+        Assert.Empty(parity.Differences);
+        Assert.Equal(ParityStatus.MatchWithGaps, parity.Status);
+        Assert.Contains("MISSING in Tamp is therefore not detected", Assert.Single(parity.Caveats), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Half_A_Surrogate_Pair_In_A_Graph_Or_A_Catalog_Does_Not_Throw()
+    {
+        Assert.Equal(["B"], NukeTargetGraph.Read("""{"nukeGraph":{"targets":[{"name":"\ud800"},{"name":"B","dependsOn":["\ud800"]}]}}""")!.Targets.Select(t => t.Name));
+        Assert.Equal(["B"], TampTargetGraph.ReadCatalog("""{"targets":[{"name":"\ud800"},{"name":"B"}]}""")!.Targets.Select(t => t.Name));
+        Assert.Equal("", Assert.Single(VerifyReport.Read("""{"verify":{"status":"unflagged","diagnostics":[{"id":"CS1","message":"\ud800"}]}}""")!.Diagnostics).Message);
     }
 
     [Fact]
@@ -425,8 +634,8 @@ public sealed class TargetGraphTests : IDisposable
 
     /// <summary>A graph as text, for comparing two of them: records compare their lists by reference.</summary>
     internal static string Describe(NukeTargetGraph graph) =>
-        string.Join('\n', graph.Targets.Select(t => $"{Edges(graph, t.Name)} @{t.File}:{t.Line} ?{string.Join('|', t.Unresolved)}"))
-        + "\ninherited: " + string.Join(',', graph.InheritedFrom);
+        string.Join('\n', graph.Targets.Select(t => $"{Edges(graph, t.Name)} @{t.File}:{t.Line} ?{string.Join('|', t.Unresolved)} ~{string.Join('|', t.Optional)}"))
+        + "\ninherited: " + string.Join(',', graph.InheritedFrom) + "\nconditional: " + string.Join(',', graph.Conditional);
 
     internal static string Describe(TargetDifference d) =>
         d.Kind != ParityKind.Edges

@@ -33,6 +33,12 @@ internal static class MigrateExitCodes
     /// </summary>
     public const int NotVerified = 5;
 
+    /// <summary>
+    /// The report at the root can't be replaced: it is there and can't be read (it may hold the only record of the
+    /// NUKE target graph), it is a link out of the repository, or writing it failed.
+    /// </summary>
+    public const int Report = 6;
+
     /// <summary>Every code above: an exit with one of these means the tool ran and has said what it found.</summary>
-    public static readonly int[] All = [Success, Usage, DirtyTree, UnflaggedErrors, NotVerified];
+    public static readonly int[] All = [Success, Usage, DirtyTree, UnflaggedErrors, NotVerified, Report];
 }

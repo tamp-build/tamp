@@ -44,12 +44,18 @@
     links from here). Constants only: this project must not reference Tamp.Migrate or Roslyn (ADR 0021).
 
     The two report contracts are linked the same way, for the `tamp mcp` migration tools (#199): the `verify`
-    section of tamp-migration.json and its reader, and the `nukeGraph` section with the parity diff. Both files
-    are written to be linked: System.Text.Json and the exit codes, nothing else from Tamp.Migrate.
+    section of tamp-migration.json and its reader, and the `nukeGraph` section with the parity diff. So are the
+    rules both sides have to agree on: what counts as a NUKE build, what the verify result's hash covers, what may
+    be repeated of a child's output, when a report is unreadable. All are written to be linked: the framework and
+    each other, nothing else from Tamp.Migrate.
   -->
   <ItemGroup>
     <Compile Include="..\Tamp.Migrate\MigrateExitCodes.cs" Link="MigrateExitCodes.cs" />
     <Compile Include="..\Tamp.Migrate\Verify\VerifyReport.cs" Link="Migrate\VerifyReport.cs" />
+    <Compile Include="..\Tamp.Migrate\Verify\BuildInputs.cs" Link="Migrate\BuildInputs.cs" />
+    <Compile Include="..\Tamp.Migrate\Verify\NukeReferences.cs" Link="Migrate\NukeReferences.cs" />
+    <Compile Include="..\Tamp.Migrate\Verify\SafeOutput.cs" Link="Migrate\SafeOutput.cs" />
+    <Compile Include="..\Tamp.Migrate\Report\ReportFile.cs" Link="Migrate\ReportFile.cs" />
     <Compile Include="..\Tamp.Migrate\Report\TargetGraph.cs" Link="Migrate\TargetGraph.cs" />
   </ItemGroup>
 

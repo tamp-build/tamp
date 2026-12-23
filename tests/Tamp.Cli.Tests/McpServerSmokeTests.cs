@@ -63,6 +63,7 @@ public sealed class McpServerSmokeTests
         services.AddSingleton<TampMcpTools>();
         services.AddSingleton(MigrationWorkspace.For(Path.Combine(repository, "build", "Build.csproj")));
         services.AddSingleton<IMigrateInvoker>(migrate);
+        services.AddSingleton<IBuildPackages, RestoredBuildPackages>(); // never asked: there is no recorded graph
         services.AddSingleton<MigrationTools>();
         services.AddSingleton<TampMcpToolset>();
         services.AddMcpServer().WithTools<TampMcpToolset>();
@@ -101,7 +102,10 @@ public sealed class McpServerSmokeTests
             Assert.Contains("tamp-migration.json", compileDiagnostics, StringComparison.Ordinal);
             Assert.Contains("bin/ and obj/", compileDiagnostics, StringComparison.Ordinal);
             Assert.Contains("changes no source file", compileDiagnostics, StringComparison.Ordinal);
-            Assert.Contains("builds the build project (bin/, obj/)", tools.Single(t => t.Name == "migration_status").Description, StringComparison.Ordinal);
+            Assert.Contains("executes that repository's MSBuild targets, analyzers and source generators", compileDiagnostics, StringComparison.Ordinal);
+            var migrationStatus = tools.Single(t => t.Name == "migration_status").Description;
+            Assert.Contains("restores, builds and runs the migrated build project", migrationStatus, StringComparison.Ordinal);
+            Assert.Contains("parity is match, or is match-with-gaps and every caveat has been checked", migrationStatus, StringComparison.Ordinal);
 
             // A no-arg call round-trips and returns the catalog JSON.
             var list = await client.CallToolAsync("list_targets",
@@ -131,7 +135,7 @@ public sealed class McpServerSmokeTests
             Assert.NotEqual(true, compiled.IsError);
             using (var document = System.Text.Json.JsonDocument.Parse(TextOf(compiled)))
             {
-                Assert.Equal("not-compiled", document.RootElement.GetProperty("status").GetString());
+                Assert.Equal("not-run", document.RootElement.GetProperty("status").GetString());
                 Assert.True(document.RootElement.GetProperty("unflaggedOnly").GetBoolean());
             }
             var asked = Assert.Single(migrate.Calls);

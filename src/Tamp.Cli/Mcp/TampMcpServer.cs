@@ -27,6 +27,7 @@ internal static class TampMcpServer
         builder.Services.AddSingleton<TampMcpTools>();
         builder.Services.AddSingleton(MigrationWorkspace.For(buildProject));
         builder.Services.AddSingleton<IMigrateInvoker, ForwardingMigrateInvoker>();
+        builder.Services.AddSingleton<IBuildPackages, RestoredBuildPackages>();
         builder.Services.AddSingleton<MigrationTools>();
         builder.Services.AddSingleton<TampMcpToolset>();
         builder.Services
@@ -78,33 +79,40 @@ internal sealed class TampMcpToolset
         + "// TAMP-MIGRATE(rule-id) marker that accounts for it, or to none. Read-only for your source: it runs "
         + "`tamp migrate nuke --dry-run --verify`, which changes no source file but does write tamp-migration.json and "
         + "tamp-migration.md at the repository root and the build project's bin/ and obj/, restores the build's packages, and "
-        + "fetches the Tamp.Migrate tool (.NET 10 SDK). Returns JSON: status (clean | flagged: every error has a marker | "
+        + "fetches the Tamp.Migrate tool (.NET 10 SDK). Compiling builds the repository's build project, which executes that "
+        + "repository's MSBuild targets, analyzers and source generators. Returns JSON: status (clean | flagged: every error has a marker | "
         + "unflagged: at least one has none | incomplete: the compiler stopped early and the list is partial, not a pass | "
-        + "not-compiled: the build never reached the compiler and nothing was counted, not a pass), project, complete, errors, "
-        + "underMarker, atDeclaration, unflagged, diagnostics[] {file (repository-relative), line, column, endLine, endColumn "
+        + "not-compiled: the build never reached the compiler and nothing was counted, not a pass | not-run: the check itself "
+        + "could not be made (the tool could not be fetched, crashed, ran out of time, or tamp-migration.json is damaged), which "
+        + "says nothing about the build), project, complete, errors, "
+        + "underMarker, atDeclaration, unflagged, diagnostics[] {file (repository-relative; a file elsewhere is (outside the repository)/name), line, column, endLine, endColumn "
         + "(1-based, end exclusive), id, message, flaggedBy {via: marker | declaration | build-project, ruleId, file, line} or null "
-        + "when no marker accounts for it}, returned, truncated, unflaggedOnly. Also notVerified (why, when incomplete or "
-        + "not-compiled), buildErrors[] (not-compiled), and generatedSources with generatedSourcesIncluded when the build uses "
+        + "when no marker accounts for it}, returned, truncated, unflaggedOnly. Also notVerified (why, when incomplete, "
+        + "not-compiled or not-run), buildErrors[] (not-compiled), and generatedSources with generatedSourcesIncluded when the build uses "
         + "source generators (false: the counts are an upper bound). Unflagged errors are listed first.";
 
     internal const string MigrationStatusDescription =
         "NUKE-to-Tamp migration loop: where the migration stands, from tamp-migration.json plus the source as it is now. Changes "
-        + "no source file; to read Tamp's graph it builds the build project (bin/, obj/), as list_targets does; a project that still references Nuke.* is not run. Returns JSON: "
-        + "report {path, exists, writtenAt, olderThan: a build file changed since it was written}; markers {count, byRule[] "
+        + "no source file. To read Tamp's graph it restores, builds and runs the migrated build project to list its targets (bin/, "
+        + "obj/), as list_targets does; a build that is still NUKE's, or can't be shown not to be, is not run. Returns JSON: "
+        + "report {path, exists, problem: why it can't be read}; markers {count, byRule[] "
         + "{ruleId, count}, items[] {file, line, ruleId, text}, truncated}: the // TAMP-MIGRATE(rule-id) comments in the "
-        + "build's source now (this list decides what is left, not the marker lists in the report, which are one run's); verify {status, unflagged, errors, takenAt, stale, note}: the last compile_diagnostics / --verify "
-        + "result in the report, status \"none\" when there is none; parity {status: match | different | unavailable, reason, "
+        + "build's source now (this list decides what is left, not the marker lists in the report, which are one run's); verify {status, unflagged, errors, takenAt, freshness: current | stale | unknown, note}: the last "
+        + "compile_diagnostics / --verify result in the report, status \"none\" when there is none; believe it only when freshness is "
+        + "current; parity {status: match | match-with-gaps | different | unavailable, reason, "
         + "nukeTargets, tampTargets, differences[] {target, kind: missing-in-tamp | extra-in-tamp | edges, edges[] {edge: "
         + "dependsOn | after | triggers, missingInTamp[], extraInTamp[]}}, caveats[]}: the NUKE target graph recorded at "
         + "migration time against Tamp's current graph. Edges are compared in one direction each, so A.Before(B) equals "
-        + "B.After(A), A.TriggeredBy(B) equals B.Triggers(A), and A.DependentFor(B) equals B.DependsOn(A). The migration is done "
-        + "when markers.count is 0, compile_diagnostics is clean and parity is match.";
+        + "B.After(A), A.TriggeredBy(B) equals B.Triggers(A), and A.DependentFor(B) equals B.DependsOn(A). match means everything "
+        + "was compared; match-with-gaps means no difference was found but caveats[] names targets or edges that could not be "
+        + "compared, so one of those may be lost. The migration is done when markers.count is 0, compile_diagnostics is clean, and "
+        + "parity is match, or is match-with-gaps and every caveat has been checked by hand.";
 
     [McpServerTool(Name = "compile_diagnostics"), Description(CompileDiagnosticsDescription)]
     public string CompileDiagnostics(
         [Description("Return only the errors no marker accounts for. The counts still cover every error. Default false.")] bool unflaggedOnly = false,
         [Description("The most errors to return (default 50); the rest are counted and `truncated` is true.")] int maxDiagnostics = MigrationTools.DefaultMaxDiagnostics,
-        [Description("How long the compile may take, in seconds (default 300). Past it the build is stopped and the result is not-compiled.")] int timeoutSeconds = MigrationTools.DefaultTimeoutSeconds)
+        [Description("How long the compile may take, in seconds (default 300). Past it the build is stopped and nothing is verified.")] int timeoutSeconds = MigrationTools.DefaultTimeoutSeconds)
         => _migration.CompileDiagnostics(unflaggedOnly, maxDiagnostics, timeoutSeconds);
 
     [McpServerTool(Name = "migration_status"), Description(MigrationStatusDescription)]

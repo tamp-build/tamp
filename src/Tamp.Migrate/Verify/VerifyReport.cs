@@ -52,7 +52,7 @@ internal sealed record FlaggedBy(string Via, string RuleId, string File, int Lin
 
 /// <summary>
 /// One compiler error, with the marker that accounts for it when there is one. <c>File</c> is relative to the
-/// repository root, and null when the compiler gave no location. Lines and columns are 1-based (0 with no
+/// repository root (a file outside it is <see cref="VerifyReport.Outside"/> and its name), and null when the compiler gave no location. Lines and columns are 1-based (0 with no
 /// location) and <c>EndColumn</c> is exclusive. A null <c>FlaggedBy</c> means the error is unflagged.
 /// </summary>
 internal sealed record VerifiedError(
@@ -88,6 +88,15 @@ internal sealed record VerifyReport
     /// <summary>The contract metric: errors no marker accounts for.</summary>
     public int Unflagged { get; init; }
 
+    /// <summary>
+    /// The build that was compiled (<see cref="BuildInputs.Hash"/>, taken before the compile). Null in a report from a
+    /// version that did not record it: whether the result is of the build as it is now can't be told then.
+    /// </summary>
+    public string? InputsHash { get; init; }
+
+    /// <summary>When the compile started, UTC, as <c>yyyy-MM-ddTHH:mm:ssZ</c>.</summary>
+    public string? TakenAt { get; init; }
+
     public IReadOnlyList<VerifyFileSummary> Files { get; init; } = [];
 
     public IReadOnlyList<VerifiedError> Diagnostics { get; init; } = [];
@@ -104,6 +113,9 @@ internal sealed record VerifyReport
     /// generator implements), so its counts are an upper bound, not the definitive list.
     /// </summary>
     public bool GeneratedSourcesIncluded { get; init; }
+
+    /// <summary>The prefix of a file outside the repository. Where it is on this machine is not in the report.</summary>
+    public const string Outside = "(outside the repository)/";
 
     /// <summary>
     /// The exit code this result stands for. Only the two statuses that are a pass exit 0: a status this
@@ -178,6 +190,8 @@ internal sealed record VerifyReport
                 UnderMarker = Number(v, "underMarker"),
                 AtDeclaration = Number(v, "atDeclaration"),
                 Unflagged = Number(v, "unflagged"),
+                InputsHash = Text(v, "inputsHash"),
+                TakenAt = Text(v, "takenAt"),
                 GeneratedSources = Number(v, "generatedSources"),
                 GeneratedSourcesIncluded = v.TryGetProperty("generatedSourcesIncluded", out var g) && g.ValueKind == JsonValueKind.True,
                 Files = Items(v, "files").Select(f => new VerifyFileSummary(
@@ -188,14 +202,21 @@ internal sealed record VerifyReport
                     d.ValueKind == JsonValueKind.Object && d.TryGetProperty("flaggedBy", out var by) && by.ValueKind == JsonValueKind.Object
                         ? new FlaggedBy(Text(by, "via") ?? "", Text(by, "ruleId") ?? "", Text(by, "file") ?? "", Number(by, "line"))
                         : null)).ToList(),
-                BuildErrors = Items(v, "buildErrors").Where(e => e.ValueKind == JsonValueKind.String).Select(e => e.GetString()!).ToList(),
+                BuildErrors = Items(v, "buildErrors").Where(e => e.ValueKind == JsonValueKind.String).Select(String).OfType<string>().ToList(),
             };
         }
     }
 
     // A report written by another version is read as far as it makes sense: a missing or mistyped value is its default.
     private static string? Text(JsonElement e, string name) =>
-        e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() : null;
+        e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.String ? String(p) : null;
+
+    // Half of an escaped surrogate pair parses, and throws when it is read.
+    private static string? String(JsonElement e)
+    {
+        try { return e.GetString(); }
+        catch (InvalidOperationException) { return null; }
+    }
 
     private static int Number(JsonElement e, string name) =>
         e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.Number && p.TryGetInt32(out var n) ? n : 0;
