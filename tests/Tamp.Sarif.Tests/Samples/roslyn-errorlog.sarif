@@ -1,0 +1,215 @@
+{
+  "$schema": "http://json.schemastore.org/sarif-2.1.0",
+  "version": "2.1.0",
+  "runs": [
+    {
+      "results": [
+        {
+          "ruleId": "CS0618",
+          "ruleIndex": 2,
+          "level": "warning",
+          "message": {
+            "text": "'Class1.Old()' is obsolete: 'use New'"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "file:///C:/src/demo/Class1.cs"
+                },
+                "region": {
+                  "startLine": 10,
+                  "startColumn": 36,
+                  "endLine": 10,
+                  "endColumn": 41
+                }
+              }
+            }
+          ],
+          "properties": {
+            "warningLevel": 2
+          }
+        },
+        {
+          "ruleId": "CS0618",
+          "ruleIndex": 2,
+          "level": "warning",
+          "message": {
+            "text": "'Class1.Old()' is obsolete: 'use New'"
+          },
+          "suppressions": [
+            {
+              "kind": "inSource",
+              "properties": {
+                "suppressionType": "Pragma Directive"
+              }
+            }
+          ],
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "file:///C:/src/demo/Class1.cs"
+                },
+                "region": {
+                  "startLine": 13,
+                  "startColumn": 38,
+                  "endLine": 13,
+                  "endColumn": 43
+                }
+              }
+            }
+          ],
+          "properties": {
+            "warningLevel": 2
+          }
+        },
+        {
+          "ruleId": "CA1822",
+          "ruleIndex": 1,
+          "level": "warning",
+          "message": {
+            "text": "Member 'Attributed' does not access instance data and can be marked as static"
+          },
+          "suppressions": [
+            {
+              "kind": "inSource",
+              "justification": "Kept as an instance member for binary compatibility.",
+              "properties": {
+                "suppressionType": "SuppressMessageAttribute"
+              }
+            }
+          ],
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "file:///C:/src/demo/Class1.cs"
+                },
+                "region": {
+                  "startLine": 17,
+                  "startColumn": 16,
+                  "endLine": 17,
+                  "endColumn": 26
+                }
+              }
+            }
+          ],
+          "properties": {
+            "warningLevel": 1
+          }
+        }
+      ],
+      "properties": {
+        "analyzerExecutionTime": "0.094"
+      },
+      "tool": {
+        "driver": {
+          "name": "Microsoft (R) Visual C# Compiler",
+          "version": "5.12.0-1.26569.104 (d203efbcc95e6e682202de9bfe890a1bfd20a3f9)",
+          "dottedQuadFileVersion": "5.12.0.0",
+          "semanticVersion": "5.12.0",
+          "language": "en-US",
+          "rules": [
+            {
+              "id": "CA1002",
+              "shortDescription": {
+                "text": "Do not expose generic lists"
+              },
+              "fullDescription": {
+                "text": "System.Collections.Generic.List<T> is a generic collection that's designed for performance and not inheritance. List<T> does not contain virtual members that make it easier to change the behavior of an inherited class."
+              },
+              "defaultConfiguration": {
+                "enabled": false
+              },
+              "helpUri": "https://learn.microsoft.com/dotnet/fundamentals/code-analysis/quality-rules/ca1002",
+              "properties": {
+                "category": "Design",
+                "executionTimeInSeconds": "<0.001",
+                "executionTimeInPercentage": "<1",
+                "tags": [
+                  "PortedFromFxCop",
+                  "Telemetry",
+                  "EnabledRuleInAggressiveMode"
+                ]
+              }
+            },
+            {
+              "id": "CA1822",
+              "shortDescription": {
+                "text": "Mark members as static"
+              },
+              "fullDescription": {
+                "text": "Members that do not access instance data or call instance methods can be marked as static. After you mark the methods as static, the compiler will emit nonvirtual call sites to these members. This can give you a measurable performance gain for performance-sensitive code."
+              },
+              "defaultConfiguration": {
+                "level": "note"
+              },
+              "helpUri": "https://learn.microsoft.com/dotnet/fundamentals/code-analysis/quality-rules/ca1822",
+              "properties": {
+                "category": "Performance",
+                "isEverSuppressed": "true",
+                "suppressionKinds": [
+                  "inSource"
+                ],
+                "executionTimeInSeconds": "<0.001",
+                "executionTimeInPercentage": "<1",
+                "tags": [
+                  "PortedFromFxCop",
+                  "Telemetry",
+                  "EnabledRuleInAggressiveMode"
+                ]
+              }
+            },
+            {
+              "id": "CS0618",
+              "shortDescription": {
+                "text": "Type or member is obsolete"
+              },
+              "helpUri": "https://msdn.microsoft.com/query/roslyn.query?appId=roslyn&k=k(CS0618)",
+              "properties": {
+                "category": "Compiler",
+                "isEverSuppressed": "true",
+                "suppressionKinds": [
+                  "inSource"
+                ],
+                "executionTimeInSeconds": "<0.001",
+                "executionTimeInPercentage": "<1",
+                "tags": [
+                  "Compiler",
+                  "Telemetry"
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "invocations": [
+        {
+          "executionSuccessful": true,
+          "ruleConfigurationOverrides": [
+            {
+              "descriptor": {
+                "id": "CA1002",
+                "index": 0
+              },
+              "configuration": {
+                "level": "warning"
+              }
+            },
+            {
+              "descriptor": {
+                "id": "CA1822",
+                "index": 1
+              },
+              "configuration": {
+                "level": "warning"
+              }
+            }
+          ]
+        }
+      ],
+      "columnKind": "utf16CodeUnits"
+    }
+  ]
+}

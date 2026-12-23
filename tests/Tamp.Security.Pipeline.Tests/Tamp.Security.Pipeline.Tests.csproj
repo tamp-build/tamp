@@ -21,4 +21,9 @@
     <ProjectReference Include="..\..\src\Tamp.Sbom\Tamp.Sbom.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- Captured tool output, shared with Tamp.Sarif.Tests. -->
+    <None Include="..\Tamp.Sarif.Tests\Samples\*.sarif" LinkBase="Samples" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>

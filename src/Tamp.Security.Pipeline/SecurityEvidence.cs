@@ -58,8 +58,19 @@ public sealed record SecurityScanReport
     /// <summary>Where the output was expected.</summary>
     public required string Path { get; init; }
 
-    /// <summary>Findings parsed. Meaningful only when <see cref="IsReliable"/>; otherwise zero-by-absence.</summary>
+    /// <summary>
+    /// Findings parsed, not counting <see cref="Suppressed"/> ones. Meaningful only when
+    /// <see cref="IsReliable"/>; otherwise zero-by-absence.
+    /// </summary>
     public int Findings { get; init; }
+
+    /// <summary>
+    /// Results the scanner reported as suppressed, for example by <c>#pragma warning disable</c> or
+    /// <c>// nosemgrep</c>. They are in neither <see cref="Findings"/> nor
+    /// <see cref="FindingsBySeverity"/>, so no severity threshold sees them. A policy that wants to
+    /// limit suppressions can read this.
+    /// </summary>
+    public int Suppressed { get; init; }
 
     /// <summary>Findings per SARIF level tag (<c>none</c> / <c>note</c> / <c>warning</c> / <c>error</c>).</summary>
     public IReadOnlyDictionary<string, int> FindingsBySeverity { get; init; } =
@@ -100,10 +111,11 @@ public sealed record SecurityScanReport
     {
         SecurityEvidenceStatus.NotRun => $"{Tool}: NOT RUN — no result ({Detail ?? Path})",
         SecurityEvidenceStatus.Unreadable => $"{Tool}: UNREADABLE — no result ({Detail ?? Path})",
-        _ when Findings == 0 => $"{Tool}: clean (ran, 0 findings)",
+        _ when Findings == 0 => $"{Tool}: clean (ran, 0 findings{(Suppressed > 0 ? $", {Suppressed} suppressed" : "")})",
         _ => $"{Tool}: {Findings} finding(s) ("
              + string.Join(", ", FindingsBySeverity.OrderByDescending(kv => SeverityRank(kv.Key)).Select(kv => $"{kv.Value} {kv.Key}"))
-             + ")",
+             + ")"
+             + (Suppressed > 0 ? $", {Suppressed} suppressed" : ""),
     };
 }
 
@@ -222,6 +234,9 @@ public sealed record SecurityEvidenceSummary
     /// <summary>Findings across every reliable scan.</summary>
     public int TotalFindings => Scans.Where(s => s.IsReliable).Sum(s => s.Findings);
 
+    /// <summary>Suppressed results across every reliable scan. Not part of <see cref="TotalFindings"/>.</summary>
+    public int TotalSuppressed => Scans.Where(s => s.IsReliable).Sum(s => s.Suppressed);
+
     /// <summary>Findings at or above a SARIF level across every reliable scan, for a policy gate.</summary>
     public int FindingsAtOrAbove(string level) => Scans.Sum(s => s.FindingsAtOrAbove(level));
 
@@ -268,6 +283,7 @@ public sealed record SecurityEvidenceSummary
             {
                 node["findings"] = scan.Findings;
                 node["findingsBySeverity"] = severities;
+                node["suppressed"] = scan.Suppressed;
             }
             else
             {
@@ -319,6 +335,7 @@ public sealed record SecurityEvidenceSummary
             ["scans"] = scans,
             ["publications"] = publications,
             ["totalFindings"] = TotalFindings,
+            ["totalSuppressed"] = TotalSuppressed,
             ["reliable"] = ReliabilityProblems.Count == 0,
             ["reliabilityProblems"] = problems,
         };

@@ -19,4 +19,8 @@
     <ProjectReference Include="..\..\src\Tamp.Sarif\Tamp.Sarif.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <None Update="Samples\*.sarif" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>

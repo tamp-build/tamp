@@ -233,8 +233,9 @@ public abstract class SecurityPipelineBuild : TampBuild
             var merged = SarifMerge.CombineDistinct(logs);
             SarifWriter.WriteToFile(merged, SecuritySarifSastFile);
 
-            var totalResults = merged.Runs.Sum(r => r.Results?.Count ?? 0);
-            Console.WriteLine($"[security] Merged {logs.Count} SARIF source(s) → {SecuritySarifSastFile.Value} ({merged.Runs.Count} runs, {totalResults} distinct findings)");
+            var results = merged.Runs.SelectMany(r => r.Results ?? []).ToList();
+            var suppressed = results.Count(r => r.IsSuppressed);
+            Console.WriteLine($"[security] Merged {logs.Count} SARIF source(s) → {SecuritySarifSastFile.Value} ({merged.Runs.Count} runs, {results.Count - suppressed} distinct findings, {suppressed} suppressed)");
         });
 
     protected virtual Target SecurityScanCveSbom => _ => _

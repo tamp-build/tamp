@@ -63,9 +63,15 @@ public static class SarifDedup
     /// collapsed under <see cref="DefaultKey"/>. Each result is kept on the run
     /// where it first appears; later runs lose their copy but the run itself is
     /// preserved (so a consumer counting tool invocations still sees
-    /// every tool that ran).
+    /// every tool that ran). When some copies are suppressed and others are not, the
+    /// first copy that is not suppressed is the one kept.
     /// </summary>
     /// <remarks>
+    /// <para>
+    /// <strong>Suppressions.</strong> A finding can be suppressed for one target framework, or by
+    /// one tool, and active for another. It is still an active finding, so an active copy always
+    /// wins over a suppressed one (<see cref="SarifResult.IsSuppressed"/>).
+    /// </para>
     /// Read the class remarks before using this on package-level findings: the default key has no
     /// component or version term of its own, and relies on the producer having put component
     /// identity in <c>logicalLocations.fullyQualifiedName</c>.
@@ -97,7 +103,8 @@ public static class SarifDedup
     /// </summary>
     /// <param name="log">The log to collapse.</param>
     /// <param name="keySelector">
-    /// Identity for a result. Two results with equal keys are duplicates; the first wins. Compose
+    /// Identity for a result. Two results with equal keys are duplicates; the first one that is not
+    /// suppressed wins, or the first one if all are. Compose
     /// onto <see cref="DefaultKey"/> rather than replacing it when the goal is "the default, plus
     /// component identity":
     /// <code>
@@ -122,7 +129,7 @@ public static class SarifDedup
         // Two passes, because corroboration is discovered after the surviving result has been
         // chosen: the second tool to report a finding appears later in the input than the first.
         var owner = new Dictionary<string, (int Run, int Index)>(StringComparer.Ordinal);
-        var corroborators = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        var reportingTools = new Dictionary<string, List<string>>(StringComparer.Ordinal);
 
         for (var runIndex = 0; runIndex < log.Runs.Count; runIndex++)
         {
@@ -132,21 +139,21 @@ public static class SarifDedup
             for (var index = 0; index < results.Count; index++)
             {
                 var key = keySelector(results[index]);
-                if (owner.TryAdd(key, (runIndex, index))) continue;
+                if (!owner.TryAdd(key, (runIndex, index))
+                    && !results[index].IsSuppressed
+                    && log.Runs[owner[key].Run].Results![owner[key].Index].IsSuppressed)
+                {
+                    // Dropping the active copy would hide a live finding behind a suppressed one.
+                    owner[key] = (runIndex, index);
+                }
 
-                // A duplicate. Record the tool that also reported it — unless it is the same tool as
-                // the survivor's, which is the multi-TFM case this helper exists for: "roslyn also
-                // reported this roslyn finding" is noise, not corroboration.
-                var ownerTool = ToolName(log.Runs[owner[key].Run]);
-                var duplicateTool = ToolName(log.Runs[runIndex]);
-                if (string.Equals(ownerTool, duplicateTool, StringComparison.Ordinal)) continue;
-
-                if (!corroborators.TryGetValue(key, out var tools))
+                if (!reportingTools.TryGetValue(key, out var tools))
                 {
                     tools = [];
-                    corroborators[key] = tools;
+                    reportingTools[key] = tools;
                 }
-                if (!tools.Contains(duplicateTool, StringComparer.Ordinal)) tools.Add(duplicateTool);
+                var tool = ToolName(log.Runs[runIndex]);
+                if (!tools.Contains(tool, StringComparer.Ordinal)) tools.Add(tool);
             }
         }
 
@@ -166,11 +173,14 @@ public static class SarifDedup
             {
                 var result = run.Results[index];
                 var key = keySelector(result);
-                if (owner[key] != (runIndex, index)) continue;        // a later copy; dropped
+                if (owner[key] != (runIndex, index)) continue;        // another copy; dropped
 
-                kept.Add(corroborators.TryGetValue(key, out var tools)
-                    ? WithAlsoReportedBy(result, tools)
-                    : result);
+                // Every other tool that reported it. The survivor's own tool is left out: that is the
+                // multi-TFM case this helper exists for, and "roslyn also reported this roslyn
+                // finding" is noise, not corroboration.
+                var ownTool = ToolName(run);
+                var others = reportingTools[key].Where(t => !string.Equals(t, ownTool, StringComparison.Ordinal)).ToList();
+                kept.Add(others.Count > 0 ? WithAlsoReportedBy(result, others) : result);
             }
 
             rewrittenRuns.Add(run with { Results = kept });

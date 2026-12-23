@@ -43,6 +43,9 @@ public sealed class SecurityGateTests : IDisposable
         protected override AbsolutePath SecurityArtifactsDir => _artifacts;
 
         public Target T_Gate => SecurityGate;
+        public Target T_Scan => SecurityScan;
+        public AbsolutePath SastFile => SecuritySarifSastFile;
+        public AbsolutePath RoslynMergedFile => SecuritySarifRoslynFile;
         public AbsolutePath ReceiptFile => SecurityReceiptFile;
         public AbsolutePath ArtifactsDir => SecurityArtifactsDir;
         public AbsolutePath SbomFile => SecuritySbomFile;
@@ -115,6 +118,65 @@ public sealed class SecurityGateTests : IDisposable
         var definition = new RecordingDef();
         target(definition);
         return definition;
+    }
+
+    // ============================================================
+    // Captured scanner output: severity on the rule only (#248), suppressions (#249)
+    // ============================================================
+
+    private static T WithCapturedSast<T>(T build) where T : GateBuild
+    {
+        CompleteEvidence(build);
+        var samples = Path.Combine(AppContext.BaseDirectory, "Samples");
+        File.Copy(Path.Combine(samples, "opengrep-1.30.0.sarif"), build.OpenGrepFile.Value, overwrite: true);
+        File.Copy(Path.Combine(samples, "roslyn-errorlog.sarif"), Path.Combine(build.RoslynDir.Value, "proj.net10.0.sarif"), overwrite: true);
+        return build;
+    }
+
+    [Fact]
+    public void A_Policy_On_Errors_Sees_An_OpenGrep_Error_Rule_But_Not_A_Suppressed_Hit()
+    {
+        var build = WithCapturedSast(new PolicyGateBuild(_tempRoot));
+
+        Assert.Throws<InvalidOperationException>(() => Materialize(build.T_Gate).RunExecutes());
+
+        Assert.Equal(1, build.Blocking);      // two MD5 hits, one of them under // nosemgrep
+    }
+
+    [Fact]
+    public void The_Receipt_Counts_Suppressed_Results_Separately()
+    {
+        var build = WithCapturedSast(new GateBuild(_tempRoot));
+
+        Materialize(build.T_Gate).RunExecutes();
+
+        var receipt = JsonNode.Parse(File.ReadAllText(build.ReceiptFile.Value))!;
+        var scans = receipt["scans"]!.AsArray().ToDictionary(s => (string)s!["tool"]!, s => s!);
+        Assert.Equal(3, (int)scans["opengrep"]["findings"]!);
+        Assert.Equal(1, (int)scans["opengrep"]["suppressed"]!);
+        Assert.Equal(1, (int)scans["opengrep"]["findingsBySeverity"]!["error"]!);
+        Assert.Equal(1, (int)scans["opengrep"]["findingsBySeverity"]!["warning"]!);
+        Assert.Equal(1, (int)scans["opengrep"]["findingsBySeverity"]!["note"]!);
+        Assert.Equal(1, (int)scans["roslyn"]["findings"]!);
+        Assert.Equal(2, (int)scans["roslyn"]["suppressed"]!);
+        Assert.Equal(4, (int)receipt["totalFindings"]!);
+        Assert.Equal(3, (int)receipt["totalSuppressed"]!);
+        Assert.Contains("3 finding(s) (1 error, 1 warning, 1 note), 1 suppressed", build.Evidence().ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void The_Merged_Sast_File_Keeps_Suppressions_And_Severities()
+    {
+        var build = WithCapturedSast(new GateBuild(_tempRoot));
+
+        Materialize(build.T_Scan).RunExecutes();
+
+        // SecurityPush reads this file and serialises it again for DefectDojo, so do the same here.
+        var pushed = SarifReader.Parse(SarifWriter.Serialize(SarifReader.LoadFromFile(build.SastFile)));
+        Assert.Equal(3, pushed.Runs.SelectMany(r => r.Results!).Count(r => r.IsSuppressed));
+        var openGrep = pushed.Runs[0];
+        Assert.Equal(2, openGrep.Results!.Count(r => openGrep.EffectiveLevel(r) == SarifLevel.Error));
+        Assert.Equal(2, SarifReader.LoadFromFile(build.RoslynMergedFile).Runs[0].Results!.Count(r => r.IsSuppressed));
     }
 
     // ============================================================

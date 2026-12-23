@@ -132,6 +132,16 @@ It runs in `SecurityGate`, after both publishing targets, so throwing here loses
 already published. `evidence` carries per-scanner counts, the SBOM, the publication outcomes and
 `ReliabilityProblems`.
 
+Two rules decide what those counts contain:
+
+- **Severity is the SARIF *effective* level.** A result that has no `level` of its own takes it from
+  its rule. OpenGrep writes severity only on the rule, so an `ERROR` rule counts as `error`.
+- **Suppressed results are not findings.** A hit under `#pragma warning disable`,
+  `[SuppressMessage]` or `// nosemgrep` stays in the SARIF, marked as suppressed, but is left out of
+  `Findings`, `FindingsBySeverity`, `FindingsAtOrAbove` and `tamp.security.scan.findings_count`. Each
+  scan reports how many there were in `Suppressed` (and `evidence.TotalSuppressed`), so a policy can
+  limit them. A suppression that is still under review, or was rejected, does not count as one.
+
 ### Evidence integrity is enforced; severity is not
 
 `SecurityGate` fails by default when the evidence cannot be relied on — an expected scan that did not
@@ -161,7 +171,7 @@ evidence matters most is the run where something went wrong.
 {
   "schema": "tamp.security.receipt/1",
   "scans": [
-    { "tool": "opengrep", "status": "completed", "findings": 3, "reliable": true },
+    { "tool": "opengrep", "status": "completed", "findings": 3, "suppressed": 1, "reliable": true },
     { "tool": "trivy",    "status": "not_run",   "findings": null, "reliable": false,
       "detail": "no SARIF at this path: the scan was skipped, or the tool died before writing" }
   ],
@@ -309,7 +319,8 @@ Both emit SARIF. `SecurityScan` merges them via
 `Tamp.Sarif.SarifMerge.CombineDistinct` — runs are preserved separately, so a consumer still sees
 every tool that ran, and duplicate results are collapsed. That dedup is the point here: the Roslyn
 leg emits one copy of each source-level finding per target framework via `/p:ErrorLog`, and
-`CombineDistinct` folds those back to one entry.
+`CombineDistinct` folds those back to one entry. If a finding is suppressed in one copy and active in
+another, the active copy is the one kept.
 
 > **Only code-scanner SARIF goes through this merge** ([#155](https://github.com/tamp-build/tamp/issues/155)).
 > The dedup key is `(ruleId, URI, line, column, logical fullyQualifiedName)` — it has no component or

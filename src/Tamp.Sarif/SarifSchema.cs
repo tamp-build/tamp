@@ -47,7 +47,7 @@ public sealed record SarifLog
 }
 
 /// <summary>SARIF 2.1.0 run (§3.14). One per tool invocation.</summary>
-public sealed record SarifRun
+public sealed partial record SarifRun
 {
     private readonly SarifTool _tool = new();
 
@@ -65,9 +65,46 @@ public sealed record SarifRun
     /// individual taxon definitions (e.g. CWE-79).
     /// </summary>
     public IReadOnlyList<SarifToolComponent>? Taxonomies { get; init; }
+
+    /// <summary>
+    /// SARIF 2.1.0 run.invocations (§3.14.11). Carries the rule configuration overrides that can
+    /// change a result's effective level; see <see cref="EffectiveLevel"/>.
+    /// </summary>
+    public IReadOnlyList<SarifInvocation>? Invocations { get; init; }
 }
 
-/// <summary>SARIF 2.1.0 tool (§3.18). Wraps the driver component.</summary>
+/// <summary>
+/// SARIF 2.1.0 invocation (§3.20). Only the members needed to grade a result, plus the required
+/// <c>executionSuccessful</c>, are modelled. The rest are dropped on a round trip, on purpose:
+/// an invocation can also hold the command line, environment variables and account name of the
+/// machine that ran the tool, and logs written here are published.
+/// </summary>
+public sealed record SarifInvocation
+{
+    /// <summary>SARIF 2.1.0 invocation.executionSuccessful (§3.20.14).</summary>
+    public bool? ExecutionSuccessful { get; init; }
+
+    /// <summary>SARIF 2.1.0 invocation.ruleConfigurationOverrides (§3.20.5).</summary>
+    public IReadOnlyList<SarifConfigurationOverride>? RuleConfigurationOverrides { get; init; }
+}
+
+/// <summary>
+/// SARIF 2.1.0 configurationOverride (§3.51). A rule setting changed for one invocation, for
+/// example by a command-line option or a config file.
+/// </summary>
+public sealed record SarifConfigurationOverride
+{
+    /// <summary>The rule whose configuration is overridden (§3.51.2).</summary>
+    public SarifReportingDescriptorReference? Descriptor { get; init; }
+
+    /// <summary>
+    /// The overriding values (§3.51.3). A member that is absent leaves the rule's own
+    /// <c>defaultConfiguration</c> in force.
+    /// </summary>
+    public SarifReportingConfiguration? Configuration { get; init; }
+}
+
+/// <summary>SARIF 2.1.0 tool (§3.18). The driver component and any extensions.</summary>
 public sealed record SarifTool
 {
     private readonly SarifToolComponent _driver = new();
@@ -77,6 +114,12 @@ public sealed record SarifTool
         get => _driver;
         init => _driver = value ?? new();
     }
+
+    /// <summary>
+    /// SARIF 2.1.0 tool.extensions (§3.18.3). Plugins and rule packs. A result whose rule lives in
+    /// one points at it through <see cref="SarifResult.Rule"/>.
+    /// </summary>
+    public IReadOnlyList<SarifToolComponent>? Extensions { get; init; }
 }
 
 /// <summary>SARIF 2.1.0 toolComponent (§3.19). Describes the analyser.</summary>
@@ -144,9 +187,20 @@ public sealed record SarifReportingConfiguration
 {
     private readonly SarifLevel? _level;
 
+    /// <summary>SARIF 2.1.0 reportingConfiguration.enabled (§3.50.2). Absent means enabled.</summary>
+    public bool? Enabled { get; init; }
+
+    /// <summary>SARIF 2.1.0 reportingConfiguration.rank (§3.50.4), 0.0 to 100.0.</summary>
+    public double? Rank { get; init; }
+
+    /// <summary>SARIF 2.1.0 reportingConfiguration.parameters (§3.50.5). Rule-specific settings.</summary>
+    public SarifPropertyBag? Parameters { get; init; }
+
+    /// <summary>SARIF 2.1.0 reportingConfiguration.properties.</summary>
+    public SarifPropertyBag? Properties { get; init; }
+
     /// <summary>
-    /// SARIF 2.1.0 reportingConfiguration.level (§3.50.3). An absent level means "defer to the rule's
-    /// defaultConfiguration", which itself defaults to warning — so an absent
+    /// SARIF 2.1.0 reportingConfiguration.level (§3.50.3), which defaults to warning. An absent
     /// level reads as <see cref="SarifLevel.Warning"/> and never as
     /// <see cref="SarifLevel.None"/>. Reading it as None would silently sort a
     /// finding below any "warning and above" gate (tamp#166).
@@ -181,15 +235,40 @@ public sealed record SarifResult
 
     public string? RuleId { get; init; }
 
+    /// <summary>
+    /// SARIF 2.1.0 result.ruleIndex (§3.27.6). Index of the rule in the driver's
+    /// <see cref="SarifToolComponent.Rules"/>. Absent, or -1, means not set.
+    /// </summary>
+    public int? RuleIndex { get; init; }
+
+    /// <summary>
+    /// SARIF 2.1.0 result.rule (§3.27.7). A full reference to the rule, needed when it is defined
+    /// by one of <see cref="SarifTool.Extensions"/> rather than by the driver.
+    /// </summary>
+    public SarifReportingDescriptorReference? Rule { get; init; }
+
+    /// <summary>
+    /// SARIF 2.1.0 result.kind (§3.27.9): <c>pass</c>, <c>open</c>, <c>informational</c>,
+    /// <c>notApplicable</c>, <c>review</c> or <c>fail</c>. Absent means <c>fail</c>. A string rather
+    /// than an enum so that an unexpected value cannot make the whole file unreadable.
+    /// </summary>
+    public string? Kind { get; init; }
+
     private readonly SarifLevel? _level;
 
     /// <summary>
-    /// SARIF 2.1.0 result.level (§3.27.10). An absent level means "defer to the rule's
-    /// defaultConfiguration", which itself defaults to warning — so an absent
-    /// level reads as <see cref="SarifLevel.Warning"/> and never as
-    /// <see cref="SarifLevel.None"/>. Reading it as None would silently sort a
-    /// finding below any "warning and above" gate (tamp#166).
+    /// The level written on the result itself, with <see cref="SarifLevel.Warning"/> standing in
+    /// when there is none. <strong>To grade a finding, use
+    /// <see cref="SarifRun.EffectiveLevel"/> instead.</strong>
     /// </summary>
+    /// <remarks>
+    /// Under SARIF 2.1.0 §3.27.10 an absent level defers to <see cref="Kind"/> and then to the
+    /// rule's <c>defaultConfiguration</c>. The rule is held by the run, which a result cannot see,
+    /// so this property cannot apply that rule: it reports <c>warning</c> for an OpenGrep or
+    /// Semgrep finding of any severity, because those tools write severity on the rule only. It
+    /// never reads an absent level as <see cref="SarifLevel.None"/>, which would sort a finding
+    /// below any "warning and above" gate (tamp#166).
+    /// </remarks>
     [JsonIgnore]
     public SarifLevel Level
     {
@@ -251,6 +330,77 @@ public sealed record SarifResult
     /// a shorter path to a CWE than walking rule relationships.
     /// </summary>
     public IReadOnlyList<SarifReportingDescriptorReference>? Taxa { get; init; }
+
+    /// <summary>
+    /// SARIF 2.1.0 result.suppressions (§3.27.23). Requests to leave this result out of lists and
+    /// counts, such as a <c>#pragma warning disable</c> or a <c>// nosemgrep</c> comment. Null means
+    /// the tool gave no suppression information; an empty array means it looked and there is none.
+    /// Read <see cref="IsSuppressed"/> for the verdict.
+    /// </summary>
+    public IReadOnlyList<SarifSuppression>? Suppressions { get; init; }
+
+    /// <summary>
+    /// SARIF 2.1.0 result.provenance (§3.27.29). Only the link to the invocation is modelled, which
+    /// is what selects the configuration overrides for <see cref="SarifRun.EffectiveLevel"/>.
+    /// </summary>
+    public SarifResultProvenance? Provenance { get; init; }
+
+    /// <summary>
+    /// The result is suppressed: <see cref="Suppressions"/> is not empty and none of its entries is
+    /// still <c>underReview</c> or was <c>rejected</c>. A suppressed result is not a finding and
+    /// must not be counted as one.
+    /// </summary>
+    /// <remarks>
+    /// SARIF 2.1.0 §3.27.23 says to examine each entry's status but not how to combine them, or what
+    /// an absent status means. This follows the SARIF authors' own guidance ("Determining
+    /// suppression status" in microsoft/sarif-tutorials): any <c>underReview</c> or <c>rejected</c>
+    /// entry leaves the result active, and an entry with no status counts as accepted, which is how
+    /// Roslyn, OpenGrep and Semgrep write theirs.
+    /// </remarks>
+    [JsonIgnore]
+    public bool IsSuppressed =>
+        Suppressions is { Count: > 0 } suppressions
+        && !suppressions.Any(static s =>
+            string.Equals(s?.Status, "underReview", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(s?.Status, "rejected", StringComparison.OrdinalIgnoreCase));
+}
+
+/// <summary>SARIF 2.1.0 suppression (§3.35). One request to suppress a result.</summary>
+public sealed record SarifSuppression
+{
+    /// <summary>
+    /// Where the suppression is recorded (§3.35.2): <c>inSource</c> (a pragma, an attribute, a
+    /// comment) or <c>external</c> (a database or a separate file).
+    /// </summary>
+    public string? Kind { get; init; }
+
+    /// <summary>
+    /// The review status (§3.35.3): <c>accepted</c>, <c>underReview</c> or <c>rejected</c>. Most
+    /// tools leave it out.
+    /// </summary>
+    public string? Status { get; init; }
+
+    /// <summary>The reason the user gave (§3.35.6). Free text written by a person, not the tool.</summary>
+    public string? Justification { get; init; }
+
+    /// <summary>Where the suppression itself is written (§3.35.4), when not next to the result.</summary>
+    public SarifLocation? Location { get; init; }
+
+    /// <summary>Stable id of the suppression (§3.35.5).</summary>
+    public string? Guid { get; init; }
+
+    /// <summary>Tool-specific data, such as Roslyn's <c>suppressionType</c>.</summary>
+    public SarifPropertyBag? Properties { get; init; }
+}
+
+/// <summary>SARIF 2.1.0 resultProvenance (§3.48), limited to the invocation link.</summary>
+public sealed record SarifResultProvenance
+{
+    /// <summary>
+    /// Index into <see cref="SarifRun.Invocations"/> (§3.48.6). When absent it means 0 if the run
+    /// has exactly one invocation, and unknown otherwise.
+    /// </summary>
+    public int? InvocationIndex { get; init; }
 }
 
 /// <summary>
