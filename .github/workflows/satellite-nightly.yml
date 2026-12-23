@@ -232,9 +232,14 @@ jobs:
           FINDINGS_TOKEN: ${{ secrets.FINDINGS_TOKEN }}
         run: dotnet run --no-build --project "$RUNNER_TEMP/tamp/tools/findings-ingest/FindingsIngest.csproj" -c Release -- ingest
 
+      # Only when tonight's scan succeeded. This step reads SonarCloud's API, which answers with
+      # the latest analysis of main whether or not tonight's run produced it. After a failed scan
+      # that is yesterday's quality gate and coverage, and posting it would attach real numbers to
+      # a commit they did not measure (#207). A skipped lane is not a failed one below, and the
+      # run is already red on sonar=failure.
       - name: Quality → findings (SonarCloud findings, quality gate, analysis coverage)
         id: quality
-        if: ${{ !cancelled() && steps.tool.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.tool.outcome == 'success' && steps.sonar.outcome == 'success' }}
         continue-on-error: true
         env:
           FINDINGS_TOKEN: ${{ secrets.FINDINGS_TOKEN }}
