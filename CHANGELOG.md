@@ -8,6 +8,14 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
 
 ## [Unreleased]
 
+### Fixed
+
+- **A target pulled in by `Triggers` now runs after the target that triggers it** ([#231](https://github.com/tamp-build/tamp/issues/231)). `Publish.Triggers(Announce)` put `Announce` in the plan but gave it no ordering edge, so the two ran in name order: `Announce` first. `Announce.TriggeredBy(Publish)`, which the docs call the same thing, has always ordered correctly; the two spellings now produce the same plan.
+
+  **If you use `Triggers`, check `tamp <target> --plan` after upgrading**: a triggered target whose name sorts before its trigger moves to after it. That is the order the method was documented to give, and the order NUKE gives.
+
+  A cycle that runs through a `Triggers` edge is now reported when the build starts, as one through `TriggeredBy` already was. A build that says both `A.DependsOn(B)` and `A.Triggers(B)` used to run `B` then `A`; it now fails with `Cycle detected in target graph`, because `B` cannot run both before and after `A`. Drop one of the two.
+
 ### Added
 
 - **`tamp migrate nuke --verify` compiles the migrated build and reports the errors no marker accounts for** ([#198](https://github.com/tamp-build/tamp/issues/198), part of [#58](https://github.com/tamp-build/tamp/issues/58)). After the rewrite it runs `dotnet build` on the build project and adds a `verify` section to `tamp-migration.json` and `tamp-migration.md`: every compiler error, each tied to the `// TAMP-MIGRATE(rule-id)` marker that accounts for it, or to none. The count of errors with no marker behind them (**unflagged**) is the migration's contract metric, "flagged, never guessed".

@@ -41,7 +41,7 @@ public sealed class TargetGraph
     /// the set transitively via <c>DependsOn</c>, then iteratively via
     /// <c>Triggers</c> (and reverse-resolved <c>TriggeredBy</c>) until
     /// stable. Returns the resulting targets in topological order, where
-    /// the order respects DependsOn, After, Before, and TriggeredBy edges
+    /// the order respects DependsOn, After, Before, Triggers and TriggeredBy edges
     /// for any pair of targets both present in the plan.
     /// </summary>
     public IReadOnlyList<TargetSpec> ComputeExecutionOrder(params string[] rootNames)
@@ -171,7 +171,7 @@ public sealed class TargetGraph
 
     private void DetectCycles()
     {
-        // Cycle detection over DependsOn ∪ After ∪ TriggeredBy plus the
+        // Cycle detection over DependsOn ∪ After ∪ TriggeredBy ∪ reverse-Triggers plus the
         // reversal of Before (B.Before(A) means A comes after B → same as
         // A.After(B) for ordering purposes). OnFailureOf intentionally
         // excluded — handlers are runtime-only.
@@ -208,11 +208,15 @@ public sealed class TargetGraph
         foreach (var d in spec.Dependencies) yield return d;
         foreach (var a in spec.OrderAfter) yield return a;
         foreach (var t in spec.TriggeredBy) yield return t;
-        // Before(X) on this target means X must come AFTER this target,
-        // i.e., this target is a predecessor of X. Reverse-wire from the
-        // perspective of every other target's OrderBefore lists.
+        // Two edges are declared on the OTHER target and so are read in reverse:
+        //   other.Before(name)   — name must come after other.
+        //   other.Triggers(name) — the same edge as name.TriggeredBy(other): a target runs
+        //                          after the one that triggers it. Without this, a target
+        //                          pulled in by Triggers had no edge at all and was placed
+        //                          by name alone.
         foreach (var (other, otherSpec) in _targets)
-            if (otherSpec.OrderBefore.Contains(name, StringComparer.Ordinal))
+            if (otherSpec.OrderBefore.Contains(name, StringComparer.Ordinal)
+                || otherSpec.Triggers.Contains(name, StringComparer.Ordinal))
                 yield return other;
     }
 

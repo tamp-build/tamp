@@ -188,6 +188,77 @@ public sealed class RichGraphTests
     }
 
     [Fact]
+    public void Triggers_Constrains_Order()
+    {
+        // Publish.Triggers(Announce) → Publish precedes Announce. The names sort the other way,
+        // so an order by name alone puts Announce first.
+        var graph = new TargetGraph(Specs(
+            Spec("Publish", triggers: ["Announce"]),
+            Spec("Announce")));
+        var order = graph.ComputeExecutionOrder("Publish");
+        Assert.Equal(["Publish", "Announce"], order.Select(s => s.Name));
+    }
+
+    [Fact]
+    public void Triggers_And_TriggeredBy_Give_The_Same_Order()
+    {
+        var outgoing = new TargetGraph(Specs(
+            Spec("Zeta", triggers: ["Alpha"]),
+            Spec("Alpha", triggers: ["Aardvark"]),
+            Spec("Aardvark")));
+        var incoming = new TargetGraph(Specs(
+            Spec("Zeta"),
+            Spec("Alpha", triggeredBy: ["Zeta"]),
+            Spec("Aardvark", triggeredBy: ["Alpha"])));
+
+        string[] expected = ["Zeta", "Alpha", "Aardvark"];
+        Assert.Equal(expected, outgoing.ComputeExecutionOrder("Zeta").Select(s => s.Name));
+        Assert.Equal(expected, incoming.ComputeExecutionOrder("Zeta").Select(s => s.Name));
+    }
+
+    [Fact]
+    public void A_Triggered_Target_Runs_After_Its_Trigger_Even_When_Invoked_By_Name_Too()
+    {
+        var graph = new TargetGraph(Specs(
+            Spec("Publish", triggers: ["Announce"]),
+            Spec("Announce")));
+        var order = graph.ComputeExecutionOrder("Announce", "Publish");
+        Assert.Equal(["Publish", "Announce"], order.Select(s => s.Name));
+    }
+
+    [Fact]
+    public void Triggers_Orders_Only_When_The_Trigger_Is_In_The_Plan()
+    {
+        // Announce invoked alone: Publish.Triggers(Announce) must not drag Publish in.
+        var graph = new TargetGraph(Specs(
+            Spec("Publish", triggers: ["Announce"]),
+            Spec("Announce")));
+        var order = graph.ComputeExecutionOrder("Announce");
+        Assert.Equal(["Announce"], order.Select(s => s.Name));
+    }
+
+    [Fact]
+    public void Triggering_A_Target_This_One_Depends_On_Is_A_Cycle()
+    {
+        // Deploy needs Verify first, and also says Verify runs after it. Both cannot hold; the
+        // same shape written as Verify.TriggeredBy(Deploy) has always been reported as a cycle.
+        var ex = Assert.Throws<InvalidOperationException>(() => new TargetGraph(Specs(
+            Spec("Deploy", dependsOn: ["Verify"], triggers: ["Verify"]),
+            Spec("Verify"))));
+        Assert.Contains("Cycle detected", ex.Message);
+    }
+
+    [Fact]
+    public void A_Cycle_Through_A_Triggers_Edge_And_An_Order_Only_Edge_Is_Reported()
+    {
+        // A.Triggers(B) says B runs after A; A.After(B) says the opposite.
+        var ex = Assert.Throws<InvalidOperationException>(() => new TargetGraph(Specs(
+            Spec("A", after: ["B"], triggers: ["B"]),
+            Spec("B"))));
+        Assert.Contains("Cycle detected", ex.Message);
+    }
+
+    [Fact]
     public void Triggers_Without_Invocation_Means_Triggered_Target_Stays_Out()
     {
         // C is invoked alone; A.Triggers(B) is irrelevant since A isn't in the plan.
