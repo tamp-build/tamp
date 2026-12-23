@@ -10,6 +10,12 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
 
 ### Fixed
 
+- **A push to DefectDojo or Dependency-Track that fails is now in the receipt** ([#288](https://github.com/tamp-build/tamp/issues/288)). When a server answered with an error or could not be reached, `SecurityPush` failed and the build was red, but `security-receipt.json` had no entry for that server and said `"reliable": true`, and `SecurityGate` passed. The publication is now listed as `failed`, or as `incomplete` when part of it arrived, with the reason; `reliable` is `false` and `SecurityGate` fails too. [What each case looks like](https://github.com/tamp-build/tamp/blob/main/docs/security-chain.md#a-push-that-failed).
+
+  One failure no longer stops the rest: if Dependency-Track is down, DefectDojo still gets its reports, and if DefectDojo refuses one report the others are still sent. `SecurityPush` fails at the end and names everything that was not sent. With a server that does not answer, it can therefore take up to 100 seconds per report instead of 100 seconds in all.
+
+  **If you archived receipts**, one with `"reliable": true` from a build whose `SecurityPush` failed does not show that the findings were published. In the receipt, the `defectdojo` entry now also names the reports that were sent.
+
 - **`SecurityScanOpenGrep` works in a repository without `src`, `tests` or `build`** ([#271](https://github.com/tamp-build/tamp/issues/271)). The three are the default list of directories to scan, and OpenGrep exits `2` and scans nothing when one of them does not exist, so the scan always failed in such a repository. The default is now those that exist. If none does, OpenGrep is not started and the scan is reported as `not_run`, which still fails `SecurityGate`: set `SecurityScanTargetDirectories`, or remove the scan from `SecurityExpectedScans`.
 
   A list you set yourself is not filtered. A missing entry still fails the scan, now with a message that names it.

@@ -168,6 +168,37 @@ need it. If the file really comes from outside the build, copy it into place in 
 current modification time (`File.SetLastWriteTimeUtc`; a copy keeps the old one), and name that
 target.
 
+### A push that failed
+
+`SecurityPush` tries every report and both servers, whatever happened to the one before, records each
+outcome, and then fails if anything could not be sent. `SecurityGate` still runs and writes the receipt:
+
+| What happened | Publication `status` | `reliable` | `SecurityPush` | `SecurityGate` |
+| --- | --- | --- | --- | --- |
+| everything sent | `completed` | `true` | succeeds | passes |
+| no report could be sent (HTTP 401, 500, not reachable) | `failed` | `false` | fails | fails |
+| some reports sent, others not | `incomplete`; the detail names both | `false` | fails | fails |
+| SBOM uploaded, but its findings could not be exported | `incomplete` | `false` | fails | fails |
+| analysis in Dependency-Track not finished in time | `incomplete` | `false` | succeeds | fails |
+| report withheld because its scan failed | `incomplete`; the detail names the scan | `false` | succeeds | fails |
+| your own `SecurityPush` threw without calling `RecordSecurityPublication` | an extra entry, `security-push`: `failed` | `false` | fails | fails |
+| credentials not set | `notconfigured` | `true` | succeeds | passes |
+
+```json
+"publications": [
+  { "sink": "dependency-track", "status": "failed", "reliable": false,
+    "detail": "SBOM not uploaded: Dependency-Track BOM upload failed with HTTP 500 Internal Server Error" },
+  { "sink": "defectdojo", "status": "incomplete", "reliable": false,
+    "detail": "2 report(s) reimported into engagement 7: SAST, Trivy; failed: CVE (DefectDojo api/v2/reimport-scan/ failed with HTTP 500 Internal Server Error)" }
+],
+"reliable": false
+```
+
+The receipt has the reason in one line; what the server answered is in the build log only. After a timeout
+the reason says that the server may have processed the report anyway. The scans keep their own status and
+metrics: a failed push does not change what was found. There is no metric for publications. Running
+`tamp SecurityPush` without `SecurityGate` writes no receipt.
+
 ### Writing a policy
 
 A scanner that finds something has not failed: `osv-scanner` exits `1` on findings and the target still

@@ -192,6 +192,151 @@ public sealed class FailedScanEvidenceTests : IDisposable
         Assert.Empty(_server.Uploads);
     }
 
+    // ---- a push that fails (#288) ----------------------------------------------------------------------
+
+    [Theory]
+    [InlineData(500)]
+    [InlineData(401)]
+    [InlineData(403)]
+    public void A_DefectDojo_That_Refuses_Everything_Is_A_Failed_Publication(int status)
+    {
+        var build = new ChainBuild(_root, _server);
+        _server.Respond = (_, _, authorization) => (status, $"You sent Authorization: {authorization}");
+
+        var result = build.Run();
+
+        var push = AssertPushFailed(build, result, "defectdojo", "failed");
+        Assert.Contains($"SAST (DefectDojo api/v2/reimport-scan/ failed with HTTP {status}", push, StringComparison.Ordinal);
+        Assert.Contains("CVE (", push, StringComparison.Ordinal);
+        Assert.Contains("Trivy (", push, StringComparison.Ordinal);
+        Assert.DoesNotContain("You sent", push, StringComparison.Ordinal);
+        Assert.Equal(3, _server.Uploads.Count); // one refusal does not stop the others from being tried
+        AssertNoCredential(build, result);
+    }
+
+    [Fact]
+    public void One_Refused_Report_Leaves_The_Publication_Incomplete_And_Says_Which_Arrived()
+    {
+        var build = new ChainBuild(_root, _server);
+        _server.Respond = (_, body, _) => body.Contains("SCA (osv-scanner)", StringComparison.Ordinal) ? (500, "boom") : null;
+
+        var result = build.Run();
+
+        var push = AssertPushFailed(build, result, "defectdojo", "incomplete");
+        Assert.StartsWith("2 report(s) reimported into engagement 7: SAST, Trivy; failed: CVE (", push, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("SecurityDdUrl", "defectdojo")]
+    [InlineData("SecurityDtUrl", "dependency-track")]
+    public void A_Server_That_Cannot_Be_Reached_Is_A_Failed_Publication(string url, string sink)
+    {
+        var build = new ChainBuild(_root, _server, dependencyTrack: true);
+        _server.Respond = DependencyTrack();
+        build.Inject(url, UnusedUrl());
+
+        var result = build.Run();
+
+        AssertPushFailed(build, result, sink, "failed");
+        Assert.Equal("completed", build.Publication(sink == "defectdojo" ? "dependency-track" : "defectdojo"));
+    }
+
+    [Fact]
+    public void A_Refused_Sbom_Does_Not_Keep_The_Reports_From_DefectDojo()
+    {
+        var build = new ChainBuild(_root, _server, dependencyTrack: true);
+        _server.Respond = DependencyTrack(upload: (500, "dt-key"));
+
+        var result = build.Run();
+
+        Assert.Contains("SBOM not uploaded: Dependency-Track BOM upload failed with HTTP 500",
+            AssertPushFailed(build, result, "dependency-track", "failed"), StringComparison.Ordinal);
+        Assert.Equal("completed", build.Publication("defectdojo"));
+        Assert.Equal(3, _server.Uploads.Count);
+        AssertNoCredential(build, result);
+    }
+
+    [Fact]
+    public void An_Sbom_That_Arrived_Before_The_Export_Failed_Is_Incomplete()
+    {
+        var build = new ChainBuild(_root, _server, dependencyTrack: true);
+        _server.Respond = DependencyTrack(export: (500, ""));
+
+        var push = AssertPushFailed(build, build.Run(), "dependency-track", "incomplete");
+
+        Assert.Contains("SBOM uploaded (token t-1), but findings were not exported: ", push, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Both_Sinks_Failing_Are_Both_Recorded_And_Both_In_The_Targets_Reason()
+    {
+        var build = new ChainBuild(_root, _server, dependencyTrack: true);
+        _server.Respond = (_, _, _) => (500, "");
+
+        var result = build.Run();
+
+        AssertPushFailed(build, result, "dependency-track", "failed");
+        AssertPushFailed(build, result, "defectdojo", "failed");
+    }
+
+    [Fact]
+    public void With_Everything_Sent_The_Receipt_Is_Reliable()
+    {
+        var build = new ChainBuild(_root, _server, dependencyTrack: true);
+        _server.Respond = DependencyTrack();
+
+        Assert.Equal(0, build.Run().ExitCode);
+
+        Assert.True((bool)build.Receipt()["reliable"]!);
+        Assert.Equal("completed", build.Publication("dependency-track"));
+        Assert.Equal("4 report(s) reimported into engagement 7: SAST, CVE, Trivy, Dependency-Track FPF", build.PublicationDetail("defectdojo"));
+    }
+
+    [Fact]
+    public void A_Url_That_Is_Not_A_Url_Is_A_Failed_Publication()
+    {
+        var build = new ChainBuild(_root, _server);
+        build.Inject("SecurityDdUrl", "not a url");
+
+        AssertPushFailed(build, build.Run(), "defectdojo", "failed");
+    }
+
+    [Fact]
+    public void An_Adopters_Own_Push_That_Throws_Without_Recording_Anything_Is_Still_Seen()
+    {
+        var build = new ChainBuild(_root, _server) { OwnPush = () => throw new InvalidOperationException("dd-token") };
+
+        var result = build.Run();
+
+        AssertPushFailed(build, result, "security-push", "failed");
+        Assert.DoesNotContain("dd-token", build.Receipt().ToJsonString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_Timeout_Says_That_The_Report_May_Have_Arrived()
+    {
+        using var never = new TcpListener(IPAddress.Loopback, 0);
+        never.Start();
+        using var http = new HttpClient { Timeout = TimeSpan.FromMilliseconds(100) };
+        var timeout = await Assert.ThrowsAsync<TaskCanceledException>(() => http.GetAsync($"http://127.0.0.1:{((IPEndPoint)never.LocalEndpoint).Port}/"));
+
+        Assert.StartsWith("no answer in time, so the server may or may not have processed it: ",
+            PublicationFailure.Reason(timeout, new Secret("dd", "dd-token")), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("X failed with HTTP 400 Bad Request. Body: {\"a\":1}", "X failed with HTTP 400 Bad Request")]
+    [InlineData("X failed with HTTP 400 key-1. Body: ", "X failed with HTTP 400 <Secret:k>")]
+    [InlineData("The format of value 'key-1\n' is invalid.", "The format of value '<Secret:k>' is invalid")]
+    [InlineData("first\r\nsecond", "first")]
+    public void The_Reason_Is_One_Line_Without_The_Answer_And_Without_The_Credential(string message, string reason) =>
+        Assert.Equal(reason, PublicationFailure.Reason(new HttpRequestException(message), new Secret("k", "key-1\n")));
+
+    [Fact]
+    public void The_Build_Log_Keeps_The_Answer_Without_The_Credential() =>
+        Assert.Equal("X failed. Body: scan_type is wrong, Token <Secret:k>",
+            PublicationFailure.LogText(new HttpRequestException("X failed. Body: scan_type is wrong, Token key-1"), new Secret("k", "key-1")));
+
     // ---- the directories OpenGrep scans (#271) ---------------------------------------------------------
 
     [Theory]
@@ -354,6 +499,44 @@ public sealed class FailedScanEvidenceTests : IDisposable
 
     // ---- helpers ------------------------------------------------------------------------------------
 
+    /// <summary>The push failed its target, the gate and the receipt; returns what the receipt says about the sink.</summary>
+    private static string AssertPushFailed(ChainBuild build, ExecutionResult result, string sink, string status)
+    {
+        Assert.NotEqual(0, result.ExitCode);
+        Assert.Contains(result.ExecutionRecords, r => r is { Name: "SecurityPush", Status: TargetStatus.Failed });
+        Assert.Contains(result.ExecutionRecords, r => r is { Name: "SecurityGate", Status: TargetStatus.Failed });
+        Assert.Equal(status, build.Publication(sink));
+        Assert.False((bool)build.Receipt()["reliable"]!);
+        Assert.Contains(build.Receipt()["reliabilityProblems"]!.AsArray(), p => ((string)p!).StartsWith($"{sink}: {status}", StringComparison.Ordinal));
+        Assert.All(build.Receipt()["scans"]!.AsArray(), s => Assert.Equal("completed", (string?)s!["status"])); // the scans are fine
+        return build.PublicationDetail(sink)!;
+    }
+
+    private static void AssertNoCredential(ChainBuild build, ExecutionResult result)
+    {
+        foreach (var text in result.ExecutionRecords.Select(r => r.FailureReason ?? "").Append(build.Receipt().ToJsonString()))
+        {
+            Assert.DoesNotContain("dd-token", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("dt-key", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("Authorization", text, StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>A Dependency-Track that works, except for the steps given; everything else gets the default answer.</summary>
+    private static Func<string, string, string?, (int, string)?> DependencyTrack((int, string)? upload = null, (int, string)? export = null) =>
+        (path, _, _) =>
+            path.EndsWith("/v1/bom", StringComparison.Ordinal) ? upload ?? (200, """{"token":"t-1"}""")
+            : path.Contains("/bom/token/", StringComparison.Ordinal) ? (200, """{"processing":false}""")
+            : path.Contains("/v1/finding/", StringComparison.Ordinal) ? export ?? (200, "{}")
+            : null;
+
+    private static string UnusedUrl()
+    {
+        using var probe = new TcpListener(IPAddress.Loopback, 0);
+        probe.Start();
+        return $"http://127.0.0.1:{((IPEndPoint)probe.LocalEndpoint).Port}/";
+    }
+
     private void AssertCveFailed(ChainBuild build, params string[] detail)
     {
         var scan = build.ReceiptScan("osvscanner");
@@ -422,7 +605,7 @@ public sealed class FailedScanEvidenceTests : IDisposable
             };
         }
 
-        private void Inject(string field, object value) =>
+        public void Inject(string field, object value) =>
             typeof(SecurityPipelineBuild).GetField(field, BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(this, value);
 
         /// <summary>What each external tool writes, and its exit code.</summary>
@@ -433,6 +616,13 @@ public sealed class FailedScanEvidenceTests : IDisposable
 
         public Func<ChainBuild, IReadOnlyList<SecurityScanSource>>? Expected { get; init; }
         public bool RequireReliable { get; init; } = true;
+
+        /// <summary>An adopter's replacement for the body of <c>SecurityPush</c>, when set.</summary>
+        public Action? OwnPush { get; init; }
+
+        protected override Target SecurityPush => OwnPush is null
+            ? base.SecurityPush
+            : _ => _.DependsOn(nameof(SecurityCollect)).AssuredAfterFailure().Executes(OwnPush);
 
         /// <summary>An adopter's own list, when set.</summary>
         public string[]? ScanDirs { get; init; }
@@ -461,8 +651,10 @@ public sealed class FailedScanEvidenceTests : IDisposable
 
         public JsonNode Receipt() => JsonNode.Parse(File.ReadAllText(SecurityReceiptFile.Value))!;
         public JsonNode ReceiptScan(string tool) => Receipt()["scans"]!.AsArray().Single(s => (string?)s!["tool"] == tool)!;
-        public string? Publication(string sink) =>
-            (string?)Receipt()["publications"]!.AsArray().Single(p => (string?)p!["sink"] == sink)!["status"];
+        public string? Publication(string sink) => (string?)ReceiptPublication(sink)["status"];
+        public string? PublicationDetail(string sink) => (string?)ReceiptPublication(sink)["detail"];
+        private JsonNode ReceiptPublication(string sink) =>
+            Receipt()["publications"]!.AsArray().Single(p => (string?)p!["sink"] == sink)!;
 
         public ExecutionResult Run(params string[] skip) => Run(ExecutionMode.Run, skip);
 
@@ -530,6 +722,9 @@ public sealed class FailedScanEvidenceTests : IDisposable
         public List<string> Paths { get; } = [];
         public List<string> Uploads { get; } = [];
 
+        /// <summary>The answer to a request, from its path, body and Authorization header; null for the default.</summary>
+        public Func<string, string, string?, (int Status, string Body)?> Respond { get; set; } = (_, _, _) => null;
+
         private async Task Serve()
         {
             try
@@ -541,8 +736,10 @@ public sealed class FailedScanEvidenceTests : IDisposable
                     var body = await reader.ReadToEndAsync();
                     Paths.Add(context.Request.Url!.AbsolutePath);
                     if (context.Request.Url.AbsolutePath.Contains("import-scan", StringComparison.Ordinal)) Uploads.Add(body);
+                    var (status, answer) = Respond(context.Request.Url.AbsolutePath, body, context.Request.Headers["Authorization"]) ?? (200, """{"test_id":1}""");
+                    context.Response.StatusCode = status;
                     context.Response.ContentType = "application/json";
-                    context.Response.OutputStream.Write(Encoding.UTF8.GetBytes("""{"test_id":1}"""));
+                    context.Response.OutputStream.Write(Encoding.UTF8.GetBytes(answer));
                     context.Response.Close();
                 }
             }

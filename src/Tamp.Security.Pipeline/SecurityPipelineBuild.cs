@@ -372,161 +372,241 @@ public abstract class SecurityPipelineBuild : TampBuild
         // It is contingent on there being a result (#269): a failed scan's empty SARIF, reimported
         // into DefectDojo, would close every finding the last good scan reported.
         .AssuredAfterFailure()
+        // Each sink, and each report, is tried whatever happened to the one before it, and its outcome is
+        // recorded before the target fails (#288): the receipt has to say what did not arrive.
         .Executes(async () =>
         {
-            string? exportedFpf = null;
             _securityPublications.Clear();
+            _securityPushFailureRecorded = false;
 
-            var dtConfigured = !string.IsNullOrEmpty(SecurityDtUrl) && SecurityDtApiKey is not null && !string.IsNullOrEmpty(SecurityDtProjectUuid);
-            if (dtConfigured && ReadSbomEvidence() is { IsReliable: false } noSbom)
-            {
-                Console.WriteLine($"[security] Not uploading to Dependency-Track — {noSbom}");
-                RecordSecurityPublication(new SecurityPublicationReport
-                {
-                    Sink = "dependency-track",
-                    Status = SecurityPublicationStatus.Incomplete,
-                    Detail = $"nothing uploaded, because this build has no SBOM: {noSbom.Detail}",
-                });
-            }
-            else if (!string.IsNullOrEmpty(SecurityDtUrl) && SecurityDtApiKey is not null && !string.IsNullOrEmpty(SecurityDtProjectUuid))
-            {
-                Console.WriteLine($"[security] Uploading SBOM to Dependency-Track at {SecurityDtUrl} (project {SecurityDtProjectUuid})…");
-                var dtSettings = new DependencyTrackSettings { BaseUrl = new Uri(SecurityDtUrl), ApiKey = SecurityDtApiKey };
-                using var dt = new DependencyTrackClient(dtSettings);
-                var bom = SbomReader.LoadFromFile(SecuritySbomFile);
-                var upload = await dt.UploadBomAsync(Guid.Parse(SecurityDtProjectUuid), bom);
-                Console.WriteLine($"[security] DT upload token: {upload.Token}; waiting for async analysis…");
-                var settled = await dt.WaitForAnalysisCompleteAsync(upload.Token, dtSettings.DefaultAnalysisTimeout, Backoff.Constant(TimeSpan.FromSeconds(3)));
-                if (!settled)
-                {
-                    // #151: this used to log and continue, so an unsettled analysis and a completed
-                    // one both produced a green SecurityPush. The upload may have landed and the
-                    // analysis may still finish later, so this is Incomplete rather than Failed —
-                    // but it is not success, and the gate sees it.
-                    Console.WriteLine("[security] DT analysis didn't settle within budget; no findings export. Recorded as an incomplete publication.");
-                    RecordSecurityPublication(new SecurityPublicationReport
-                    {
-                        Sink = "dependency-track",
-                        Status = SecurityPublicationStatus.Incomplete,
-                        Detail = $"SBOM uploaded (token {upload.Token}) but analysis did not settle within "
-                               + $"{dtSettings.DefaultAnalysisTimeout.TotalSeconds:0}s, so findings were not exported",
-                    });
-                }
-                else
-                {
-                    exportedFpf = await dt.ExportFindingsAsync(Guid.Parse(SecurityDtProjectUuid));
-                    Console.WriteLine($"[security] DT findings exported ({exportedFpf.Length} bytes of FPF JSON).");
-                    RecordSecurityPublication(new SecurityPublicationReport
-                    {
-                        Sink = "dependency-track",
-                        Status = SecurityPublicationStatus.Completed,
-                        Detail = $"SBOM uploaded and analysis settled; {exportedFpf.Length} bytes of FPF exported",
-                    });
-                }
-            }
-            else
-            {
-                Console.WriteLine("[security] TAMP_DT_URL / TAMP_DT_API_KEY / TAMP_DT_PROJECT_UUID not all set — skipping Dependency-Track push.");
-                RecordSecurityPublication(new SecurityPublicationReport
-                {
-                    Sink = "dependency-track",
-                    Status = SecurityPublicationStatus.NotConfigured,
-                    Detail = "TAMP_DT_URL / TAMP_DT_API_KEY / TAMP_DT_PROJECT_UUID not all set",
-                });
-            }
+            var failures = new List<string>();
+            var exportedFpf = await PushToDependencyTrackAsync(failures);
+            await PushToDefectDojoAsync(exportedFpf, failures);
 
-            if (!string.IsNullOrEmpty(SecurityDdUrl) && SecurityDdToken is not null && SecurityDdEngagementId is { } engagementId)
-            {
-                Console.WriteLine($"[security] Pushing findings to DefectDojo at {SecurityDdUrl} (engagement {engagementId})…");
-                var ddSettings = new DefectDojoSettings { BaseUrl = new Uri(SecurityDdUrl), Token = SecurityDdToken };
-                using var dd = new DefectDojoClient(ddSettings);
-                var imported = 0;
-
-                var sastOptions = new DefectDojoImportOptions
-                {
-                    ProductName = SecurityProductName,
-                    EngagementName = SecurityEngagementName,
-                    TestTitle = SecuritySastTestTitle,
-                };
-                var cveOptions = sastOptions with { TestTitle = SecurityScaOsvTestTitle };
-                var trivyOptions = sastOptions with { TestTitle = SecuritySecretsTestTitle };
-                var fpfOptions = sastOptions with { TestTitle = SecurityScaDtFpfTestTitle };
-
-                // Expected scans with no result to send, for the receipt.
-                var missing = new List<SecurityScanReport>();
-
-                async Task Reimport(string label, AbsolutePath file, DefectDojoImportOptions options)
-                {
-                    var r = await dd.ReimportSarifAsync(engagementId, SarifReader.LoadFromFile(file), options);
-                    Console.WriteLine($"[security] DD {label} SARIF reimport → test {r.TestId}");
-                    imported++;
-                }
-
-                // Reads the scan and says whether it has a result; an expected one without is noted.
-                bool HasResult(SecurityScanSource source)
-                {
-                    var report = ReadScanEvidence(source);
-                    if (report.IsReliable) return true;
-                    if (IsExpectedScan(source))
-                    {
-                        Console.WriteLine($"[security] Not sending to DefectDojo — {report}");
-                        missing.Add(report);
-                    }
-                    return false;
-                }
-
-                var sastParts = new[] { OpenGrepScan, RoslynScan }.Where(IsExpectedScan).ToList();
-                var sastPartsPresent = sastParts.Count(HasResult);
-                var merge = ReadScanEvidence(new("sast", SecuritySarifSastFile) { ProducedBy = nameof(SecurityScan) });
-                if (merge.IsReliable && (sastParts.Count == 0 || sastPartsPresent > 0))
-                {
-                    // One scanner of the merge is missing. Send the rest, but do not let DefectDojo close
-                    // the missing scanner's findings because they are not in this report.
-                    var partial = sastPartsPresent < sastParts.Count;
-                    if (partial) Console.WriteLine("[security] SAST report is partial; sending it without closing old findings.");
-                    await Reimport("SAST", SecuritySarifSastFile, partial ? sastOptions with { CloseOldFindings = false } : sastOptions);
-                }
-                else if (merge.Status is SecurityEvidenceStatus.Failed or SecurityEvidenceStatus.Unreadable)
-                {
-                    Console.WriteLine($"[security] Not sending to DefectDojo — {merge}");
-                    missing.Add(merge);
-                }
-
-                if (HasResult(CveScan)) await Reimport("CVE", SecuritySarifCveFile, cveOptions);
-                if (HasResult(TrivyScan)) await Reimport("Trivy", SecuritySarifTrivyFile, trivyOptions);
-                if (exportedFpf is not null)
-                {
-                    var r = await dd.ReimportScanAsync(DefectDojoScanType.DependencyTrackFpf, engagementId, exportedFpf, fpfOptions);
-                    Console.WriteLine($"[security] DD FPF reimport → test {r.TestId}");
-                    imported++;
-                }
-
-                // Imported is not the same as ingested: DefectDojo's dedupe and the consumer's own
-                // processing are asynchronous. This records that the import call returned, which is
-                // the strongest claim this build can honestly make.
-                RecordSecurityPublication(new SecurityPublicationReport
-                {
-                    Sink = "defectdojo",
-                    // A scan that was not run leaves nothing to publish; one that broke leaves a hole.
-                    Status = missing.Any(s => s.Status is SecurityEvidenceStatus.Failed or SecurityEvidenceStatus.Unreadable)
-                        ? SecurityPublicationStatus.Incomplete
-                        : SecurityPublicationStatus.Completed,
-                    Detail = $"{imported} report(s) reimported into engagement {engagementId}"
-                           + (missing.Count == 0 ? "" : "; no result to send for "
-                               + string.Join(", ", missing.Select(s => $"{s.Tool} ({SecurityEvidenceSummary.StatusTag(s.Status)})"))),
-                });
-            }
-            else
-            {
-                Console.WriteLine("[security] TAMP_DD_URL / TAMP_DD_TOKEN / TAMP_DD_ENGAGEMENT_ID not all set — skipping DefectDojo push.");
-                RecordSecurityPublication(new SecurityPublicationReport
-                {
-                    Sink = "defectdojo",
-                    Status = SecurityPublicationStatus.NotConfigured,
-                    Detail = "TAMP_DD_URL / TAMP_DD_TOKEN / TAMP_DD_ENGAGEMENT_ID not all set",
-                });
-            }
+            if (failures.Count == 0) return;
+            _securityPushFailureRecorded = true;
+            throw new InvalidOperationException($"Security evidence was not published completely. {string.Join("; ", failures)}");
         });
+
+    /// <summary>
+    /// Upload the SBOM and wait for Dependency-Track's findings. Records the outcome; an exception ends up in
+    /// <paramref name="failures"/>. Returns the exported findings, or null when there are none to pass on.
+    /// </summary>
+    private async Task<string?> PushToDependencyTrackAsync(List<string> failures)
+    {
+        const string sink = "dependency-track";
+        if (string.IsNullOrEmpty(SecurityDtUrl) || SecurityDtApiKey is null || string.IsNullOrEmpty(SecurityDtProjectUuid))
+        {
+            Console.WriteLine("[security] TAMP_DT_URL / TAMP_DT_API_KEY / TAMP_DT_PROJECT_UUID not all set — skipping Dependency-Track push.");
+            RecordSecurityPublication(new SecurityPublicationReport
+            {
+                Sink = sink,
+                Status = SecurityPublicationStatus.NotConfigured,
+                Detail = "TAMP_DT_URL / TAMP_DT_API_KEY / TAMP_DT_PROJECT_UUID not all set",
+            });
+            return null;
+        }
+
+        if (ReadSbomEvidence() is { IsReliable: false } noSbom)
+        {
+            Console.WriteLine($"[security] Not uploading to Dependency-Track — {noSbom}");
+            RecordSecurityPublication(new SecurityPublicationReport
+            {
+                Sink = sink,
+                Status = SecurityPublicationStatus.Incomplete,
+                Detail = $"nothing uploaded, because this build has no SBOM: {noSbom.Detail}",
+            });
+            return null;
+        }
+
+        string? uploadToken = null;
+        try
+        {
+            Console.WriteLine($"[security] Uploading SBOM to Dependency-Track at {SecurityDtUrl} (project {SecurityDtProjectUuid})…");
+            var dtSettings = new DependencyTrackSettings { BaseUrl = new Uri(SecurityDtUrl), ApiKey = SecurityDtApiKey };
+            using var dt = new DependencyTrackClient(dtSettings);
+            var bom = SbomReader.LoadFromFile(SecuritySbomFile);
+            var upload = await dt.UploadBomAsync(Guid.Parse(SecurityDtProjectUuid), bom);
+            uploadToken = upload.Token;
+            Console.WriteLine($"[security] DT upload token: {upload.Token}; waiting for async analysis…");
+            var settled = await dt.WaitForAnalysisCompleteAsync(upload.Token, dtSettings.DefaultAnalysisTimeout, Backoff.Constant(TimeSpan.FromSeconds(3)));
+            if (!settled)
+            {
+                // #151: this used to log and continue, so an unsettled analysis and a completed
+                // one both produced a green SecurityPush. The upload may have landed and the
+                // analysis may still finish later, so this is Incomplete rather than Failed —
+                // but it is not success, and the gate sees it.
+                Console.WriteLine("[security] DT analysis didn't settle within budget; no findings export. Recorded as an incomplete publication.");
+                RecordSecurityPublication(new SecurityPublicationReport
+                {
+                    Sink = sink,
+                    Status = SecurityPublicationStatus.Incomplete,
+                    Detail = $"SBOM uploaded (token {upload.Token}) but analysis did not settle within "
+                           + $"{dtSettings.DefaultAnalysisTimeout.TotalSeconds:0}s, so findings were not exported",
+                });
+                return null;
+            }
+
+            var exportedFpf = await dt.ExportFindingsAsync(Guid.Parse(SecurityDtProjectUuid));
+            Console.WriteLine($"[security] DT findings exported ({exportedFpf.Length} bytes of FPF JSON).");
+            RecordSecurityPublication(new SecurityPublicationReport
+            {
+                Sink = sink,
+                Status = SecurityPublicationStatus.Completed,
+                Detail = $"SBOM uploaded and analysis settled; {exportedFpf.Length} bytes of FPF exported",
+            });
+            return exportedFpf;
+        }
+        catch (Exception ex)
+        {
+            var reason = PublicationFailure.Report("Dependency-Track", ex, SecurityDtApiKey);
+            var report = new SecurityPublicationReport
+            {
+                Sink = sink,
+                Status = uploadToken is null ? SecurityPublicationStatus.Failed : SecurityPublicationStatus.Incomplete,
+                Detail = uploadToken is null
+                    ? $"SBOM not uploaded: {reason}"
+                    : $"SBOM uploaded (token {uploadToken}), but findings were not exported: {reason}",
+            };
+            RecordSecurityPublication(report);
+            failures.Add(report.ToString());
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Reimport every report that has a result. Records one outcome for the sink; reports that could not be sent end up
+    /// in <paramref name="failures"/>.
+    /// </summary>
+    private async Task PushToDefectDojoAsync(string? exportedFpf, List<string> failures)
+    {
+        const string sink = "defectdojo";
+        if (string.IsNullOrEmpty(SecurityDdUrl) || SecurityDdToken is null || SecurityDdEngagementId is not { } engagementId)
+        {
+            Console.WriteLine("[security] TAMP_DD_URL / TAMP_DD_TOKEN / TAMP_DD_ENGAGEMENT_ID not all set — skipping DefectDojo push.");
+            RecordSecurityPublication(new SecurityPublicationReport
+            {
+                Sink = sink,
+                Status = SecurityPublicationStatus.NotConfigured,
+                Detail = "TAMP_DD_URL / TAMP_DD_TOKEN / TAMP_DD_ENGAGEMENT_ID not all set",
+            });
+            return;
+        }
+
+        var sent = new List<string>();
+        var failed = new List<string>();
+        // Expected scans with no result to send, for the receipt.
+        var missing = new List<SecurityScanReport>();
+
+        try
+        {
+            Console.WriteLine($"[security] Pushing findings to DefectDojo at {SecurityDdUrl} (engagement {engagementId})…");
+            var ddSettings = new DefectDojoSettings { BaseUrl = new Uri(SecurityDdUrl), Token = SecurityDdToken };
+            using var dd = new DefectDojoClient(ddSettings);
+
+            var sastOptions = new DefectDojoImportOptions
+            {
+                ProductName = SecurityProductName,
+                EngagementName = SecurityEngagementName,
+                TestTitle = SecuritySastTestTitle,
+            };
+            var cveOptions = sastOptions with { TestTitle = SecurityScaOsvTestTitle };
+            var trivyOptions = sastOptions with { TestTitle = SecuritySecretsTestTitle };
+            var fpfOptions = sastOptions with { TestTitle = SecurityScaDtFpfTestTitle };
+
+            Task Reimport(string label, Func<Task<DefectDojoScanResult>> send) =>
+                ReimportAsync(label, send, SecurityDdToken, sent, failed);
+
+            Task ReimportSarif(string label, AbsolutePath file, DefectDojoImportOptions options) =>
+                Reimport(label, () => dd.ReimportSarifAsync(engagementId, SarifReader.LoadFromFile(file), options));
+
+            // Reads the scan and says whether it has a result; an expected one without is noted.
+            bool HasResult(SecurityScanSource source)
+            {
+                var report = ReadScanEvidence(source);
+                if (report.IsReliable) return true;
+                if (IsExpectedScan(source))
+                {
+                    Console.WriteLine($"[security] Not sending to DefectDojo — {report}");
+                    missing.Add(report);
+                }
+                return false;
+            }
+
+            var sastParts = new[] { OpenGrepScan, RoslynScan }.Where(IsExpectedScan).ToList();
+            var sastPartsPresent = sastParts.Count(HasResult);
+            var merge = ReadScanEvidence(new("sast", SecuritySarifSastFile) { ProducedBy = nameof(SecurityScan) });
+            if (merge.IsReliable && (sastParts.Count == 0 || sastPartsPresent > 0))
+            {
+                // One scanner of the merge is missing. Send the rest, but do not let DefectDojo close
+                // the missing scanner's findings because they are not in this report.
+                var partial = sastPartsPresent < sastParts.Count;
+                if (partial) Console.WriteLine("[security] SAST report is partial; sending it without closing old findings.");
+                await ReimportSarif("SAST", SecuritySarifSastFile, partial ? sastOptions with { CloseOldFindings = false } : sastOptions);
+            }
+            else if (merge.Status is SecurityEvidenceStatus.Failed or SecurityEvidenceStatus.Unreadable)
+            {
+                Console.WriteLine($"[security] Not sending to DefectDojo — {merge}");
+                missing.Add(merge);
+            }
+
+            if (HasResult(CveScan)) await ReimportSarif("CVE", SecuritySarifCveFile, cveOptions);
+            if (HasResult(TrivyScan)) await ReimportSarif("Trivy", SecuritySarifTrivyFile, trivyOptions);
+            if (exportedFpf is not null)
+                await Reimport("Dependency-Track FPF", () => dd.ReimportScanAsync(DefectDojoScanType.DependencyTrackFpf, engagementId, exportedFpf, fpfOptions));
+        }
+        catch (Exception ex)
+        {
+            // Not one report: the client could not be set up, for example because the URL is not valid.
+            failed.Add(PublicationFailure.Report("DefectDojo", ex, SecurityDdToken));
+        }
+
+        var outcome = DefectDojoOutcome(engagementId, sent, failed, missing);
+        RecordSecurityPublication(outcome);
+        if (failed.Count > 0) failures.Add(outcome.ToString());
+    }
+
+    /// <summary>
+    /// One entry for the receipt from what was sent, what could not be sent, and which scans had no result to send.
+    /// </summary>
+    /// <remarks>
+    /// Imported is not the same as ingested: DefectDojo's dedupe and the consumer's own processing are asynchronous.
+    /// This records that the import call returned, which is the strongest claim this build can honestly make.
+    /// </remarks>
+    private static SecurityPublicationReport DefectDojoOutcome(
+        int engagementId, List<string> sent, List<string> failed, List<SecurityScanReport> missing)
+    {
+        // A scan that was not run leaves nothing to publish; one that broke leaves a hole.
+        var incomplete = failed.Count > 0
+            || missing.Any(s => s.Status is SecurityEvidenceStatus.Failed or SecurityEvidenceStatus.Unreadable);
+        var status = incomplete ? SecurityPublicationStatus.Incomplete : SecurityPublicationStatus.Completed;
+        if (failed.Count > 0 && sent.Count == 0) status = SecurityPublicationStatus.Failed;
+
+        var detail = $"{sent.Count} report(s) reimported into engagement {engagementId}";
+        if (sent.Count > 0) detail += $": {string.Join(", ", sent)}";
+        if (failed.Count > 0) detail += $"; failed: {string.Join(", ", failed)}";
+        if (missing.Count > 0)
+            detail += "; no result to send for "
+                + string.Join(", ", missing.Select(s => $"{s.Tool} ({SecurityEvidenceSummary.StatusTag(s.Status)})"));
+
+        return new SecurityPublicationReport { Sink = "defectdojo", Status = status, Detail = detail };
+    }
+
+    /// <summary>Send one report and note under <paramref name="sent"/> or <paramref name="failed"/> how it went.</summary>
+    private static async Task ReimportAsync(
+        string label, Func<Task<DefectDojoScanResult>> send, Secret token, List<string> sent, List<string> failed)
+    {
+        try
+        {
+            var r = await send();
+            Console.WriteLine($"[security] DD {label} reimport → test {r.TestId}");
+            sent.Add(label);
+        }
+        catch (Exception ex)
+        {
+            failed.Add($"{label} ({PublicationFailure.Report($"DefectDojo {label} reimport", ex, token)})");
+        }
+    }
 
     /// <summary>
     /// Read the produced SBOM + per-scanner SARIF files and emit OTel metrics via
@@ -659,8 +739,27 @@ public abstract class SecurityPipelineBuild : TampBuild
     {
         Sbom = ReadSbomEvidence(),
         Scans = [.. SecurityExpectedScans.Select(ReadScanEvidence)],
-        Publications = _securityPublications,
+        Publications = ReadPublications(),
     };
+
+    /// <summary>
+    /// What <see cref="SecurityPush"/> recorded. If the target failed without recording why (an adopter's override that
+    /// threw, a timeout), that failure is an entry of its own, so that it cannot be missed (#288).
+    /// </summary>
+    private IReadOnlyList<SecurityPublicationReport> ReadPublications() =>
+        !_securityPushFailureRecorded
+        && BuildRun.OutcomeOf(nameof(SecurityPush)) is { Status: TargetStatus.Failed or TargetStatus.Cancelled } push
+            ?
+            [
+                .. _securityPublications,
+                new SecurityPublicationReport
+                {
+                    Sink = "security-push",
+                    Status = SecurityPublicationStatus.Failed,
+                    Detail = $"target {nameof(SecurityPush)} {(push.Status == TargetStatus.Failed ? "failed" : "was cancelled")}; the build log says why",
+                },
+            ]
+            : _securityPublications;
 
     /// <summary>Tool tag emitted for each Roslyn per-(project,TFM) SARIF. Default <c>"roslyn"</c>.</summary>
     protected virtual string SecurityMetricsToolTagForRoslynSarif => "roslyn";
@@ -813,6 +912,9 @@ public abstract class SecurityPipelineBuild : TampBuild
 
     /// <summary>Publication outcomes recorded by <see cref="SecurityPush"/> for the gate to read.</summary>
     private readonly List<SecurityPublicationReport> _securityPublications = [];
+
+    /// <summary>True when <see cref="SecurityPush"/> failed and <see cref="_securityPublications"/> says why.</summary>
+    private bool _securityPushFailureRecorded;
 
     /// <summary>Record one publication leg's outcome. Called by <see cref="SecurityPush"/>.</summary>
     protected void RecordSecurityPublication(SecurityPublicationReport report)
