@@ -357,11 +357,15 @@ internal sealed class TargetDefinition : ITargetDefinition
 {
     private readonly IReadOnlyDictionary<System.Reflection.MethodInfo, string>? _targetMethodMap;
 
+    // The target being defined, for error messages; null when built without one (tests).
+    private readonly string? _name;
+
     public TargetDefinition() { }
 
-    public TargetDefinition(IReadOnlyDictionary<System.Reflection.MethodInfo, string>? targetMethodMap)
+    public TargetDefinition(IReadOnlyDictionary<System.Reflection.MethodInfo, string>? targetMethodMap, string? name = null)
     {
         _targetMethodMap = targetMethodMap;
+        _name = name;
     }
 
     private readonly List<string> _dependencies = [];
@@ -453,7 +457,7 @@ internal sealed class TargetDefinition : ITargetDefinition
 
     public ITargetDefinition DependsOn(Target target, string? name = null)
     {
-        _dependencies.Add(NormalizeCapturedTargetName(name, nameof(DependsOn)));
+        _dependencies.Add(NormalizeCapturedTargetName(name, nameof(DependsOn), _name));
         return this;
     }
 
@@ -473,7 +477,7 @@ internal sealed class TargetDefinition : ITargetDefinition
 
     public ITargetDefinition After(Target target, string? name = null)
     {
-        _orderAfter.Add(NormalizeCapturedTargetName(name, nameof(After)));
+        _orderAfter.Add(NormalizeCapturedTargetName(name, nameof(After), _name));
         return this;
     }
 
@@ -493,7 +497,7 @@ internal sealed class TargetDefinition : ITargetDefinition
 
     public ITargetDefinition Before(Target target, string? name = null)
     {
-        _orderBefore.Add(NormalizeCapturedTargetName(name, nameof(Before)));
+        _orderBefore.Add(NormalizeCapturedTargetName(name, nameof(Before), _name));
         return this;
     }
 
@@ -513,7 +517,7 @@ internal sealed class TargetDefinition : ITargetDefinition
 
     public ITargetDefinition Triggers(Target target, string? name = null)
     {
-        _triggers.Add(NormalizeCapturedTargetName(name, nameof(Triggers)));
+        _triggers.Add(NormalizeCapturedTargetName(name, nameof(Triggers), _name));
         return this;
     }
 
@@ -533,7 +537,7 @@ internal sealed class TargetDefinition : ITargetDefinition
 
     public ITargetDefinition TriggeredBy(Target target, string? name = null)
     {
-        _triggeredBy.Add(NormalizeCapturedTargetName(name, nameof(TriggeredBy)));
+        _triggeredBy.Add(NormalizeCapturedTargetName(name, nameof(TriggeredBy), _name));
         return this;
     }
 
@@ -553,7 +557,7 @@ internal sealed class TargetDefinition : ITargetDefinition
 
     public ITargetDefinition OnFailureOf(Target target, string? name = null)
     {
-        _onFailureOf.Add(NormalizeCapturedTargetName(name, nameof(OnFailureOf)));
+        _onFailureOf.Add(NormalizeCapturedTargetName(name, nameof(OnFailureOf), _name));
         return this;
     }
 
@@ -601,21 +605,42 @@ internal sealed class TargetDefinition : ITargetDefinition
     /// Validates and normalizes a CallerArgumentExpression-captured target reference.
     /// Strips a leading <c>this.</c> prefix; accepts only simple identifiers.
     /// </summary>
-    internal static string NormalizeCapturedTargetName(string? expression, string callingMethod)
+    /// <param name="expression">The argument as written.</param>
+    /// <param name="callingMethod">The method it was passed to.</param>
+    /// <param name="declaringTarget">The target being defined, for the message; null when not known.</param>
+    internal static string NormalizeCapturedTargetName(string? expression, string callingMethod, string? declaringTarget = null)
     {
+        var where = declaringTarget is null ? "" : $"Target '{declaringTarget}': ";
         if (string.IsNullOrWhiteSpace(expression))
             throw new ArgumentException(
-                $"{callingMethod}() requires a Target expression like '{callingMethod}(Restore)'.",
+                $"{where}{callingMethod}() requires a Target expression like '{callingMethod}(Restore)'.",
                 "target");
         var trimmed = expression.Trim();
         if (trimmed.StartsWith("this.", StringComparison.Ordinal))
             trimmed = trimmed.Substring(5);
         if (!TampRegex.Match(SimpleIdentifier, trimmed, $"the {callingMethod}() target reference").Success)
             throw new ArgumentException(
-                $"{callingMethod}() expects a simple target reference like 'Restore', got '{expression}'. " +
-                "Use the (string[]) overload for computed names.",
+                $"{where}{callingMethod}() expects a simple target reference like 'Restore', got '{expression}'. "
+                + (NameOf(trimmed) is { } name ? $"Name the target instead: {callingMethod}({name}). " : "")
+                + "Use the (string[]) overload for computed names.",
                 "target");
         return trimmed;
+    }
+
+    // What to write for a component's target reached through its interface (`((ICompile)this).Compile`,
+    // `(this as ICompile).Compile`, `From<ICompile>().Compile`); null when the expression isn't one.
+    private static string? NameOf(string expression)
+    {
+        var match = TampRegex.Match(InterfaceTarget.Pattern, expression, "a component's target reference");
+        return match.Success ? $"nameof({match.Groups["type"].Value}.{match.Groups["target"].Value})" : null;
+    }
+
+    // In a class of its own so that only a build that gets the error pays for the regex. Each position has one
+    // way to match: linear-time.
+    private static class InterfaceTarget
+    {
+        internal static readonly System.Text.RegularExpressions.Regex Pattern = TampRegex.Create(
+            @"^(?:\(\((?<type>[A-Za-z_][\w.:]*)\)\s?this\)|\(this as (?<type>[A-Za-z_][\w.:]*)\)|From<(?<type>[A-Za-z_][\w.:]*)>\(\))\.(?<target>[A-Za-z_]\w*)$");
     }
 
     public ITargetDefinition OnlyWhen(
