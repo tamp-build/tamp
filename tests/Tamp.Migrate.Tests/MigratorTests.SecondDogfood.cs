@@ -66,7 +66,7 @@ public sealed partial class MigratorTests
     public void Several_Component_Targets_In_A_Fluent_Chain_Keep_Their_Layout()
     {
         var (output, report) = Run(NukeHeader
-            + "    Target B => _ => _\n        .DependsOn<IFoo>(x => x.One, y => y.Two)\n        .After<IFoo>((x) => x.One)\n        .DependsOn(A)\n        .Executes(() => { });\n}\n");
+            + "    Target B => _ => _\n        .DependsOn<IFoo>(x => x.One, y => y.Two)\n        .After<IFoo>((x) => x.One)\n        .DependsOn(A)\n        .Executes(() => { });\n    interface IFoo { Target One { get; } Target Two { get; } }\n}\n");
 
         Assert.Contains(
             "    Target B => _ => _\n        .DependsOn(nameof(IFoo.One), nameof(IFoo.Two))\n        .After(nameof(IFoo.One))\n        .DependsOn(A)\n        .Executes(() => { });\n",
@@ -113,7 +113,8 @@ public sealed partial class MigratorTests
 
         Assert.Contains(
             "    // TAMP-MIGRATE(target_dsl.component-target): DependsOn<Nuke.Components.ICompile> isn't a form the mapping reads. "
-            + "Tamp's DependsOn takes targets or names and has no generic form: write .DependsOn(nameof(<Component>.<Target>)).\n" + line,
+            + "Tamp's DependsOn takes targets or names and has no generic form: write .DependsOn(nameof(<Component>.<Target>)).\n"
+            + "    Target B => _ => _.DependsOn<Tamp.Components.ICompile>(x => x.Compile);\n", // the components mapping's namespace, nothing else
             output, StringComparison.Ordinal);
         Assert.Equal(Outcome.Manual, Assert.Single(report.Sites, s => s.RuleId == "target_dsl.component-target").Outcome);
     }
@@ -271,7 +272,7 @@ public sealed partial class MigratorTests
 
         Assert.Equal(
             "using System.Collections.Generic;\nusing Tamp;\n\nclass Build : TampBuild\n{\n    [Solution] readonly Solution Solution;\n"
-            + "    // TAMP-MIGRATE(injection.project): Tamp's SolutionProject has Name, Path (the project file) and SolutionFolderPath. NUKE's Directory is Path.Parent; GetProperty(), GetTargetFrameworks() and the rest of the MSBuild model aren't there (read the project file).\n"
+            + "    // TAMP-MIGRATE(injection.project): Tamp's SolutionProject has Name, Path (the project file) and SolutionFolderPath. NUKE's Directory is Path.Parent; GetProperty(), GetTargetFrameworks() and the rest of the MSBuild model aren't there (read the project file). NUKE's Project also converted implicitly to string (its path) and was accepted where NUKE took a path as a string; SolutionProject does neither: pass .Path.\n"
             + "    // TAMP-MIGRATE(injection.solution-get-all-projects): Tamp's Solution has Projects and GetProject(name), no wildcard lookup. Filter Projects by Name, e.g. Solution.Projects.Where(p => p.Name.EndsWith(\".Tests\")).\n"
             + "    IEnumerable<SolutionProject> TestProjects => Solution.GetAllProjects(\"*.Tests\");\n}\n",
             output);
@@ -335,7 +336,7 @@ public sealed partial class MigratorTests
 
         Assert.Contains(
             "// TAMP-MIGRATE(components.unshipped): Tamp.Components doesn't ship this component. Write its targets out on the build class.\n"
-            + $"class Build : TampBuild, {component}\n",
+            + $"class Build : TampBuild, {component}", // IHazReports also brings IHazArtifacts, which NUKE's inherits
             output, StringComparison.Ordinal);
         Assert.Equal(Outcome.Manual, Assert.Single(report.Sites, s => s.RuleId == "components.unshipped").Outcome);
     }
@@ -417,7 +418,8 @@ public sealed partial class MigratorTests
             "    // TAMP-MIGRATE(boilerplate.entrypoint-default): NUKE named several default targets (Test, Pack); Tamp has one. Mark one target .Default(), or add a target that DependsOn the others.\n"
             + "    public static int Main(string[] args) => Execute<Build>(args);\n",
             output, StringComparison.Ordinal);
-        Assert.DoesNotContain(".Default()\n", output, StringComparison.Ordinal); // neither target was picked for the user
+        // Neither target was picked for the user. The marker itself says `.Default()`, so it is not looked at.
+        Assert.DoesNotContain(".Default()", string.Join("\n", output.Split('\n').Where(l => !l.Contains("TAMP-MIGRATE(", StringComparison.Ordinal))), StringComparison.Ordinal);
         Assert.Equal(Outcome.Manual, Assert.Single(report.Markers).Outcome);
 
         var errors = Compile(output);

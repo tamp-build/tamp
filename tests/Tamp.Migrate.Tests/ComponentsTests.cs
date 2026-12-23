@@ -347,8 +347,9 @@ public sealed partial class ComponentsTests
             "    // TAMP-MIGRATE(components.members): NUKE's ITest.TestProjects has no Tamp member: Tamp's ITest declares Test and TestPlan()."
             + " It named the projects NUKE's Test ran dotnet test on, one call each (NUKE leaves it abstract, so every ITest build declares it)."
             + " IDotNetTest runs dotnet test once, on the solution. To test these projects only, implement `CommandPlan ITest.TestPlan()` on the build class when there is one, or declare `[OverridesComponent] public Target Test` and return a DotNet.Test(s => ...) plan per project from its Executes. Otherwise delete the member.\n"
-            + "    IEnumerable<Project> ITest.TestProjects =>",
+            + "    // TAMP-MIGRATE(injection.project): ",
             output, StringComparison.Ordinal);
+        Assert.Contains("\n    IEnumerable<SolutionProject> ITest.TestProjects =>", output, StringComparison.Ordinal);
     }
 
     [Theory]

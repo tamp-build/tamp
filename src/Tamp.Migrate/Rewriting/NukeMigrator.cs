@@ -70,6 +70,7 @@ public sealed class NukeMigrator
         ("member", null or "keep" or "rename", _) => true,
         ("component_member", null, _) => true,
         ("component_member", "handler", "component-target-override") => true,
+        ("member_access", null or "keep" or "rename", _) => true,
         ("using", "handler", "usings" or "components-namespace") => true,
         ("entrypoint", "handler", "entrypoint-default") => true,
         ("field_invocation", null or "template", _) => true,
@@ -94,10 +95,12 @@ public sealed class NukeMigrator
         var deleted = new List<string>();
         var changed = new List<string>();
         var warnings = new List<string>();
+        var carried = new List<CarriedMarker>();
         for (var i = 0; i < files.Count; i++)
         {
             var text = migrations[i].Apply();
             if (migrations[i].EmptiedByMigration) deleted.Add(files[i].Path);
+            else carried.AddRange(migrations[i].CarriedMarkers);
             if (text != files[i].Text) changed.Add(files[i].Path);
             output.Add(new SourceFile(files[i].Path, text));
             UnmarkedUsings(files[i].Path, text, sites, warnings);
@@ -119,6 +122,7 @@ public sealed class NukeMigrator
             Files = files.Select(f => f.Path).ToList(),
             ChangedFiles = changed.Concat(generated.Select(g => g.Path)).ToList(),
             Sites = ordered,
+            CarriedMarkers = carried.OrderBy(c => c.File, StringComparer.Ordinal).ThenBy(c => c.Line).ThenBy(c => c.RuleId, StringComparer.Ordinal).ToList(),
         }) { Deleted = deleted, Warnings = warnings };
     }
 
@@ -254,6 +258,18 @@ internal sealed class BuildIndex
     /// <summary>What the build's types implement from <c>Nuke.Components</c> (ADR 0020).</summary>
     public required ComponentIndex Components { get; init; }
 
+    /// <summary>Names of the types the build's own files declare (classes, records, interfaces, enums, delegates).</summary>
+    public required HashSet<string> DeclaredTypes { get; init; }
+
+    /// <summary>Namespaces a <c>global using</c> in any build file imports: in scope in every file.</summary>
+    public required HashSet<string> GlobalImports { get; init; }
+
+    /// <summary>Names a <c>global using X = ...;</c> alias in any build file gives another meaning, in every file.</summary>
+    public required HashSet<string> GlobalAliases { get; init; }
+
+    /// <summary>Every identifier any build file writes: what a rule's <c>build_names</c> is checked against.</summary>
+    public required HashSet<string> Identifiers { get; init; }
+
     public static BuildIndex Create(MigrationMapping mapping, IEnumerable<SyntaxTree> trees)
     {
         var toolAttributes = mapping.Rules.Where(r => r.MatchKind == "field_invocation")
@@ -261,9 +277,25 @@ internal sealed class BuildIndex
         var targets = new Dictionary<string, TargetInfo>(StringComparer.Ordinal);
         var fields = new HashSet<string>(StringComparer.Ordinal);
         var templateConfiguration = false;
+        var declared = new HashSet<string>(StringComparer.Ordinal);
+        var globalImports = new HashSet<string>(StringComparer.Ordinal);
+        var globalAliases = new HashSet<string>(StringComparer.Ordinal);
+        var identifiers = new HashSet<string>(StringComparer.Ordinal);
 
         foreach (var root in trees.Select(t => t.GetRoot()))
         {
+            identifiers.UnionWith(root.DescendantTokens().Where(t => t.IsKind(SyntaxKind.IdentifierToken)).Select(t => t.ValueText));
+            foreach (var node in root.DescendantNodes())
+            {
+                switch (node)
+                {
+                    case BaseTypeDeclarationSyntax type: declared.Add(type.Identifier.Text); break;
+                    case DelegateDeclarationSyntax @delegate: declared.Add(@delegate.Identifier.Text); break;
+                    case UsingDirectiveSyntax { GlobalKeyword.RawKind: not 0, Alias: { } alias }: globalAliases.Add(alias.Name.Identifier.Text); break;
+                    case UsingDirectiveSyntax { GlobalKeyword.RawKind: not 0, StaticKeyword.RawKind: 0, Name: { } name }: globalImports.Add(Syntax.WithoutGlobal(name.ToString())); break;
+                }
+            }
+
             foreach (var p in root.DescendantNodes().OfType<PropertyDeclarationSyntax>())
             {
                 if (p.Type is not IdentifierNameSyntax { Identifier.Text: "Target" }) continue;
@@ -290,6 +322,7 @@ internal sealed class BuildIndex
             ToolFields = fields,
             TemplateConfiguration = templateConfiguration,
             Components = ComponentIndex.Create(mapping, trees),
+            DeclaredTypes = declared, GlobalImports = globalImports, GlobalAliases = globalAliases, Identifiers = identifiers,
         };
     }
 }
@@ -374,6 +407,63 @@ internal static class Syntax
             ? member.Identifier.Text
             : null;
     }
+
+    /// <summary>A name without a leading <c>global::</c>.</summary>
+    public static string WithoutGlobal(string name) =>
+        name.StartsWith("global::", StringComparison.Ordinal) ? name["global::".Length..] : name;
+
+    /// <summary>True for trivia that is neither whitespace nor a line break: a comment, a directive.</summary>
+    public static bool IsContent(SyntaxTrivia trivia) =>
+        !trivia.IsKind(SyntaxKind.WhitespaceTrivia) && !trivia.IsKind(SyntaxKind.EndOfLineTrivia);
+
+    /// <summary>
+    /// The comments inside a node (not its own leading and trailing trivia), each with the whitespace that
+    /// followed it: what a rewrite that replaces the node whole has to put back.
+    /// </summary>
+    public static SyntaxTriviaList InnerComments(SyntaxNode node)
+    {
+        var first = node.GetFirstToken();
+        var last = node.GetLastToken();
+        var kept = new List<SyntaxTrivia>();
+        foreach (var token in node.DescendantTokens())
+        {
+            if (token != first) Take(token.LeadingTrivia);
+            if (token != last) Take(token.TrailingTrivia);
+        }
+        return SyntaxFactory.TriviaList(kept);
+
+        void Take(SyntaxTriviaList list)
+        {
+            var from = 0;
+            while (from < list.Count && !IsContent(list[from])) from++;
+            // After a comment that ended its line, the indentation of what follows is kept too.
+            if (from == list.Count && kept.Count > 0 && kept[^1].IsKind(SyntaxKind.EndOfLineTrivia))
+                from = list.Count > 0 && list[^1].IsKind(SyntaxKind.WhitespaceTrivia) ? list.Count - 1 : list.Count;
+            kept.AddRange(list.Skip(from));
+        }
+    }
+
+    /// <summary>True when the node has a comment or directive anywhere but in front of it or after it.</summary>
+    public static bool HasInnerContent(SyntaxNode node) => InnerComments(node).Count > 0;
+
+    /// <summary>The <c>where</c> clauses of a declaration that can have them; none for any other node.</summary>
+    public static SyntaxList<TypeParameterConstraintClauseSyntax> ConstraintClauses(SyntaxNode owner) => owner switch
+    {
+        TypeDeclarationSyntax t => t.ConstraintClauses,
+        MethodDeclarationSyntax m => m.ConstraintClauses,
+        LocalFunctionStatementSyntax f => f.ConstraintClauses,
+        DelegateDeclarationSyntax d => d.ConstraintClauses,
+        _ => default,
+    };
+
+    public static SyntaxNode WithConstraintClauses(SyntaxNode owner, SyntaxList<TypeParameterConstraintClauseSyntax> clauses) => owner switch
+    {
+        TypeDeclarationSyntax t => t.WithConstraintClauses(clauses),
+        MethodDeclarationSyntax m => m.WithConstraintClauses(clauses),
+        LocalFunctionStatementSyntax f => f.WithConstraintClauses(clauses),
+        DelegateDeclarationSyntax d => d.WithConstraintClauses(clauses),
+        _ => owner,
+    };
 
     /// <summary>The receiver of <c>x.Name(..)</c>, or null for an unqualified call.</summary>
     public static ExpressionSyntax? Receiver(InvocationExpressionSyntax inv) =>

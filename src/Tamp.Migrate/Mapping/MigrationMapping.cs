@@ -13,6 +13,15 @@ public enum Tier
     Manual,
 }
 
+/// <summary>
+/// A rule's <c>since</c>: Tamp behaviour its rewrite relies on that arrived in <paramref name="Version"/>. A
+/// build pinned to an older Tamp gets the same rewrite under <paramref name="Marker"/> instead of "applied".
+/// </summary>
+/// <param name="Version">The Tamp version the behaviour arrived in.</param>
+/// <param name="Names">The matched names this holds for; empty = all of the rule's.</param>
+/// <param name="Marker">The marker text for a build pinned to an older Tamp.</param>
+public sealed record RuleSince(string Version, IReadOnlyList<string> Names, string Marker);
+
 /// <summary>One <c>rules[]</c> row of <c>mapping.yaml</c>.</summary>
 public sealed record MappingRule(
     string Id,
@@ -27,7 +36,17 @@ public sealed record MappingRule(
     string? RewriteKind,
     string? RewriteTo,
     string? Handler,
-    string? Marker);
+    string? Marker)
+{
+    /// <summary>
+    /// <c>match.build_names</c>: the rule applies only in a build whose files name one of these identifiers
+    /// (a rule that goes by a common member name, kept to builds that use the type it belongs to). Empty = any.
+    /// </summary>
+    public IReadOnlyList<string> BuildNames { get; init; } = [];
+
+    /// <summary><c>since</c>, when the rewrite relies on Tamp behaviour newer than the mapping's floor.</summary>
+    public RuleSince? Since { get; init; }
+}
 
 /// <summary>One NUKE setting method of a tool family, and what it becomes.</summary>
 public sealed record ToolSetting(string? To, string? Args, string? Template, Tier Tier);
@@ -137,7 +156,16 @@ public sealed class MigrationMapping
             RewriteKind: rewrite is null ? null : Str(rewrite, "kind"),
             RewriteTo: rewrite is null ? null : Str(rewrite, "to"),
             Handler: rewrite is null ? null : Str(rewrite, "name"),
-            Marker: Str(r, "marker"));
+            Marker: Str(r, "marker"))
+        {
+            BuildNames = Strings(match, "build_names"),
+            Since = r.TryGetValue("since", out var s) && Map(s) is var since
+                ? new RuleSince(
+                    Str(since, "version") ?? throw new InvalidDataException($"{Str(r, "id")}: since needs a version."),
+                    Strings(since, "names"),
+                    Str(since, "marker") ?? throw new InvalidDataException($"{Str(r, "id")}: since needs a marker."))
+                : null,
+        };
     }
 
     private static ToolFamily ParseTool(string key, Dictionary<object, object> t)

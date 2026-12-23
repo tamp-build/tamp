@@ -34,6 +34,7 @@ public sealed class MappingTests
         ["type"] = ["names"],
         ["type_constraint"] = ["names"],
         ["member"] = ["names"],
+        ["member_access"] = ["names"],
         ["component_member"] = [],
         ["using"] = ["namespace"],
         ["entrypoint"] = [],
@@ -94,6 +95,20 @@ public sealed class MappingTests
                 Assert.True(match.ContainsKey(field), $"{id}: match kind '{kind}' needs '{field}'");
                 if (field != "namespace") Assert.NotEmpty(List(match[field]));
             }
+        }
+    }
+
+    [Fact]
+    public void A_Since_Names_A_Version_A_Marker_And_Only_Names_The_Rule_Matches()
+    {
+        var rules = Rules.Where(r => r.ContainsKey("since")).ToList();
+        Assert.NotEmpty(rules);
+        foreach (var r in rules)
+        {
+            var since = Map(r["since"]);
+            Assert.True(Version.TryParse(Req(since, "version"), out _), $"{Str(r, "id")}: since.version");
+            Assert.False(string.IsNullOrWhiteSpace(Req(since, "marker")));
+            if (since.TryGetValue("names", out var names)) Assert.Subset(List(Map(r["match"])["names"]).ToHashSet(), List(names).ToHashSet());
         }
     }
 

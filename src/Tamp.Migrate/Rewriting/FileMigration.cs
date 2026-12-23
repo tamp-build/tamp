@@ -30,11 +30,25 @@ internal sealed partial class FileMigration
     private readonly Dictionary<SyntaxNode, List<(int Position, string Line)>> _markers = [];
     private readonly string _eol;
 
-    // Every namespace this file imports, wherever the using sits: a `type` rule can be scoped to one.
+    // Every namespace this file imports, wherever the using sits, and the names its using aliases take: a
+    // `type` rule can be scoped to a namespace, and never speaks for a name the file gave another meaning.
     private readonly HashSet<string> _imports;
+    private readonly HashSet<string> _aliases;
+    private readonly Dictionary<string, string> _aliasTargets = new(StringComparer.Ordinal);
 
-    // `where` clauses a `type_constraint` rule removed whole.
-    private readonly HashSet<TypeParameterConstraintClauseSyntax> _removedClauses = [];
+    // Constraints a `type_constraint` rule removes, by the declaration that owns the clause (one edit each):
+    // the clause's index there, and the constraint's index in the clause.
+    private readonly Dictionary<SyntaxNode, List<(int Clause, int Constraint)>> _constraintRemovals = [];
+
+    // TAMP-MIGRATE comments that were in the file before this run, by position, with the rule ids they name;
+    // and the ones this run arrived at again (the same rule, on the node the comment sits above).
+    private readonly Dictionary<int, List<(string Id, string Text)>> _existingMarkers = [];
+    private readonly HashSet<(int Position, string Id)> _rederived = [];
+
+    private const string ExistingMarker = "tamp-migrate-existing-marker";
+    private static readonly System.Text.RegularExpressions.Regex MarkerComment = new(
+        NukeMigrator.MarkerPrefix + @"\((?<id>[^)\s]+)\)(?::[ \t]*(?<text>[^\r\n]*))?",
+        System.Text.RegularExpressions.RegexOptions.CultureInvariant, TimeSpan.FromSeconds(2));
 
     // Tool families this file calls (by using static or qualified class), and the ones with a call left as-is.
     private readonly HashSet<ToolFamily> _familiesUsed = [];
@@ -50,14 +64,32 @@ internal sealed partial class FileMigration
         _sites = sites;
         var text = tree.GetText().ToString();
         _eol = text.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
-        _imports = tree.GetRoot().DescendantNodes().OfType<UsingDirectiveSyntax>()
-            .Select(u => u.Name?.ToString()).OfType<string>().ToHashSet(StringComparer.Ordinal);
+        var usings = tree.GetRoot().DescendantNodes().OfType<UsingDirectiveSyntax>().ToList();
+        _imports = usings.Where(u => u.Alias is null && u.StaticKeyword == default && u.Name is not null)
+            .Select(u => Syntax.WithoutGlobal(u.Name!.ToString())).ToHashSet(StringComparer.Ordinal);
+        _aliases = usings.Where(u => u.Alias is not null).Select(u => u.Alias!.Name.Identifier.Text).ToHashSet(StringComparer.Ordinal);
+        foreach (var u in usings.Where(u => u.Alias is not null && u.Name is not null))
+            _aliasTargets[u.Alias!.Name.Identifier.Text] = Syntax.WithoutGlobal(u.Name!.ToString());
+
+        foreach (var trivia in tree.GetRoot().DescendantTrivia())
+        {
+            if (!trivia.IsKind(SyntaxKind.SingleLineCommentTrivia) && !trivia.IsKind(SyntaxKind.MultiLineCommentTrivia)) continue;
+            var found = MarkerComment.Matches(trivia.ToString())
+                .Select(m => (m.Groups["id"].Value, m.Groups["text"].Value.Replace("*/", "", StringComparison.Ordinal).Trim())).ToList();
+            if (found.Count > 0) _existingMarkers[trivia.SpanStart] = found;
+        }
     }
 
     public SyntaxTree Tree { get; }
 
     /// <summary>The Tamp packages this file's converted code needs (tool wrappers, Tamp.Components).</summary>
     public HashSet<string> Packages { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Markers an earlier run left in this file that this run did not arrive at again (the construct they
+    /// mark was rewritten then), with their line in the file as <see cref="Apply"/> returns it. Set by Apply.
+    /// </summary>
+    public List<CarriedMarker> CarriedMarkers { get; } = [];
 
     /// <summary><c>Main</c> methods that call NUKE's <c>Execute&lt;T&gt;(x =&gt; x.Target)</c>, with the default targets named.</summary>
     public List<(MethodDeclarationSyntax Main, List<DefaultTarget> Defaults)> EntryPoints { get; } = [];
@@ -90,7 +122,10 @@ internal sealed partial class FileMigration
                 case InvocationExpressionSyntax i: Invocation(i, staticFamilies); break;
                 case IdentifierNameSyntax id: Identifier(id); TypeUse(id); SettingsType(id, families); break;
                 case GenericNameSyntax g: GenericIdentifier(g); break;
+                case QualifiedNameSyntax q: QualifiedType(q); break;
                 case MemberAccessExpressionSyntax ma: Member(ma); break;
+                case MemberBindingExpressionSyntax mb: MemberBinding(mb); break;
+                case SubpatternSyntax sp: MemberPattern(sp); break;
                 case MethodDeclarationSyntax m: Method(m); MemberDeclaration(m, m.Identifier.Text); break;
                 case PropertyDeclarationSyntax p: MemberDeclaration(p, p.Identifier.Text); ConfigurationMember(p, p.Type); break;
                 case FieldDeclarationSyntax f: ConfigurationMember(f, f.Declaration.Type); break;
@@ -98,6 +133,29 @@ internal sealed partial class FileMigration
             }
         }
         AnalyseComponents();
+        DropSuperseded();
+    }
+
+    // One marker per problem. Where the components pass has said, on an overridden component target, what its
+    // Inherit call did and how to restate it, the general "Tamp has no Inherit" marker on the same member adds
+    // nothing; that holds for the marker an earlier run left as well, so a second run adds nothing either.
+    private void DropSuperseded()
+    {
+        var specific = _mapping.Rules.Where(r => r.Handler == "component-target-override").Select(r => $"{NukeMigrator.MarkerPrefix}({r.Id}): This target calls Inherit").ToList();
+        var general = Rules("invocation").Where(r => r.Tier == Tier.Manual && r.Names.Contains("Inherit")).Select(r => r.Id).ToList();
+        if (specific.Count == 0 || general.Count == 0) return;
+        foreach (var (anchor, lines) in _markers)
+        {
+            var said = lines.Select(l => l.Line).Append(anchor.GetLeadingTrivia().ToFullString());
+            if (!said.Any(text => specific.Any(s => text.Contains(s, StringComparison.Ordinal)))) continue;
+            var span = anchor.GetLocation().GetLineSpan();
+            foreach (var id in general)
+            {
+                if (lines.RemoveAll(l => l.Line.StartsWith($"// {NukeMigrator.MarkerPrefix}({id}):", StringComparison.Ordinal)) == 0) continue;
+                _sites.RemoveAll(s => s.File == _path && s.RuleId == id
+                    && s.Line > span.StartLinePosition.Line && s.Line <= span.EndLinePosition.Line + 1);
+            }
+        }
     }
 
     // ---------------------------------------------------------------- matchers
@@ -153,6 +211,15 @@ internal sealed partial class FileMigration
 
     private void Invocation(InvocationExpressionSyntax inv, List<ToolFamily> staticFamilies)
     {
+        if (inv.Expression is MemberBindingExpressionSyntax binding)
+        {
+            // `x?.Name(..)`: a rule that rewrites nothing can still say so. A rewrite would have to reshape the
+            // conditional access, and a receiver can't be read off it.
+            foreach (var rule in Rules("invocation").Where(r => r.RewriteKind is null && r.Receiver is null && r.Names.Contains(binding.Name.Identifier.Text)))
+                Resolve(inv, rule, rewritten: false);
+            return;
+        }
+
         var name = Syntax.InvokedName(inv);
         if (name is null) return;
         var receiver = Syntax.Receiver(inv);
@@ -227,7 +294,7 @@ internal sealed partial class FileMigration
             switch (rule.RewriteKind)
             {
                 case "keep":
-                    Resolve(inv, rule, rewritten: true);
+                    if (!MarkedForOlderTamp(inv, rule, name)) Resolve(inv, rule, rewritten: true);
                     break;
                 case "rename":
                     Edit(inv, n => Rename((InvocationExpressionSyntax)n, rule.RewriteTo!));
@@ -256,13 +323,15 @@ internal sealed partial class FileMigration
     private void Identifier(IdentifierNameSyntax id)
     {
         // Invoked names belong to the invocation rules; names inside usings, attribute names and qualified
-        // names (namespaces) aren't the build's API surface.
+        // names (namespaces) aren't the build's API surface. The first name of a qualified one is: `x is
+        // GitProtocol.Ssh` reads as a type name, and names the enum all the same.
         if (id.Parent is InvocationExpressionSyntax inv && inv.Expression == id) return;
         if (id.Parent is MemberAccessExpressionSyntax ma && ma.Name == id
             && ma.Expression is not (ThisExpressionSyntax or BaseExpressionSyntax or IdentifierNameSyntax { Identifier.Text: "NukeBuild" }))
             return;
         if (id.Parent is MemberAccessExpressionSyntax { Parent: InvocationExpressionSyntax } ima && ima.Name == id) return;
-        if (id.Parent is QualifiedNameSyntax || id.FirstAncestorOrSelf<UsingDirectiveSyntax>() is not null) return;
+        if (id.Parent is QualifiedNameSyntax qualified && qualified.Left != id) return;
+        if (id.FirstAncestorOrSelf<UsingDirectiveSyntax>() is not null) return;
         if (id.Parent is AttributeSyntax) return;
         if (id.Parent is SimpleBaseTypeSyntax && Rules("base_type").Any(r => r.Names.Contains(id.Identifier.Text))) return;
         if (id.Parent is TypeConstraintSyntax && Rules("type_constraint").Any(r => r.Names.Contains(id.Identifier.Text))) return;
@@ -286,7 +355,7 @@ internal sealed partial class FileMigration
     private void Member(MemberAccessExpressionSyntax ma)
     {
         if (ma.Parent is InvocationExpressionSyntax inv && inv.Expression == ma) return;
-        foreach (var rule in Rules("member").Where(r => r.Names.Contains(ma.Name.Identifier.Text)))
+        foreach (var rule in MemberRules(ma.Name.Identifier.Text))
         {
             if (rule.RewriteKind == "rename")
                 Edit(ma, n => ((MemberAccessExpressionSyntax)n).WithName(SyntaxFactory.IdentifierName(rule.RewriteTo!).WithTriviaFrom(((MemberAccessExpressionSyntax)n).Name)));
@@ -294,18 +363,69 @@ internal sealed partial class FileMigration
         }
     }
 
+    // `x?.AllProjects` (not invoked).
+    private void MemberBinding(MemberBindingExpressionSyntax mb)
+    {
+        if (mb.Parent is InvocationExpressionSyntax inv && inv.Expression == mb) return;
+        foreach (var rule in MemberRules(mb.Name.Identifier.Text))
+        {
+            if (rule.RewriteKind == "rename")
+                Edit(mb, n => ((MemberBindingExpressionSyntax)n).WithName(SyntaxFactory.IdentifierName(rule.RewriteTo!).WithTriviaFrom(((MemberBindingExpressionSyntax)n).Name)));
+            Resolve(mb, rule, rewritten: rule.RewriteKind is "keep" or "rename");
+        }
+    }
+
+    // `x is { Tags.Count: 0 }`: a member read by a property pattern. Marked only; no rule rewrites one.
+    private void MemberPattern(SubpatternSyntax pattern)
+    {
+        var path = pattern.ExpressionColon?.Expression;
+        while (path is MemberAccessExpressionSyntax ma) path = ma.Expression; // the later names are Member's
+        if (path is not IdentifierNameSyntax read) return;
+        foreach (var rule in MemberRules(read.Identifier.Text)) Resolve(read, rule, rewritten: false);
+    }
+
+    // `member` also matches a declaration of the name (MemberDeclaration); `member_access` is the access only.
+    private IEnumerable<MappingRule> MemberRules(string name) =>
+        _mapping.Rules.Where(r => r.MatchKind is "member" or "member_access" && r.Names.Contains(name) && InBuild(r));
+
     // `IEnumerable<Project>`, `Project p`, `(Project)x`: a name where only a type can be. A local, field or
     // property that happens to have the name is not one, so a rename here can't reach it.
     private void TypeUse(IdentifierNameSyntax id)
     {
-        if (id.Parent is QualifiedNameSyntax || id.FirstAncestorOrSelf<UsingDirectiveSyntax>() is not null) return;
+        if (id.Parent is QualifiedNameSyntax or AliasQualifiedNameSyntax || id.FirstAncestorOrSelf<UsingDirectiveSyntax>() is not null) return;
         if (!SyntaxFacts.IsInTypeOnlyContext(id)) return;
-        foreach (var rule in Rules("type").Where(r => r.Names.Contains(id.Identifier.Text)))
+        var name = id.Identifier.Text;
+        // The bare name is NUKE's only if nothing nearer claims it: a type the build declares (it wins over an
+        // imported one), or a using alias, in this file or global.
+        if (_build.DeclaredTypes.Contains(name) || _aliases.Contains(name) || _build.GlobalAliases.Contains(name)) return;
+        foreach (var rule in Rules("type").Where(r => r.Names.Contains(name)))
         {
-            if (rule.Namespace is { } ns && !_imports.Contains(ns)) continue;
+            // In scope through this file's usings, or a `global using` anywhere in the build.
+            if (rule.Namespace is { } ns && !_imports.Contains(ns) && !_build.GlobalImports.Contains(ns)) continue;
             if (rule.RewriteKind == "rename")
                 Edit(id, n => SyntaxFactory.IdentifierName(rule.RewriteTo!).WithTriviaFrom(n));
             Resolve(id, rule, rewritten: rule.RewriteKind is "keep" or "rename");
+        }
+    }
+
+    // `Nuke.Common.ProjectModel.Project`, `global::Nuke.Common.ProjectModel.Project`: the type named in full.
+    // It needs no using and can't be anything else, so it becomes the Tamp type named in full.
+    private void QualifiedType(QualifiedNameSyntax q)
+    {
+        if (q.Parent is QualifiedNameSyntax || q.Right is not IdentifierNameSyntax right) return;
+        if (q.FirstAncestorOrSelf<UsingDirectiveSyntax>() is not null) return;
+        var left = q.Left.ToString();
+        // `PM.Project` under `using PM = Nuke.Common.ProjectModel;` is the same type.
+        var ns = q.Left is IdentifierNameSyntax alias && _aliasTargets.TryGetValue(alias.Identifier.Text, out var target) ? target : Syntax.WithoutGlobal(left);
+        foreach (var rule in Rules("type").Where(r => r.Namespace == ns && r.Names.Contains(right.Identifier.Text)))
+        {
+            if (rule.RewriteKind == "rename")
+            {
+                var to = _mapping.Namespaces.TryGetValue(rule.Namespace!, out var tamp) ? $"{tamp}.{rule.RewriteTo}" : rule.RewriteTo!;
+                if (left.StartsWith("global::", StringComparison.Ordinal) && to.Contains('.', StringComparison.Ordinal)) to = "global::" + to;
+                Edit(q, n => SyntaxFactory.ParseName(to).WithTriviaFrom(n));
+            }
+            Resolve(q, rule, rewritten: rule.RewriteKind is "keep" or "rename");
         }
     }
 
@@ -313,41 +433,125 @@ internal sealed partial class FileMigration
     private void TypeConstraint(TypeConstraintSyntax constraint)
     {
         var name = constraint.Type switch { QualifiedNameSyntax q => q.Right.Identifier.Text, SimpleNameSyntax s => s.Identifier.Text, _ => null };
-        if (name is null || constraint.Parent is not TypeParameterConstraintClauseSyntax clause) return;
+        if (name is null || constraint.Parent is not TypeParameterConstraintClauseSyntax clause || clause.Parent is not { } owner) return;
         foreach (var rule in Rules("type_constraint").Where(r => r.Names.Contains(name)))
         {
-            if (rule.RewriteKind == "remove") RemoveConstraint(clause, constraint);
-            Resolve(constraint, rule, rewritten: rule.RewriteKind == "remove");
+            if (rule.RewriteKind != "remove")
+            {
+                Resolve(constraint, rule, rewritten: rule.RewriteKind == "keep");
+                continue;
+            }
+
+            var parameter = clause.Name.Identifier.Text;
+            var written = $"where {parameter} : {name}";
+            var index = Syntax.ConstraintClauses(owner).IndexOf(clause);
+            // Removing it must not take anything else with it. A directive around or inside the clause means
+            // another configuration compiles something else here; a comment inside it has nowhere to go.
+            var kept =
+                index < 0 ? "this declaration isn't one the rewrite edits"
+                : clause.ContainsDirectives ? "a preprocessor directive sits around or inside the clause, and removing it could change what another configuration compiles"
+                : Syntax.HasInnerContent(clause) ? "the clause has a comment inside it that removing it would lose"
+                : null;
+            if (kept is not null)
+            {
+                Mark(constraint, rule.Id, Outcome.Manual, $"`{written}` is left as written: {kept}. Tamp has no {name}; remove the constraint by hand.");
+                continue;
+            }
+
+            if (!_constraintRemovals.TryGetValue(owner, out var removals))
+            {
+                var list = _constraintRemovals[owner] = removals = [];
+                Edit(owner, n => WithoutConstraints(n, list));
+            }
+            removals.Add((index, clause.Constraints.IndexOf(constraint)));
+
+            // Without the constraint, `T` is any type. That is all a returned `(T)(object)this` needs; anything
+            // else the declaration does with T (a parameter, a local, a call that returns it, a receiver) may
+            // have relied on what the constraint gave it, and the rewrite can't tell.
+            if (UsesConstrained(owner, parameter))
+                Mark(constraint, rule.Id, Outcome.Assisted,
+                    $"Removed `{written}` (Tamp has no {name}). {parameter} is used here beyond a returned `({parameter})(object)this` cast, and what was reached through it "
+                    + $"({name}'s members, such as RootDirectory or IsLocalBuild) no longer resolves on {parameter}: constrain {parameter} to a type that declares what is used, or take it from the build class.");
+            else
+                Resolve(constraint, rule, rewritten: true);
         }
     }
 
-    private void RemoveConstraint(TypeParameterConstraintClauseSyntax clause, TypeConstraintSyntax constraint)
+    // True when the declaration names its type parameter anywhere but: a `where` clause's own `T :`, the
+    // return type of the method that declares it, and a `(T)x` cast or `new T()` that is the whole value returned.
+    private static bool UsesConstrained(SyntaxNode owner, string parameter)
     {
-        if (clause.Constraints.Count > 1)
+        foreach (var id in owner.DescendantNodes().OfType<IdentifierNameSyntax>().Where(i => i.Identifier.Text == parameter))
         {
-            // `where T : class, INukeBuild` -> `where T : class`
-            var index = clause.Constraints.IndexOf(constraint);
-            Edit(clause, n =>
+            if (id.Parent is TypeParameterConstraintClauseSyntax named && named.Name == id) continue;
+            if (owner is MethodDeclarationSyntax method && method.ReturnType == id) continue;
+            if (owner is LocalFunctionStatementSyntax function && function.ReturnType == id) continue;
+            // `(T)x` or `new T()` that is the whole value returned: nothing in here reads from it.
+            if (id.Parent is CastExpressionSyntax or ObjectCreationExpressionSyntax)
             {
-                var c = (TypeParameterConstraintClauseSyntax)n;
-                return c.WithConstraints(c.Constraints.RemoveAt(index)).WithTrailingTrivia(c.GetTrailingTrivia());
-            });
-            return;
+                var value = id.Parent;
+                while (value.Parent is ParenthesizedExpressionSyntax parenthesized) value = parenthesized;
+                if (value.Parent is ArrowExpressionClauseSyntax or ReturnStatementSyntax) continue;
+            }
+            return true;
         }
+        return false;
+    }
 
-        // The only constraint: the clause goes. Where it ended its line (`class C<T> where T : X`, above the
-        // brace), the token in front of it takes the line break; that is the one in front of any clause
-        // removed just before this one.
-        Edit(clause, _ => null);
-        _removedClauses.Add(clause);
-        var before = clause.GetFirstToken().GetPreviousToken();
-        while (before.Parent?.FirstAncestorOrSelf<TypeParameterConstraintClauseSyntax>() is { } earlier && _removedClauses.Contains(earlier))
-            before = earlier.GetFirstToken().GetPreviousToken();
-        if (before.Parent is { } node
-            && node.GetLastToken() == before
-            && clause.GetTrailingTrivia().Any(SyntaxKind.EndOfLineTrivia)
-            && !before.TrailingTrivia.Any(SyntaxKind.EndOfLineTrivia))
-            Edit(node, n => n.WithTrailingTrivia(clause.GetTrailingTrivia()));
+    // The declaration without the constraints a rule removed. With several constraints in a clause the others
+    // stay (`where T : class, INukeBuild` -> `where T : class`); a clause left with none goes, and the
+    // comments that were around it stay.
+    private static SyntaxNode WithoutConstraints(SyntaxNode owner, List<(int Clause, int Constraint)> removals)
+    {
+        // Last clause first: an earlier clause's trailing trivia then already holds what a later one left.
+        foreach (var group in removals.GroupBy(r => r.Clause).OrderByDescending(g => g.Key))
+        {
+            var clause = Syntax.ConstraintClauses(owner)[group.Key];
+            var constraints = clause.Constraints;
+            foreach (var i in group.Select(r => r.Constraint).OrderByDescending(i => i)) constraints = constraints.RemoveAt(i);
+            if (constraints.Count > 0)
+            {
+                owner = owner.ReplaceNode(clause, clause.WithConstraints(constraints).WithTrailingTrivia(clause.GetTrailingTrivia()));
+                continue;
+            }
+
+            var before = clause.GetFirstToken().GetPreviousToken();
+            var between = Joined(before.TrailingTrivia, clause.GetLeadingTrivia(), clause.GetTrailingTrivia());
+            owner = owner.ReplaceToken(before, before.WithTrailingTrivia(between));
+            owner = Syntax.WithConstraintClauses(owner, Syntax.ConstraintClauses(owner).RemoveAt(group.Key));
+        }
+        return owner;
+    }
+
+    // What a removed clause leaves between the token in front of it and the one after: of the two separators
+    // it sat between, the one that followed it; and every comment that was around it, on the token in front.
+    private static SyntaxTriviaList Joined(SyntaxTriviaList before, SyntaxTriviaList leading, SyntaxTriviaList trailing)
+    {
+        var head = before.Concat(leading).ToList();
+        var indent = new List<SyntaxTrivia>(); // the space or indentation directly in front of `where`
+        while (head.Count > 0 && head[^1].IsKind(SyntaxKind.WhitespaceTrivia))
+        {
+            indent.Insert(0, head[^1]);
+            head.RemoveAt(head.Count - 1);
+        }
+        if (!head.Any(Syntax.IsContent)) return trailing;
+
+        var ownLine = head[^1].IsKind(SyntaxKind.EndOfLineTrivia); // the comment in front ended its line
+        if (trailing.Any(Syntax.IsContent))
+        {
+            // A comment after the clause too: it takes the clause's place on its line.
+            if (ownLine) head.AddRange(indent);
+            head.AddRange(ownLine ? trailing.SkipWhile(t => t.IsKind(SyntaxKind.WhitespaceTrivia)) : trailing);
+        }
+        else if (!ownLine)
+        {
+            head.AddRange(trailing);
+        }
+        else if (!trailing.Any(SyntaxKind.EndOfLineTrivia))
+        {
+            head.AddRange(indent); // what followed the clause on its line now starts that line
+        }
+        return SyntaxFactory.TriviaList(head);
     }
 
     // `.DependsOn<ICompile>(x => x.Compile)`, `.Before<IRestore>()`: NUKE's reference to a target that another
@@ -360,6 +564,7 @@ internal sealed partial class FileMigration
         var type = typeArguments.Arguments is [IdentifierNameSyntax simple] ? simple.Identifier.Text : null;
         var arguments = inv.ArgumentList.Arguments;
         var targets = arguments.Select(a => Syntax.LambdaMember(a.Expression)).ToList();
+        var byName = string.Join(", ", targets.Select(t => $"nameof({type}.{t})"));
 
         string? why =
             type is null
@@ -368,7 +573,13 @@ internal sealed partial class FileMigration
                 ? $"NUKE's {name}<{type}>() is shorthand for the one target {type} declares. Tamp's {name} takes targets or names and has no generic form: write .{name}(nameof({type}.<Target>)) with that target's name."
             : targets.Any(t => t is null)
                 ? $"{name}<{type}>(...) names its targets in a way the rewrite can't read (it expects `x => x.Target`). Tamp's {name} has no generic form: write .{name}(nameof({type}.<Target>))."
-            : Rules("identifier").FirstOrDefault(r => r.Tier == Tier.Manual && r.Names.Contains(type)) is { } unmapped
+            : inv.ArgumentList.ContainsDirectives
+                ? $"{name}<{type}>(...) has a preprocessor directive among its arguments, so it is left as written. Tamp's {name} has no generic form: write .{name}({byName}) for the targets each configuration names."
+            // NUKE's parameter name isn't Tamp's. One named argument is just the argument; with several, the
+            // names may be doing something (an order), so they are not second-guessed.
+            : arguments.Count > 1 && arguments.Any(a => a.NameColon is not null)
+                ? $"{name}<{type}>(...) passes its targets as named arguments, and Tamp's {name} names its parameter differently and has no generic form: write .{name}({byName})."
+            : !_build.DeclaredTypes.Contains(type) && Rules("identifier").FirstOrDefault(r => r.Tier == Tier.Manual && r.Names.Contains(type)) is { } unmapped
                 ? $"{name}<{type}>(...) names a target of {type}, which has no Tamp counterpart ({unmapped.Id}). Tamp's {name} has no generic form: once that target is on the build class, write .{name}({targets[0]})."
             : null;
         if (why is not null)
@@ -391,12 +602,28 @@ internal sealed partial class FileMigration
             var component = generic.TypeArgumentList.Arguments[0].WithoutTrivia().ToString();
             var plain = SyntaxFactory.IdentifierName(generic.Identifier.WithoutTrivia()).WithTriviaFrom(generic);
             ExpressionSyntax callee = visited.Expression is MemberAccessExpressionSyntax ma ? ma.WithName(plain) : plain;
+            // The argument is replaced whole (its name too, when it had one): a comment inside it goes in front.
             var names = visited.ArgumentList.Arguments.Select((a, i) =>
-                a.WithExpression(SyntaxFactory.ParseExpression($"nameof({component}.{targets[i]})").WithTriviaFrom(a.Expression)));
+                SyntaxFactory.Argument(SyntaxFactory.ParseExpression($"nameof({component}.{targets[i]})"))
+                    .WithLeadingTrivia(a.GetLeadingTrivia().AddRange(Syntax.InnerComments(a)))
+                    .WithTrailingTrivia(a.GetTrailingTrivia()));
             return visited.WithExpression(callee).WithArgumentList(visited.ArgumentList.WithArguments(
                 SyntaxFactory.SeparatedList(names, visited.ArgumentList.Arguments.GetSeparators())));
         });
-        Site(inv, rule, Outcome.Applied, null);
+
+        // `nameof(I.Target)` compiles only if the migrated build has an `I` with that member: one of its own, or
+        // a component Tamp ships under NUKE's name. Any other I (a NUKE-based package's) is not known to exist.
+        var shipped = _mapping.Components.Interface(type!);
+        var known = _build.DeclaredTypes.Contains(type!) || (shipped is not null && targets.All(t => shipped.Members.Contains(t!)));
+        // The output is the plain call, so a marker about it is the plain call's rule: a second run finds it there.
+        var older = Rules("invocation").Where(r => r.Since is not null && r.Names.Contains(name)).Any(r => MarkedForOlderTamp(inv, r, name));
+        if (!known)
+            Mark(inv, rule.Id, Outcome.Assisted,
+                $"{name}<{type}>(...) became {name}({byName}). "
+                + (shipped is null ? $"{type} is not declared in this build and is not a component Tamp ships" : $"Tamp's {type} declares {string.Join(", ", shipped.Members)} only")
+                + $", so the name resolves only once a Tamp-side {type} declares that target.");
+        else if (!older)
+            Site(inv, rule, Outcome.Applied, null);
     }
 
     // A member declared with a rule's name: NUKE's `protected override void OnBuildInitialized()`.
@@ -704,10 +931,40 @@ internal sealed partial class FileMigration
         var anchor = Anchor(node);
         var line = $"// {NukeMigrator.MarkerPrefix}({id}): {text}";
         if (anchor.GetLeadingTrivia().ToFullString().Contains($"{NukeMigrator.MarkerPrefix}({id})", StringComparison.Ordinal))
+        {
+            Rederived(anchor.GetLeadingTrivia(), id);
             return; // already marked by an earlier run
+        }
         if (!_markers.TryGetValue(anchor, out var list)) _markers[anchor] = list = [];
         if (!list.Any(x => x.Line == line)) list.Add((node.SpanStart, line));
     }
+
+    // An earlier run's marker that this run arrived at again: it is among this run's sites, not carried over.
+    private void Rederived(SyntaxTriviaList trivia, string id)
+    {
+        foreach (var t in trivia)
+        {
+            if (_existingMarkers.TryGetValue(t.SpanStart, out var found) && found.Any(f => f.Id == id))
+                _rederived.Add((t.SpanStart, id));
+        }
+    }
+
+    // A rule whose rewrite relies on Tamp behaviour newer than the Tamp the build is pinned to
+    // (--tamp-version): the rewrite is the same, and the site is marked rather than counted as applied.
+    private bool MarkedForOlderTamp(SyntaxNode node, MappingRule rule, string name)
+    {
+        if (rule.Since is not { } since || _options.TampVersion is not { } pinned) return false;
+        if (since.Names.Count > 0 && !since.Names.Contains(name)) return false;
+        if (!TryVersion(pinned, out var has) || !TryVersion(since.Version, out var needs) || has >= needs) return false;
+        Mark(node, rule.Id, Outcome.Assisted, since.Marker);
+        return true;
+
+        static bool TryVersion(string text, out Version version) =>
+            Version.TryParse(text.Split('-', '+')[0], out version!);
+    }
+
+    private bool InBuild(MappingRule rule) =>
+        rule.BuildNames.Count == 0 || rule.BuildNames.Any(_build.Identifiers.Contains);
 
     public void Site(SyntaxNode node, MappingRule rule, Outcome outcome, string? marker) => Site(node, rule.Id, outcome, marker);
 
@@ -718,7 +975,7 @@ internal sealed partial class FileMigration
         node.AncestorsAndSelf().FirstOrDefault(n => n is (StatementSyntax and not BlockSyntax) or MemberDeclarationSyntax or UsingDirectiveSyntax)
         ?? node;
 
-    private IEnumerable<MappingRule> Rules(string kind) => _mapping.Rules.Where(r => r.MatchKind == kind);
+    private IEnumerable<MappingRule> Rules(string kind) => _mapping.Rules.Where(r => r.MatchKind == kind && InBuild(r));
 
     // ---------------------------------------------------------------- apply
 
@@ -727,7 +984,20 @@ internal sealed partial class FileMigration
         var rewritten = (CompilationUnitSyntax)new Applier(this).Visit(Root)!;
         rewritten = ComponentUpgradeUsings(Usings(rewritten));
         EmptiedByMigration = Root.Members.Count > 0 && rewritten.Members.Count == 0;
-        return rewritten.ToFullString();
+        var text = rewritten.ToFullString();
+
+        // What an earlier run marked and this one found no site for: still in the file, so still reported.
+        foreach (var trivia in rewritten.GetAnnotatedTrivia(ExistingMarker))
+        {
+            var position = int.Parse(trivia.GetAnnotations(ExistingMarker).First().Data!, System.Globalization.CultureInfo.InvariantCulture);
+            var line = text.AsSpan(0, trivia.SpanStart).Count('\n') + 1;
+            foreach (var (id, marker) in _existingMarkers[position])
+            {
+                if (!_rederived.Contains((position, id)))
+                    CarriedMarkers.Add(new CarriedMarker(_path, line, id, marker));
+            }
+        }
+        return text;
     }
 
     private sealed class Applier(FileMigration m) : CSharpSyntaxRewriter
@@ -750,6 +1020,12 @@ internal sealed partial class FileMigration
                 visited = m.WithMarkers(node, visited, lines.OrderBy(l => l.Position).Select(l => l.Line));
             return visited;
         }
+
+        // An earlier run's marker is tagged with where it was, so Apply can say which are still in the output.
+        public override SyntaxTrivia VisitTrivia(SyntaxTrivia trivia) =>
+            m._existingMarkers.ContainsKey(trivia.SpanStart) && trivia.Kind() is SyntaxKind.SingleLineCommentTrivia or SyntaxKind.MultiLineCommentTrivia
+                ? trivia.WithAdditionalAnnotations(new SyntaxAnnotation(ExistingMarker, trivia.SpanStart.ToString(System.Globalization.CultureInfo.InvariantCulture)))
+                : base.VisitTrivia(trivia);
     }
 
     private SyntaxNode WithMarkers(SyntaxNode original, SyntaxNode node, IEnumerable<string> lines)
@@ -940,7 +1216,11 @@ internal sealed partial class FileMigration
     private UsingDirectiveSyntax MarkUsing(UsingDirectiveSyntax u, UsingDirectiveSyntax original, string id, Outcome outcome, string text)
     {
         Site(original, id, outcome, text);
-        if (original.GetLeadingTrivia().ToFullString().Contains($"{NukeMigrator.MarkerPrefix}({id})", StringComparison.Ordinal)) return u;
+        if (original.GetLeadingTrivia().ToFullString().Contains($"{NukeMigrator.MarkerPrefix}({id})", StringComparison.Ordinal))
+        {
+            Rederived(original.GetLeadingTrivia(), id);
+            return u;
+        }
         return (UsingDirectiveSyntax)WithMarkers(original, u, [$"// {NukeMigrator.MarkerPrefix}({id}): {text}"]);
     }
 

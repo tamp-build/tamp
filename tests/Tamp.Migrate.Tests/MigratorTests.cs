@@ -52,9 +52,8 @@ public sealed partial class MigratorTests
         { "target_dsl.executes", "    Target B => _ => _.Executes(() => { });\n", "    Target B => _ => _.Executes(() => { });\n" },
         { "target_dsl.description", "    Target B => _ => _.Description(\"b\");\n", "    Target B => _ => _.Description(\"b\");\n" },
         { "target_dsl.produces", "    Target B => _ => _.Produces(RootDirectory / \"*.nupkg\");\n", "    Target B => _ => _.Produces(RootDirectory / \"*.nupkg\");\n" },
-        { "injection.solution-all-projects", "    int N(Solution s) => s.AllProjects.Count;\n", "    int N(Solution s) => s.Projects.Count;\n" },
         { "target_dsl.assured-after-failure", "    Target B => _ => _.AssuredAfterFailure();\n", "    Target B => _ => _.AssuredAfterFailure();\n" },
-        { "target_dsl.component-target", "    Target B => _ => _.DependsOn<IFoo>(x => x.A);\n", "    Target B => _ => _.DependsOn(nameof(IFoo.A));\n" },
+        { "target_dsl.component-target", "    interface IFoo { Target A { get; } }\n    Target B => _ => _.DependsOn<IFoo>(x => x.A);\n", "    interface IFoo { Target A { get; } }\n    Target B => _ => _.DependsOn(nameof(IFoo.A));\n" },
         { "components.nuke-build-constraint", "    T From<T>() where T : INukeBuild => (T)(object)this;\n", "    T From<T>() => (T)(object)this;\n" },
     };
 
@@ -208,6 +207,12 @@ public sealed partial class MigratorTests
         { "boilerplate.target-lists", "    bool Packing => InvokedTargets.Contains(Pack);\n" },
         { "injection.solution-get-all-projects", "    object Tests(Solution s) => s.GetAllProjects(\"*.Tests\");\n" },
         { "injection.project", "    string Name(Project p) => p.Name;\n" },
+        { "injection.solution-all-projects", "    int N(Solution s) => s.AllProjects.Count;\n" },
+        { "injection.solution-get-project", "    object App(Solution s) => s.GetProject(\"App\");\n" },
+        { "injection.git-repository-members", "    object Tags(GitRepository r) => r.Tags;\n" },
+        { "injection.git-repository-branch-tests", "    bool Main(GitRepository r) => r.IsOnMainOrMasterBranch();\n" },
+        { "injection.git-repository-factory", "    object Here() => GitRepository.FromLocalDirectory(RootDirectory);\n" },
+        { "injection.git-protocol", "    bool Ssh(object p) => p is GitProtocol.Ssh;\n" },
         { "paths.delete-many", "    void D(AbsolutePath d) => d.GlobDirectories(\"**/bin\").DeleteDirectories();\n" },
         { "target_dsl.inherit", "    Target B => _ => _.Inherit<IFoo>();\n" },
         { "target_dsl.partition-use", "    object Mine(object[] all) => Partition.GetCurrent(all);\n" },
