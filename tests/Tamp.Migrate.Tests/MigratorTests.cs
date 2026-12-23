@@ -230,8 +230,12 @@ public sealed class MigratorTests
     {
         var covered = MarkedCases.Select(c => (string)c[0]).ToHashSet();
         // using / file rules, and configuration-class (its class is removed, so its markers land elsewhere),
-        // are covered by their own tests below.
-        var marked = Mapping.Rules.Where(r => r.Tier != Tier.Auto && r.MatchKind is not ("using" or "file") && r.Handler != "configuration-class").Select(r => r.Id);
+        // are covered by their own tests below; the components handlers by ComponentsTests, which checks
+        // that every components rule fires.
+        var marked = Mapping.Rules
+            .Where(r => r.Tier != Tier.Auto && r.MatchKind is not ("using" or "file" or "component_member")
+                && r.Handler is not ("configuration-class" or "component-bodies" or "component-contracts"))
+            .Select(r => r.Id);
         Assert.Empty(marked.Except(covered));
     }
 
@@ -280,7 +284,9 @@ public sealed class MigratorTests
     {
         var (output, report) = Run("using Nuke.Common;\nusing Nuke.Components;\n\nclass Build : NukeBuild, ICompile, ITest\n{\n}\n");
         Assert.Contains("using Tamp.Components;", output, StringComparison.Ordinal);
-        Assert.Contains("class Build : TampBuild, ICompile, ITest", output, StringComparison.Ordinal);
+        // The bodies are the IDotNet* interfaces (#212); ComponentsTests has the rest.
+        Assert.Contains("using Tamp.Components.NetCli.V10;", output, StringComparison.Ordinal);
+        Assert.Contains("class Build : TampBuild, IDotNetCompile, IDotNetTest, IHazArtifacts", output, StringComparison.Ordinal);
         Assert.Contains(report.Sites, s => s.RuleId == "components.interfaces" && s.Outcome == Outcome.Assisted);
     }
 
@@ -401,14 +407,26 @@ public sealed class MigratorTests
     private const string LayoutClass =
         "class Build : NukeBuild, ICompile\n{\n    public static int Main() => Execute<Build>(x => x.Clean);\n    AbsolutePath Out => RootDirectory / \"out\";\n"
         + "    Target Clean => _ => _.Executes(() => DotNetClean(s => s.SetConfiguration(\"Release\")));\n}\n";
-    private const string LayoutTampUsings =
+    // The components part of the expected text comes from the mapping: ComponentsTests owns its wording.
+    private static string ComponentMarker(string rule) => Mapping.Rules.Single(r => r.Id == rule).Marker!.Replace("{N}", "10", StringComparison.Ordinal);
+    private static string Supplied(string @interface, string member)
+    {
+        var supplied = Mapping.Components.Interface(@interface)!.Supply[member];
+        return $"    // TAMP-MIGRATE(components.haz-members): {ComponentMarker("components.haz-members")} Generated to reproduce NUKE's default: {supplied.Was}."
+            + (supplied.Note is null ? "" : " " + supplied.Note) + $"\n    {supplied.Declaration}\n";
+    }
+
+    private static readonly string LayoutTampUsings =
         "using System;\nusing Tamp;\nusing Tamp.NetCli.V10;\n"
         + "// TAMP-MIGRATE(boilerplate.usings): `Nuke.Common.Utilities` has no Tamp mapping. Replace what this file uses from it, then remove the using.\n"
         + "using Nuke.Common.Utilities;\n"
-        + "// TAMP-MIGRATE(components.interfaces): Tamp.Components' interfaces mirror NUKE's but their members differ; check each overridden or configured member.\n"
-        + "using Tamp.Components;\n";
-    private const string LayoutTampClass =
-        "class Build : TampBuild, ICompile\n{\n    public static int Main(string[] args) => Execute<Build>(args);\n    AbsolutePath Out => RootDirectory / \"out\";\n"
+        + "// TAMP-MIGRATE(components.interfaces): " + ComponentMarker("components.interfaces") + "\n"
+        + "using Tamp.Components;\nusing Tamp.Components.NetCli.V10;\n";
+    private static readonly string LayoutTampClass =
+        "// TAMP-MIGRATE(components.dotnet-bodies): ICompile -> IDotNetCompile (Tamp.Components.NetCli.V10). " + ComponentMarker("components.dotnet-bodies") + "\n"
+        + "class Build : TampBuild, IDotNetCompile\n{\n"
+        + Supplied("IHazSolution", "Solution") + "\n" + Supplied("IHazConfiguration", "Configuration") + "\n"
+        + "    public static int Main(string[] args) => Execute<Build>(args);\n    AbsolutePath Out => RootDirectory / \"out\";\n"
         + "    Target Clean => _ => _.Default().Executes(() => DotNet.Clean(s => s.SetConfiguration(\"Release\")));\n}\n";
 
     private static string Layout(string form, string usings, string cls) => form switch

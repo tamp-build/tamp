@@ -58,12 +58,14 @@ public sealed class NukeMigrator
     internal static bool IsSupported(MappingRule r) => (r.MatchKind, r.RewriteKind, r.Handler) switch
     {
         ("base_type", "rename" or "keep", _) => true,
-        ("base_type", "handler", "configuration-class") => true,
+        ("base_type", "handler", "configuration-class" or "component-bodies" or "component-contracts") => true,
         ("attribute", null or "keep" or "rename", _) => true,
         ("attribute", "handler", "secret-field" or "from-path") => true,
         ("invocation", null or "keep" or "rename" or "template", _) => true,
         ("identifier", null or "keep" or "rename", _) => true,
         ("member", null or "keep" or "rename", _) => true,
+        ("component_member", null, _) => true,
+        ("component_member", "handler", "component-target-override") => true,
         ("using", "handler", "usings" or "components-namespace") => true,
         ("entrypoint", "handler", "entrypoint-default") => true,
         ("field_invocation", null or "template", _) => true,
@@ -202,6 +204,9 @@ internal sealed class BuildIndex
     /// <summary>The build declares the <c>nuke :setup</c> template Configuration, which the migration removes.</summary>
     public required bool TemplateConfiguration { get; init; }
 
+    /// <summary>What the build's types implement from <c>Nuke.Components</c> (ADR 0020).</summary>
+    public required ComponentIndex Components { get; init; }
+
     public static BuildIndex Create(MigrationMapping mapping, IEnumerable<SyntaxTree> trees)
     {
         var toolAttributes = mapping.Rules.Where(r => r.MatchKind == "field_invocation")
@@ -232,7 +237,13 @@ internal sealed class BuildIndex
             }
         }
 
-        return new BuildIndex { Targets = targets, ToolFields = fields, TemplateConfiguration = templateConfiguration };
+        return new BuildIndex
+        {
+            Targets = targets,
+            ToolFields = fields,
+            TemplateConfiguration = templateConfiguration,
+            Components = ComponentIndex.Create(mapping, trees),
+        };
     }
 }
 

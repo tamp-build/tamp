@@ -22,6 +22,11 @@
 #               member     {names}               a member access `x.Name` (not invoked), or a member declared with that name
 #               using      {namespace}           a using directive for this namespace or a child of it
 #               entrypoint {}                    `Main() => Execute<T>(x => x.Target)`
+#               component_member {}              a member of a Nuke.Components interface, as the build declares it
+#                                                (`T I.X`, or a public `X` on a class that implements I) or reads
+#                                                it through the interface by name (`From<I>().X`, `((I)this).X`,
+#                                                `p.X` where p is declared as I, `nameof(I.X)`, a bare `X` inside
+#                                                an interface that extends I); the interfaces are in `components`
 #               field_invocation {attributes}    a delegate call on a field carrying one of these attributes
 #               file       {globs}               a repository file (relative to the repo root)
 #   rewrite   (omit for none):
@@ -43,6 +48,37 @@
 #   Tool namespaces come from tools.<family>.nuke_namespace and Nuke.Components from the components
 #   rule; a Nuke namespace in neither is left in place with a marker.
 #
+# components: the Nuke.Components interfaces, and what a migrated build implements instead (ADR 0020).
+#   The NUKE side was read from nuke-build/nuke at 8.0.0, 9.0.4 and 10.1.0 (source/Nuke.Components; the
+#   members below are the same in all three). The components rules rewrite only a build that still names
+#   Nuke.Components (a using, or a qualified name), or one 1.19 - 1.21 migrated (`using Tamp.Components;`
+#   under the marker those versions wrote, which this version replaces). Afterwards, while a marker of these
+#   rules is left in the build, only what is unambiguous is marked again, to the same text: an explicit
+#   `T I.X`, a read through the interface, and a member that still carries its marker. A public member that
+#   merely has a hook's name is by then the build's own. A build with neither is not touched.
+#   A type the build declares itself under one of these names (vendored components) is the build's own:
+#   it is not renamed, followed or marked, and components.unshipped does not fire on it.
+#   package / namespace        the tool-agnostic shapes and the IHaz* contracts
+#   bodies                     the package of dotnet bodies. {N} is the major `tool` uses (--package-major),
+#                              or the nearest of `majors` when that one has no components package.
+#                              `since` is the Tamp version each major's package first shipped in: asked
+#                              for with an older --tamp-version, the marker says the reference won't restore
+#   interfaces.<NUKE name>     an interface Tamp ships a counterpart for:
+#     to             what a base-list entry becomes. Everywhere else (explicit implementations, casts,
+#                    From<I>()) the NUKE name stays: in Tamp it names the shape that declares the members
+#     inherits       NUKE's base interfaces
+#     tamp_inherits  the Tamp shape's base interfaces, when they differ. The build keeps implementing the
+#                    difference: it is added to the base list, of a class or of an interface of the build's own
+#     members        what the Tamp shape declares itself; `target` and `plan` are two of them
+#     call / sets    the Tamp verb `to`'s plan returns, and what that plan sets
+#     supply         members NUKE defaults and Tamp leaves abstract -> {type, declaration, was, note?}: the
+#                    declaration is generated on a build class that has no such member and no interface of
+#                    its own that overrides the default, `was` is NUKE's default and `note` what to check
+#     hooks          NUKE members with no Tamp member -> {was, advice?}. The marker says what the member
+#                    did and names `plan`; `advice` replaces the standard "implement the plan" sentence
+#   unshipped.<NUKE name>      a components.unshipped interface: {inherits, hooks: {member: {target, call}}},
+#                              where the member configured `call` in the interface's `target`
+#
 # gaps: NUKE surface with no Tamp equivalent, surfaced by the inventory before any rewrite.
 
 version: "0.2"
@@ -58,7 +94,10 @@ handlers:
   build-project: "Rewrite the NUKE build project in place: drop Nuke.* references and Nuke* properties, add Tamp.Core plus one package per wrapper family the build uses; keep everything else."
   secret-field: "`[Secret] [Parameter] readonly string X;` -> `[Secret] readonly Secret X;`; uses that need the value become `X.Reveal()` (marked)."
   from-path: "`[PathExecutable] readonly Tool X;` -> `[FromPath(\"<name>\")] readonly Tool X;`; name = the attribute's argument, else the field name lower-cased."
-  components-namespace: "Map `Nuke.Components.<I>` to `Tamp.Components.<I>` for the interfaces Tamp.Components ships; others are marked."
+  components-namespace: "`using Nuke.Components;` -> `using Tamp.Components;` (an alias is kept), plus the Tamp.Components package. A written-out `Nuke.Components.I` is requalified for an interface Tamp ships and marked otherwise."
+  component-bodies: "In a base list, NUKE's IRestore / ICompile / ITest / IPack become `components.interfaces.<I>.to` (the IDotNet* bodies), with the bodies package and its using. Shipped interfaces the class implemented only through NUKE's inheritance (ITest's IHazArtifacts, an unshipped IPublish's IPack and ITest) are added to the base list."
+  component-contracts: "For each `supply` member of an interface the class implements, directly or through another component: generate the declaration when the class has no such member; forward to the build's own member when it has one that can't implement the interface (a field, or not public); mark it when its type differs. A public property of the right type is left alone."
+  component-target-override: "`Target I.X => ...` on a build class, where X is the component's target, becomes `[OverridesComponent] public Target X => ...`; a public `Target X` gets the attribute. A body that calls Inherit is left as written under a manual marker: Tamp has no Inherit, and the override would replace what Inherit kept."
 
 namespaces:
   Nuke.Common: Tamp
@@ -128,7 +167,7 @@ rules:
   - id: boilerplate.configure-delegate
     category: boilerplate
     tier: manual
-    nuke: "Configure<DotNetPackSettings> PackSettings => _ => _.SetX(...)"
+    nuke: "Configure<DotNetPackSettings> Defaults => _ => _.SetX(...) (a settings delegate of the build's own; a component's hook is components.members)"
     tamp: null
     match: { kind: identifier, names: [Configure] }
     marker: "NUKE's Configure<T> settings delegate has no Tamp type. Inline the setters into the DotNet.X(s => ...) call, or keep a helper method that takes and returns Tamp's settings type."
@@ -477,19 +516,165 @@ rules:
   - id: components.interfaces
     category: components
     tier: assisted
-    nuke: "class Build : NukeBuild, ICompile, ITest, IPack (Nuke.Components)"
-    tamp: "class Build : TampBuild, ICompile, ITest, IPack (Tamp.Components)"
+    nuke: "using Nuke.Components;"
+    tamp: "using Tamp.Components; (+ using Tamp.Components.NetCli.V<N>; when the build implements IRestore / ICompile / ITest / IPack)"
     match: { kind: using, namespace: Nuke.Components }
     rewrite: { kind: handler, name: components-namespace }
-    marker: "Tamp.Components' interfaces mirror NUKE's but their members differ; check each overridden or configured member."
+    marker: "Tamp.Components keeps NUKE's interface names, but IRestore / ICompile / ITest / IPack are abstract shapes here (a target and a *Plan()); the dotnet bodies are IDotNet* in Tamp.Components.NetCli.V{N}. A member NUKE's interfaces have and Tamp's lack is marked where the build declares it, and where it reads it through the interface by name: From<I>(), a cast, a variable declared as the interface, nameof, or the bare name inside an interface that extends the component. A read through a value whose type the code doesn't spell out isn't found."
     verify: [Tamp.Components.IHazSolution, Tamp.Components.IHazConfiguration, Tamp.Components.IHazArtifacts, Tamp.Components.IRestore, Tamp.Components.ICompile, Tamp.Components.ITest, Tamp.Components.IPack]
+  - id: components.dotnet-bodies
+    category: components
+    tier: assisted
+    nuke: "class Build : NukeBuild, IRestore, ICompile, ITest, IPack"
+    tamp: "class Build : TampBuild, IDotNetRestore, IDotNetCompile, IDotNetTest, IDotNetPack (Tamp.Components.NetCli.V<N>)"
+    match: { kind: base_type, names: [IRestore, ICompile, ITest, IPack] }
+    rewrite: { kind: handler, name: component-bodies }
+    marker: "NUKE's interface carried the dotnet body; in Tamp the same name is an abstract shape and the body is the IDotNet* interface. Explicit implementations, casts and From<I>() keep the shape's name. The bodies are Tamp's, not NUKE's: compare what each target runs."
+    verify: [Tamp.Components.NetCli.V10.IDotNetRestore, Tamp.Components.NetCli.V10.IDotNetCompile, Tamp.Components.NetCli.V10.IDotNetTest, Tamp.Components.NetCli.V10.IDotNetPack]
+  - id: components.haz-members
+    category: components
+    tier: assisted
+    nuke: "IHazSolution.Solution / IHazConfiguration.Configuration / IHazArtifacts.ArtifactsDirectory as default interface members"
+    tamp: "the same members, abstract: the build class declares them"
+    match: { kind: base_type, names: [IHazSolution, IHazConfiguration, IHazArtifacts] }
+    rewrite: { kind: handler, name: component-contracts }
+    marker: "NUKE defaults this member on the interface; Tamp's is abstract (ADR 0020), so the build declares it."
+    verify: [Tamp.Components.IHazSolution.Solution, Tamp.Components.IHazConfiguration.Configuration, Tamp.Components.IHazArtifacts.ArtifactsDirectory, Tamp.SolutionAttribute, Tamp.ParameterAttribute, Tamp.TampBuild.RootDirectory, Tamp.TampBuild.IsLocalBuild]
+  - id: components.target-override
+    category: components
+    tier: assisted
+    nuke: "Target IPack.Pack => _ => _ ... (a component target reimplemented on the build)"
+    tamp: "[OverridesComponent] public Target Pack => _ => _ ..."
+    match: { kind: component_member }
+    rewrite: { kind: handler, name: component-target-override }
+    marker: "In Tamp a Target of the same name on the build class overrides the component's target (class precedence, ADR 0020); [OverridesComponent] records that it is deliberate. It replaces the whole target, dependencies included, as reimplementing it did in NUKE."
+    verify: [Tamp.OverridesComponentAttribute]
+  - id: components.members
+    category: components
+    tier: manual
+    nuke: "Configure<DotNetBuildSettings> CompileSettings, ITest.TestProjects, From<IPack>().PackagesDirectory, ((ITest)this).TestResultDirectory, ..."
+    tamp: null
+    match: { kind: component_member }
+    marker: "Tamp's component has no such member."
   - id: components.unshipped
     category: components
     tier: manual
-    nuke: "IPublish, IReportCoverage, IReportTestCount, ISignPackages, IHazGitVersion, IHazGitRepository, IHazChangelog, IHazNerdbankGitVersioning"
+    nuke: "IPublish, IReportCoverage, IReportIssues, IReportDuplicates, IHazReports, ISignPackages, ICreateGitHubRelease, IGlobalTool, IHazGitVersion, IHazGitRepository, IHazChangelog, IHazNerdbankGitVersioning, IHazTwitterCredentials"
     tamp: null
-    match: { kind: identifier, names: [IPublish, IReportCoverage, IReportTestCount, IReportIssues, ISignPackages, IHazGitVersion, IHazGitRepository, IHazChangelog, IHazNerdbankGitVersioning, IHazTwitterCredentials, IReportDuplicates] }
+    match: { kind: identifier, names: [IPublish, IReportCoverage, IReportTestCount, IReportIssues, ISignPackages, IHazGitVersion, IHazGitRepository, IHazChangelog, IHazNerdbankGitVersioning, IHazTwitterCredentials, IReportDuplicates, IHazReports, ICreateGitHubRelease, IGlobalTool] }
     marker: "Tamp.Components doesn't ship this component. Write its targets out on the build class."
+
+components:
+  package: Tamp.Components
+  namespace: Tamp.Components
+  bodies:
+    package: Tamp.Components.NetCli.V{N}
+    namespace: Tamp.Components.NetCli.V{N}
+    majors: [10, 11]
+    since: { 10: "1.17.0", 11: "1.21.0" }
+    tool: dotnet
+  interfaces:
+    IHazSolution:
+      to: IHazSolution
+      members: [Solution]
+      supply:
+        Solution:
+          type: Solution
+          declaration: "[Solution] public Solution Solution { get; private set; } = null!;"
+          was: "the injected solution"
+          note: "If .nuke/parameters.json names the solution, pass that path: [Solution(\"<path>\")]."
+    IHazConfiguration:
+      to: IHazConfiguration
+      members: [Configuration]
+      supply:
+        Configuration:
+          type: Configuration
+          declaration: "[Parameter] public Configuration Configuration { get; private set; } = IsLocalBuild ? Configuration.Debug : Configuration.Release;"
+          was: "a parameter that is Debug on a local build and Release on a server build"
+    IHazArtifacts:
+      to: IHazArtifacts
+      members: [ArtifactsDirectory]
+      supply:
+        ArtifactsDirectory:
+          type: AbsolutePath
+          declaration: "public AbsolutePath ArtifactsDirectory => RootDirectory / \"artifacts\";"
+          was: "RootDirectory / \"artifacts\""
+    IRestore:
+      to: IDotNetRestore
+      inherits: [IHazSolution]
+      members: [Restore, RestorePlan]
+      target: Restore
+      plan: RestorePlan
+      call: DotNet.Restore
+      sets: "the solution"
+      hooks:
+        RestoreSettings: { was: "It added settings to NUKE's dotnet restore call." }
+        RestoreSettingsBase: { was: "It was NUKE's own settings for dotnet restore: the solution, and --ignore-failed-sources from the IgnoreFailedSources parameter." }
+        IgnoreFailedSources: { was: "It was a parameter that passed --ignore-failed-sources to dotnet restore." }
+    ICompile:
+      to: IDotNetCompile
+      inherits: [IRestore, IHazConfiguration]
+      members: [Compile, CompilePlan]
+      target: Compile
+      plan: CompilePlan
+      call: DotNet.Build
+      sets: "the solution, the configuration, --no-restore"
+      hooks:
+        CompileSettings: { was: "It added settings to NUKE's dotnet build call." }
+        CompileSettingsBase: { was: "It was NUKE's own settings for dotnet build: the solution, the configuration, ContinuousIntegrationBuild on a server build, and the version and repository properties from the IHazGitVersion / IHazGitRepository components." }
+        PublishSettings: &publish { was: "NUKE's Compile also ran dotnet publish, once per PublishConfigurations entry, and this configured it.", advice: "Tamp's Compile runs dotnet build only: `ICompile.CompilePlan()` returns one plan. If the build publishes, add a target that DependsOn(nameof(ICompile.Compile)) and returns a DotNet.Publish(s => ...) plan per project and framework, with these settings." }
+        PublishSettingsBase: *publish
+        PublishConfigurations: *publish
+        PublishDegreeOfParallelism: *publish
+    ITest:
+      to: IDotNetTest
+      inherits: [ICompile, IHazArtifacts]
+      tamp_inherits: [ICompile]
+      members: [Test, TestPlan]
+      target: Test
+      plan: TestPlan
+      call: DotNet.Test
+      sets: "the solution, the configuration, --no-build, --blame-crash, a trx logger, the XPlat Code Coverage collector and the results directory"
+      hooks:
+        TestSettings: { was: "It added settings to NUKE's dotnet test calls." }
+        TestSettingsBase: { was: "It was NUKE's own settings for dotnet test: the configuration, --no-build, the results directory, and coverlet coverage on a server build." }
+        TestProjectSettings: { was: "It added per-project settings to NUKE's dotnet test calls." }
+        TestProjectSettingsBase: { was: "It was NUKE's own per-project settings for dotnet test: the project, a trx logger named after it, and the CI host's logger." }
+        TestProjects: { was: "It named the projects NUKE's Test ran dotnet test on, one call each (NUKE leaves it abstract, so every ITest build declares it).", advice: "IDotNetTest runs dotnet test once, on the solution. To test these projects only, implement `CommandPlan ITest.TestPlan()` on the build class when there is one, or declare `[OverridesComponent] public Target Test` and return a DotNet.Test(s => ...) plan per project from its Executes. Otherwise delete the member." }
+        TestResultDirectory: { was: "It was where NUKE's Test wrote results: ArtifactsDirectory / \"test-results\".", advice: "IDotNetTest writes them to RootDirectory / \"artifacts\" / \"test-results\" and has no member for it. Read that path directly; to change it, implement `CommandPlan ITest.TestPlan()` on the build class and return DotNet.Test(s => ...) with SetResultsDirectory, restating the rest of IDotNetTest's plan." }
+        TestDegreeOfParallelism: { was: "It was how many of NUKE's per-project dotnet test calls ran at once.", advice: "IDotNetTest runs dotnet test once, on the solution (`ITest.TestPlan()` returns one plan), so there is nothing to parallelise: delete the member." }
+        ReportTestResults: &report { was: "NUKE's Test called it afterwards to publish the trx results to the CI host and add the counts to the build summary.", advice: "Tamp's Test target runs `ITest.TestPlan()` and nothing after it. Delete the member, or do the reporting in a target that is TriggeredBy(nameof(ITest.Test))." }
+        ReportTestCount: *report
+    IPack:
+      to: IDotNetPack
+      inherits: [ICompile, IHazArtifacts]
+      members: [Pack, PackPlan]
+      target: Pack
+      plan: PackPlan
+      call: DotNet.Pack
+      sets: "the solution, the configuration, --no-build, the output directory, and Version from PACKAGE_VERSION"
+      hooks:
+        PackSettings: { was: "It added settings to NUKE's dotnet pack call." }
+        PackSettingsBase: { was: "It was NUKE's own settings for dotnet pack: the solution, the configuration, --no-build, PackagesDirectory as the output, and the version, repository and release-notes properties from the IHazGitVersion / IHazGitRepository / IHazChangelog components." }
+        PackagesDirectory: { was: "It was where NUKE's Pack wrote packages: ArtifactsDirectory / \"packages\".", advice: "IDotNetPack writes them to ArtifactsDirectory and has no member for it. Read ArtifactsDirectory instead; to keep the subdirectory, implement `CommandPlan IPack.PackPlan()` on the build class and return DotNet.Pack(s => ...) with SetOutput, restating the rest of IDotNetPack's plan." }
+  unshipped:
+    IPublish:
+      inherits: [IPack, ITest]
+      hooks:
+        PushSettings: { target: Publish, call: "its DotNet.NuGetPush(s => ...) call" }
+        PackagePushSettings: { target: Publish, call: "its DotNet.NuGetPush(s => ...) call" }
+    IReportCoverage:
+      inherits: [ITest, IHazReports, IHazGitRepository]
+      hooks:
+        ReportGeneratorSettings: { target: ReportCoverage, call: "its ReportGenerator.Run(s => ...) call (Tamp.ReportGenerator.V5)" }
+        CodecovSettings: { target: ReportCoverage, call: "its Codecov upload" }
+    IReportIssues:
+      inherits: [IRestore, IHazReports]
+      hooks:
+        InspectCodeSettings: { target: ReportIssues, call: "its ReSharper inspectcode run" }
+    IReportDuplicates: { inherits: [IHazReports, IHazSolution] }
+    IHazReports: { inherits: [IHazArtifacts] }
+    ICreateGitHubRelease: { inherits: [IHazGitRepository, IHazChangelog] }
 
 tools:
   dotnet:
@@ -680,7 +865,7 @@ gaps:
     - { id: gap.partition, feature: "[Partition] / partitioned parallelism", status: none, note: "biggest hard gap; run serially or shard outside Tamp (target_dsl.partition)" }
     - { id: gap.git-repository, feature: "[GitRepository] injection", status: covered, tamp: "[GitRepository] (Branch / Commit / RemoteUrl)", note: "NUKE's richer members aren't there (injection.git-repository)" }
     - { id: gap.ci-generation, feature: "CI configuration generation ([GitHubActions] etc.)", status: none, note: "keep the existing pipeline file (boilerplate.ci-generation)" }
-    - { id: gap.components, feature: "Nuke.Components", status: covered, tamp: "Tamp.Components (ADR 0020)", note: "IHazSolution/IHazConfiguration/IHazArtifacts/IRestore/ICompile/ITest/IPack ship; the rest are components.unshipped" }
+    - { id: gap.components, feature: "Nuke.Components", status: covered, tamp: "Tamp.Components (ADR 0020)", note: "IHazSolution/IHazConfiguration/IHazArtifacts ship with abstract members (components.haz-members); IRestore/ICompile/ITest/IPack ship as abstract shapes whose dotnet bodies are IDotNet* (components.dotnet-bodies); their settings hooks have no Tamp member (components.members); the rest are components.unshipped" }
     - { id: gap.logging, feature: "Serilog Log.*", status: covered, tamp: "per-target captured console output", note: "logging.serilog" }
     - { id: gap.setup-wizard, feature: "nuke :setup wizard", status: covered, tamp: "tamp init (non-interactive)" }
 
