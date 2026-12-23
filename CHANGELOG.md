@@ -385,7 +385,7 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
   - `.When(...)`, `.Base()` and `.DependsOnContext<T>()` on a target; `ForEach` and `ForEachLazy` on a sequence; `BuildProjectDirectory` and its siblings.
   - `new Target X` in an interface that inherits an `X`. It compiles, and then Tamp stops every run with "Ambiguous component target".
   - A component member read through a value whose type the code doesn't state.
-  - A target whose bodies run in another order than NUKE's when one of them is added by a helper method.
+  - With a `--tamp-version` below 1.22.0, a target whose bodies run in another order than NUKE's when one of them is added by a helper method.
 
   A member of your own named like one of NUKE's (`FailedTargets`, for example) no longer gets a marker. An `#if` branch that isn't active is still not migrated, but a warning now gives its file and line. A run on a finished build says that it is already migrated instead of asking whether it is a NUKE 8+ build.
 
@@ -514,7 +514,7 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
 
   The error itself now names the target that has the problem and, for a component's target, what to write. What `Tamp.Core` accepts has not changed.
 
-- **`tamp migrate nuke` marks a target whose bodies Tamp runs in another order** ([#280](https://github.com/tamp-build/tamp/issues/280)). Tamp runs a target's plain code first, then its async code, then the commands its bodies return. So `.Executes(() => DotNetBuild(...)).Executes(() => { ... })` ran the code before the build after a migration, with nothing said. The marker says how to keep NUKE's order: one body, or two targets with a `DependsOn`. A `Produces` that is plainly outside the repository root is marked too, because Tamp records nothing for it. **If you have already migrated**, look for targets with more than one `Executes`.
+- **`tamp migrate nuke` marks a `Produces` that is plainly outside the repository root** ([#280](https://github.com/tamp-build/tamp/issues/280)), because Tamp records nothing for it. With a `--tamp-version` below 1.22.0 it also marks a target whose bodies that Tamp runs in another order than NUKE did (`target_dsl.executes-order`); from 1.22.0 on the order is NUKE's (see "Changed" below). **If you migrated a build with an earlier version**, look at the `Produces` calls yourself.
 - **`tamp migrate nuke`: markers that were wrong or missing** ([#282](https://github.com/tamp-build/tamp/issues/282)).
 
   - **A `[Parameter]` that Tamp doesn't bind is marked.** Tamp ignores one on an interface, a static one, one without a setter, and a private one in a base class: its switch is an unknown argument and its variable has no effect. The marker says to declare it on the build class.
@@ -599,6 +599,15 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
   On [NSwag's build](docs/nuke-migration/dogfood-nswag.md): 118 errors, 59 under a marker, 7 flagged at a declaration, 52 unflagged (45 of them in the CI-generation file). The hand count had the same 118.
 
 ### Changed
+
+- **The `Executes` bodies of a target now run in the order they are written** ([#280](https://github.com/tamp-build/tamp/issues/280)), as the documentation always said and as NUKE does. Before, all code ran first, then async code, then the commands that bodies return. So `.Executes(() => DotNet.Publish(...)).Executes(() => ZipOutput())` made the zip before there was any output. Now a body, and every command it returns, finishes before the next body starts. The same goes for `OnFailureOf` handlers.
+
+  **If your build has a target with more than one `Executes`, and one that returns a command or is async comes before one that is plain code, that target now runs in another order.** The same goes for a body that returns a command before an async one that is only code, and for an async body that returns a command before one that returns it directly. Targets with one `Executes`, or whose bodies are all of one kind, run as before.
+
+  - If you relied on the old order, for example with code that creates a folder for a command above it, move that `Executes` above the command.
+  - Code below a command no longer runs when the command fails or is blocked. It used to run first, so it always ran. Set `FailureMode.Continue` on the target if it must run after a failure, or put cleanup in a target with `AssuredAfterFailure()`.
+  - If you put `ProcessRunner.Run(...)` into a code body only to get the right order, you can return the command again, and `--dry-run` shows it.
+  - `--dry-run` lists commands in the new order as well. Its `[not shown]` line for an async body is now at the place of that body, not at the end of the target. Where an unmet `Requires` keeps one command from being built, the commands of the bodies after it are listed too.
 
 - **The migrated build project now carries its `boilerplate.build-project` marker as an XML comment** above its package references, where before the marker existed only in the report. `--verify` ties an unresolved `using` of a package NUKE brought in transitively to it, and it is reported on every run until the comment is deleted. Deleting it is how the marker is resolved; it is not written back.
 

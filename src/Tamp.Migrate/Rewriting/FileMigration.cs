@@ -1213,11 +1213,15 @@ internal sealed partial class FileMigration
     // (--tamp-version): the rewrite is the same, and the site is marked rather than counted as applied.
     private bool MarkedForOlderTamp(SyntaxNode node, MappingRule rule, string name)
     {
-        if (rule.Since is not { } since || _options.TampVersion is not { } pinned) return false;
+        if (rule.Since is not { } since || !IsForOlderTamp(since)) return false;
         if (since.Names.Count > 0 && !since.Names.Contains(name)) return false;
-        if (!TryVersion(pinned, out var has) || !TryVersion(since.Version, out var needs) || has >= needs) return false;
         Mark(node, rule.Id, Outcome.Assisted, since.Marker);
         return true;
+    }
+
+    private bool IsForOlderTamp(RuleSince since)
+    {
+        return _options.TampVersion is { } pinned && TryVersion(pinned, out var has) && TryVersion(since.Version, out var needs) && has < needs;
 
         static bool TryVersion(string text, out Version version) =>
             Version.TryParse(text.Split('-', '+')[0], out version!);
