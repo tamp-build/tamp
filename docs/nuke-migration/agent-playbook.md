@@ -1,40 +1,121 @@
 ---
 title: NUKE migration agent playbook
-description: The loop an agent follows after `tamp migrate nuke` to take a migrated build to green.
+description: The loop an agent follows after `tamp migrate nuke` to take a migrated build to green, when to stop and ask, and what never to do.
 ---
 
 # NUKE migration agent playbook
 
-You are finishing a migration that `tamp migrate nuke` started. The rewriter converted what it could and left a `// TAMP-MIGRATE(<rule-id>): …` marker at everything else. Your job is to resolve every marker. You need this page, the [mapping reference](mapping-reference.md), and a way to compile and list the build.
+You are finishing a migration that `tamp migrate nuke` started. The rewriter converted what it could and left a `// TAMP-MIGRATE(<rule-id>): …` marker at what it could not. You need this page, the [mapping reference](mapping-reference.md) and the tools below. Read this page to the end before you edit anything.
 
-## Before you start
+**No markers and a clean compile is the halfway point, not the end.** Some code compiles, carries no marker and is still wrong when it runs. [Phase 3](#phase-3-run-it) is where you find it.
 
-1. The rewriter has run and its output is committed. If not: `tamp migrate nuke --verify`, then commit.
-2. Read `tamp-migration.md` once.
-3. Commit after every step below, so each one can be reviewed and undone.
+## Tools
 
-## The loop
+| To learn | MCP (`tamp mcp`) | Command line |
+|---|---|---|
+| markers left | `migration_status` | search `build/` for `TAMP-MIGRATE(`, the `.csproj` included |
+| compiler errors, and which marker explains each | `compile_diagnostics` | `tamp migrate nuke --dry-run --verify --allow-dirty` |
+| Tamp's targets and edges | `migration_status` (parity), `list_targets` | `dotnet run --project build -- --list-tree`, or `--list --format=json` for every kind of edge |
+| what one target would do | `plan` | `dotnet run --project build -- <Target> --plan` |
 
-1. **Status.** Call `migration_status` (or search `build/` for `TAMP-MIGRATE(`). No markers left: go to *Done when*.
-2. **Pick one marker.** Take them from the top of the file down. If unflagged errors exist, take those first.
-3. **Resolve it.** Find the rule id in the mapping reference, do what its row says, and delete the marker.
-4. **Compile.** Call `compile_diagnostics` (or `tamp migrate nuke --dry-run --verify`). The unflagged count must stay 0. If it went up, your change broke something: fix it before the next marker.
-5. **Check the graph.** `migration_status` reports parity; from the CLI, compare `tamp --list-tree` with NUKE's targets.
-6. Commit. Repeat.
+If `compile_diagnostics` is missing, your Tamp predates it: use the command line.
+
+`incomplete` and `not-compiled` (exit code 5) are not a pass. Fix the syntax error or the restore first.
+
+## Phase 1: record what NUKE does
+
+Do this before you edit. Afterwards there is nothing to compare with.
+
+1. Commit the rewriter's output. `tamp-migration.md` is overwritten by every later run, so the committed copy is the only record of the first one.
+2. In a **separate clone at the commit before the migration**, run NUKE's own `./build.sh --help` and save the target list with its dependencies. The recorded graph in `tamp-migration.json` does not include targets a component brought in, and those are often most of the build.
+3. In that clone, run the safe targets (restore, compile, test) and save the command lines NUKE prints. They are the specification for your plans.
+4. Search the CI files for `build.sh`, `build.cmd` and `nuke`. Write down every target, argument and environment variable they pass. The rewriter does not read CI files and does not mark them.
+
+If the NUKE build no longer runs, say so in your report and read the graph from the source.
+
+## Phase 2: resolve the markers
+
+Work by **target, not top to bottom**. Markers on usings and on the class describe what the rest of the file still uses, so they are resolved last.
+
+1. Members the build must supply: `components.haz-members`.
+2. One target at a time, with every marker that belongs to it: its settings hook (`CompileSettings`, `PackSettings`, …), its override, the calls in its body.
+3. Targets of components Tamp does not ship: `components.unshipped`.
+4. The default target: `boilerplate.entrypoint-default`.
+5. The class: remove the unshipped interfaces from the base list.
+6. The usings, then the build project.
+
+For each step:
+
+1. Find the rule id in the mapping reference and do what its row and the marker say.
+2. Delete the marker once what it flags is settled. A marker that only asks you to confirm something is settled when you have checked it.
+3. Compile. Errors should fall and unflagged errors must stay at 0. If a new unflagged error appears, fix it before you go on.
+4. Commit, with the rule id and the decision in the message.
+
+The graph cannot be checked in this phase: Tamp has no graph to show until the build compiles.
+
+### Components: restate the whole behaviour
+
+Implementing `CommandPlan ICompile.CompilePlan()` (or `RestorePlan`, `TestPlan`, `PackPlan`) replaces the plan completely. Three sources go into it:
+
+- what the marker says Tamp's `IDotNet*` plan sets;
+- what the build's settings hook set;
+- what NUKE's component set by itself. This is in NUKE's command line from phase 1, or in `https://github.com/nuke-build/nuke/blob/<nuke-version>/source/Nuke.Components/<Interface>.cs`.
+
+The third is easy to miss. `components.unshipped` says "write its targets out", but some of those interfaces have no target: `IHazGitRepository` made NUKE pass `RepositoryUrl` to build and pack. Removing the interface without restating that changes the package and nothing reports it.
+
+If a setting has no setter in Tamp, pass the MSBuild property with `.SetProperty("Name", "value")`.
+
+### Traps that compile
+
+The first three can be in code the rewriter recorded as *applied*, with no marker. Search for them in every build.
+
+| You see | What happens | Write |
+|---|---|---|
+| `.DependsOn(((ICompile)this).Compile)`, `.DependsOn(From<IPack>().Pack)` (also `Before`, `After`, `Triggers`, `TriggeredBy`) | every run stops at start-up: "expects a simple target reference" | `.DependsOn(nameof(ICompile.Compile))` |
+| `.Produces(ArtifactsDirectory / "*.nupkg")` | an absolute path matches nothing: the target records no outputs | a glob relative to the root: `.Produces("artifacts/*.nupkg")` |
+| a command and code chained: `.Executes(() => DotNet.Pack(…)).Executes(() => { … })` | all code bodies of a target run **before** any returned plan, whatever order they are written in | one body: `.Executes(() => { ProcessRunner.Run(DotNet.Pack(…)); … })` |
+| `DotNet.Build(…);` as a statement in a body | the command never runs (TAMP001) | return the plan, or `ProcessRunner.Run(…)` |
+| `[NuGetPackage("X")]` for a NUKE `PackageDownload` | works only if `X` is a .NET tool package; `ReportGenerator` is not, `dotnet-reportgenerator-globaltool` is | the tool package, with `ExecutableName` if the command has another name |
+| `[Secret]` for a NUKE secret parameter | it is read from the environment only, never from the command line; `NuGetApiKey` becomes `NU_GET_API_KEY` | `[Secret(EnvironmentVariable = "NUGET_API_KEY")]`, and change how CI passes it |
+| `[Parameter]` with a name like `NuGetSource` | the option becomes `--nu-get-source` | `[Parameter(Name = "nuget-source")]` |
+
+## Phase 3: run it
+
+1. Build the project and read the `TAMP…` warnings. `--verify` counts errors only.
+2. `--list-tree`. If it throws, look at the first trap.
+3. Compare with the NUKE list from phase 1: every target, every dependency. Use `--list --format=json` for `Before`, `After` and `Triggers`.
+4. Run the safe targets in dependency order and compare each command line with NUKE's (`--events build.ndjson` records them as `tool.invoked`). Every difference is either fixed or written down.
+5. Check that what a target `Produces` shows up in `outputs` of its `target.finished` event.
+6. Do **not** run targets that publish, deploy, sign with a real key or delete. Look at them with `--plan`. A NuGet push can be tested against an empty local folder as the source, with a made-up key.
+
+### Reading parity
+
+`migration_status` parity is evidence, not the goal. **For a build that uses components, a finished migration can report `different`**: component targets were never in NUKE's recorded graph, so `Restore`, `Compile` and `Test` are listed as `extra-in-tamp`, an edge that came from `.Inherit<T>()` is listed as extra, and so is the `Default` target the entry-point marker told you to add. In the same way, `match` is not proof when the result says that some edges or component targets could not be compared. Read `caveats`, and settle each difference against NUKE's own list. Never remove a target or an edge just to make parity say `match`.
 
 ## Done when
 
-- no marker is left,
-- the build compiles,
-- the target graph matches NUKE's.
+- no marker is left, in the `.csproj` either;
+- the compile is `clean`;
+- every NUKE target exists with the same dependencies and order, and you can explain each extra one;
+- the safe targets ran, and their commands match NUKE's or the difference is written down;
+- your report lists the behaviour that changed, the targets you did not run, and what CI still needs.
 
 ## Stop and ask a human
 
-- A tool family with no Tamp wrapper (mapping reference §8.1).
-- CI generation (`[GitHubActions]` and similar).
-- `[Partition]`.
+Leave the marker in place, say what is missing, and carry on with the others.
+
+- **A tool family with no Tamp wrapper** (mapping reference §8.1). Calling it through a `Tool` field or dropping it is the owner's decision.
+- **CI.** Generation attributes (`[GitHubActions]` and similar) and any workflow that calls NUKE's scripts. Propose the edit: the script name, the .NET 10 SDK, and secrets as environment variables.
+- **`[Partition]`, if the build really is partitioned**: a `[Partition]` attribute, or `--partition` in CI. If neither exists, NUKE ran one partition with everything in it, and `Partition.GetCurrent(x)` is just `x`.
+- **A release path you cannot reproduce exactly**: signing, versioning, what is pushed and where.
+- **Deleting NUKE's leftovers** (`build.sh`, `build.cmd`, `build.ps1`, `.nuke/`). They are in the report, not in a marker. CI may still call them.
+
+For other behaviour with no exact equivalent, choose the closest, say so in a comment at the code, and put it in your report. Two that come up often: Tamp does not expose which targets were invoked, so work that was conditional on `InvokedTargets` becomes unconditional or a parameter; and Tamp checks `Requires` when it reaches the target, where NUKE checks before anything runs.
 
 ## Never
 
-- Never delete a marker without resolving what it flags.
-- Never make an error go away by deleting the call that causes it.
+- Never delete a marker without settling what it flags.
+- Never make an error go away by deleting the call. A setting may be dropped only when you can show it had no effect in NUKE; say why in the commit.
+- Never leave a placeholder that compiles (an empty target, a stub, a `#pragma`) where the original did something.
+- Never run `tamp migrate nuke` **without `--dry-run`** once you have started. A second rewrite can put markers back on code you have finished and remove usings from under their markers.
+- Never publish, push or deploy to test the build.
