@@ -18,7 +18,7 @@
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>tamp-migrate</ToolCommandName>
     <RollForward>Major</RollForward>
-    <Description>Preview. Migrates a NUKE 8+ build to Tamp (ADR 0021); run it as `tamp migrate nuke`. A syntactic Roslyn rewrite that applies the auto-tier rows of the NUKE-to-Tamp mapping, leaves a // TAMP-MIGRATE(rule-id) marker at every site it won't touch, and writes a coverage report. It never compiles or restores the NUKE build.</Description>
+    <Description>Preview. Migrates a NUKE 8+ build to Tamp (ADR 0021); run it as `tamp migrate nuke`. A syntactic Roslyn rewrite that applies the auto-tier rows of the NUKE-to-Tamp mapping, leaves a // TAMP-MIGRATE(rule-id) marker at every site it won't touch, and writes a coverage report. It never compiles or restores the NUKE build. With --verify it compiles the migrated build (dotnet build) and reports the compiler errors no marker accounts for; exit code 4 when there are any.</Description>
   </PropertyGroup>
 
   <ItemGroup>
@@ -35,6 +35,18 @@
   <!-- tamp init's bootstrap, one copy: a migrated build gets exactly the scaffold a new one does. -->
   <ItemGroup>
     <Compile Include="..\Tamp.Cli\Scaffold\Templates\BootstrapFiles.cs" Link="Scaffold\BootstrapFiles.cs" />
+  </ItemGroup>
+
+  <!--
+    The verify option (tamp-build/tamp#198): the probe is a source generator handed to the compile of the migrated
+    build, where it reports every compiler error at every stage (csc alone stops at declaration errors). It
+    loads into the compiler, not into this tool, so it is built here and embedded as bytes: nothing extra in the
+    tool package, and `dotnet run` / the tests get the same copy the packed tool does.
+  -->
+  <ItemGroup>
+    <ProjectReference Include="..\Tamp.Migrate.Probe\Tamp.Migrate.Probe.csproj" PrivateAssets="all" ReferenceOutputAssembly="false" />
+    <EmbeddedResource Include="..\Tamp.Migrate.Probe\bin\$(Configuration)\netstandard2.0\Tamp.Migrate.Probe.dll"
+                      LogicalName="Tamp.Migrate.Probe.dll" Visible="false" />
   </ItemGroup>
 
   <!-- The mapping is embedded, so a given tool version always applies the mapping it was tested with. -->

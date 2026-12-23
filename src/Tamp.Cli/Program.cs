@@ -128,7 +128,7 @@ internal static class Program
         Console.WriteLine("USAGE:");
         Console.WriteLine("  dotnet tamp init [--solution <path>] [--dry-run]    scaffold Build.cs into the current dir");
         Console.WriteLine("  dotnet tamp mcp                                     start the MCP control-surface server (stdio)");
-        Console.WriteLine("  dotnet tamp migrate nuke [--dry-run] [...]          convert a NUKE build to Tamp (preview; runs Tamp.Migrate)");
+        Console.WriteLine("  dotnet tamp migrate nuke [--dry-run] [--verify]     convert a NUKE build to Tamp (preview; runs Tamp.Migrate)");
         Console.WriteLine("  dotnet tamp <target> [--dry-run | --plan | --list | --list-tree] [--<param> <value>]");
         Console.WriteLine("  dotnet tamp --version | --help");
         Console.WriteLine();

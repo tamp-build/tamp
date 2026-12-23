@@ -32,6 +32,7 @@
     <Project Path="src/Tamp.Components.NetCli.V10/Tamp.Components.NetCli.V10.csproj" />
     <Project Path="src/Tamp.Components.NetCli.V11/Tamp.Components.NetCli.V11.csproj" />
     <Project Path="src/Tamp.Migrate/Tamp.Migrate.csproj" />
+    <Project Path="src/Tamp.Migrate.Probe/Tamp.Migrate.Probe.csproj" />
   </Folder>
   <Folder Name="/build/">
     <Project Path="build/Build.csproj" />

@@ -8,6 +8,24 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
 
 ## [Unreleased]
 
+### Added
+
+- **`tamp migrate nuke --verify` compiles the migrated build and reports the errors no marker accounts for** ([#198](https://github.com/tamp-build/tamp/issues/198), part of [#58](https://github.com/tamp-build/tamp/issues/58)). After the rewrite it runs `dotnet build` on the build project and adds a `verify` section to `tamp-migration.json` and `tamp-migration.md`: every compiler error, each tied to the `// TAMP-MIGRATE(rule-id)` marker that accounts for it, or to none. The count of errors with no marker behind them (**unflagged**) is the migration's contract metric, "flagged, never guessed".
+
+  An error is flagged when it starts inside the using, statement or member a marker sits on; when the failing expression names a member of the build whose declaration carries a marker (`GitRepository.Tags` under the marker on the `[GitRepository]` field); or when it is on a non-NUKE `using` that no longer resolves and the build project carries its marker. A marker above a type claims only the attributes and base-list entries its rule names, not the type's body. Nothing else is inferred: a name that cannot be found is not attributed to a kept `using`.
+
+  **Exit codes:** `4` when unflagged errors remain, `5` when the build could not be compiled at all (no build project, a failed restore), `0` otherwise, so CI and an agent loop can gate on it. `tamp migrate` passes both through; it no longer mistakes them for a failed `dotnet tool execute`.
+
+  **Every compiler stage is counted.** `csc` stops at declaration errors and never binds method bodies, so a plain `dotnet build` of a freshly migrated build under-reports (65 of 118 errors on the NSwag dogfood). `--verify` hands the compile a small source generator that relays the compilation's full error list through the compiler's SARIF `ErrorLog`. Nothing is written into the repository beyond the build's own `bin/` and `obj/`. A syntax error still stops the compiler early; the report then says its list is incomplete.
+
+  **`--dry-run --verify` re-checks a build that is already migrated**: it rewrites nothing, compiles the build as it stands and reads the markers that are in the source now. `--verify` never compiles or restores a NUKE build: a project that still references `Nuke.*` is refused with exit code `5`.
+
+  On [NSwag's build](docs/nuke-migration/dogfood-nswag.md) it reproduces the hand count: 118 errors, 63 under a marker, 7 flagged at a declaration, 48 unflagged (45 of them in the CI-generation file).
+
+### Changed
+
+- **The migrated build project now carries its `boilerplate.build-project` marker as an XML comment** above its package references, where before the marker existed only in the report. `--verify` ties an unresolved `using` of a package NUKE brought in transitively to it, and it is reported on every run until the comment is deleted. Deleting it is how the marker is resolved; it is not written back.
+
 ### Fixed
 
 - **`tamp migrate nuke` now reads usings declared inside a namespace** ([#211](https://github.com/tamp-build/tamp/issues/211)). A build file whose usings follow a file-scoped `namespace X;`, or sit inside `namespace X { }`, was barely migrated. The rewriter read the compilation unit's usings only, and namespace-level usings live on the namespace declaration, so no `using Nuke.*` was dropped, renamed or marked, `using Tamp;` was never added, no tool call was converted (`DotNetPack(...)` was not even marked), and the build project referenced `Tamp.Core` alone. Rules that match on a name still fired, so the run reported its applied sites and exited 0. Found by the second dogfood ([#201](https://github.com/tamp-build/tamp/issues/201)), where this one bug accounted for every unflagged compiler error of the build as cloned; two of the four shortlisted builds use this layout.

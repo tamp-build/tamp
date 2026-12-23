@@ -964,7 +964,9 @@ static Severity MapSeverity(string? s) => (s ?? "").ToLowerInvariant() switch
 };
 
 // Shipping dependency closure = union of resolved packages (Name|Version) across packable src/* projects,
-// EXCLUDING Tamp.Analyzers (DevelopmentDependency, netstandard2.0 — its closure is build-time-only).
+// EXCLUDING Tamp.Analyzers (DevelopmentDependency, netstandard2.0 — its closure is build-time-only) and
+// Tamp.Migrate.Probe (a generator embedded in Tamp.Migrate as bytes and loaded by the compiler of the build
+// being verified: netstandard2.0, same build-time-only closure).
 // A component NOT in this set is dev/build-only (test SDKs, the analyzer's netstandard shims, etc.).
 // Computed from per-project restore graphs (project.assets.json) — the build's own ship/no-ship truth.
 static HashSet<string> ShippingClosure(string repoRoot)
@@ -975,7 +977,8 @@ static HashSet<string> ShippingClosure(string repoRoot)
     foreach (var assets in Directory.GetFiles(srcDir, "project.assets.json", SearchOption.AllDirectories))
     {
         var proj = Path.GetFileName(Path.GetDirectoryName(Path.GetDirectoryName(assets)) ?? ""); // src/<Proj>/obj/.. → <Proj>
-        if (string.Equals(proj, "Tamp.Analyzers", StringComparison.OrdinalIgnoreCase)) continue;
+        if (string.Equals(proj, "Tamp.Analyzers", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(proj, "Tamp.Migrate.Probe", StringComparison.OrdinalIgnoreCase)) continue;
         try
         {
             using var doc = JsonDocument.Parse(File.ReadAllText(assets));

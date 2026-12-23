@@ -14,7 +14,7 @@ public sealed class BuildScaffolderTests
 {
     private static readonly MigrationMapping Mapping = MigrationMapping.LoadEmbedded();
 
-    private const string NukeCsproj = """
+    internal const string NukeCsproj = """
         <Project Sdk="Microsoft.NET.Sdk">
 
           <PropertyGroup>
@@ -52,6 +52,7 @@ public sealed class BuildScaffolderTests
             <IsPackable>false</IsPackable>
           </PropertyGroup>
 
+          <!-- TAMP-MIGRATE(boilerplate.build-project): {marker} -->
           <ItemGroup>
             <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
             <PackageReference Include="Tamp.Core" Version="1.19.0" />
@@ -71,10 +72,12 @@ public sealed class BuildScaffolderTests
 
         var project = Assert.Single(result.Generated, g => g.Path == "build/_build.csproj");
         Assert.False(project.Created);
-        Assert.Equal(TampCsproj, project.Text);
 
+        // The marker is in the project itself (an XML comment above the package references), not only in the
+        // report: it has to survive to the next run, and `--verify` reads it from there.
         var site = Assert.Single(result.Report.Sites, s => s.RuleId == "boilerplate.build-project");
         Assert.Equal(Outcome.Assisted, site.Outcome);
+        Assert.Equal(TampCsproj.Replace("{marker}", site.Marker, StringComparison.Ordinal), project.Text);
         Assert.Contains("PackageDownload GitVersion.Tool 5.12.0 -> a [NuGetPackage(\"GitVersion.Tool\", Version = \"5.12.0\")] Tool field", site.Marker);
     }
 
@@ -86,8 +89,39 @@ public sealed class BuildScaffolderTests
 
         Assert.Equal(
             "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <PropertyGroup>\n    <OutputType>Exe</OutputType>\n    <TargetFramework>net11.0</TargetFramework>\n  </PropertyGroup>\n"
+            + $"  <!-- TAMP-MIGRATE(boilerplate.build-project): {Mapping.Rules.Single(r => r.Id == "boilerplate.build-project").Marker} -->\n"
             + "  <ItemGroup>\n    <PackageReference Include=\"Tamp.Core\" Version=\"1.19.0\" />\n  </ItemGroup>\n</Project>\n",
             Assert.Single(result.Generated, g => g.Path == "build/_build.csproj").Text);
+    }
+
+    [Fact]
+    public void The_Project_Marker_Is_Reported_Until_It_Is_Removed()
+    {
+        var (first, repo) = Run(new() { ["build/_build.csproj"] = NukeCsproj });
+        foreach (var g in first.Generated) repo[g.Path] = g.Text;
+        var marker = Assert.Single(first.Report.Sites, s => s.RuleId == "boilerplate.build-project").Marker;
+
+        // Still in the file: the second run changes nothing and reports the same marker.
+        var second = new NukeMigrator(Mapping, new MigrationOptions(TampVersion: "1.19.0")).Migrate([first.Files.Single()], repo.Keys, p => repo.GetValueOrDefault(p));
+        Assert.DoesNotContain(second.Generated, g => g.Path == "build/_build.csproj");
+        Assert.Equal(marker, Assert.Single(second.Report.Sites, s => s.RuleId == "boilerplate.build-project").Marker);
+
+        // Resolved (the comment deleted): it isn't written back, and it isn't reported.
+        repo["build/_build.csproj"] = string.Join('\n', repo["build/_build.csproj"].Split('\n').Where(l => !l.Contains("TAMP-MIGRATE", StringComparison.Ordinal)));
+        var third = new NukeMigrator(Mapping, new MigrationOptions(TampVersion: "1.19.0")).Migrate([first.Files.Single()], repo.Keys, p => repo.GetValueOrDefault(p));
+        Assert.DoesNotContain(third.Generated, g => g.Path == "build/_build.csproj");
+        Assert.DoesNotContain(third.Report.Sites, s => s.RuleId == "boilerplate.build-project");
+    }
+
+    [Fact]
+    public void A_Double_Hyphen_Cannot_Break_The_Project_Marker()
+    {
+        // `--` is illegal inside an XML comment; a note quoting a version range such as "[1.0--beta]" must not
+        // produce a project MSBuild can't load.
+        var (result, _) = Run(new() { ["build/_build.csproj"] = NukeCsproj.Replace("[5.12.0]", "[5.12.0---rc]", StringComparison.Ordinal) });
+        var text = Assert.Single(result.Generated, g => g.Path == "build/_build.csproj").Text;
+        Assert.Contains("5.12.0- - -rc", text, StringComparison.Ordinal);
+        System.Xml.Linq.XDocument.Parse(text);
     }
 
     [Fact]
@@ -167,7 +201,8 @@ public sealed class BuildScaffolderTests
     {
         var (result, _) = Run(new() { ["build/_build.csproj"] = NukeCsproj.ReplaceLineEndings("\r\n") });
         var text = Assert.Single(result.Generated, g => g.Path == "build/_build.csproj").Text;
-        Assert.Equal(TampCsproj.ReplaceLineEndings("\r\n"), text);
+        var marker = Assert.Single(result.Report.Sites, s => s.RuleId == "boilerplate.build-project").Marker;
+        Assert.Equal(TampCsproj.Replace("{marker}", marker, StringComparison.Ordinal).ReplaceLineEndings("\r\n"), text);
     }
 
     [Theory]

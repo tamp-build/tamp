@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Tamp.Migrate.Verify;
 
 namespace Tamp.Migrate.Report;
 
@@ -29,7 +30,8 @@ public sealed record CoverageSummary(int Applied, int Assisted, int Manual, int 
 
 /// <summary>
 /// The coverage report (<c>tamp-migration.json</c> plus a Markdown summary): every site the rewriter
-/// recognised, by outcome, with the markers it left.
+/// recognised, by outcome, with the markers it left. With <c>--verify</c> it also carries what compiling the
+/// migrated build found.
 /// </summary>
 public sealed class MigrationReport
 {
@@ -37,6 +39,9 @@ public sealed class MigrationReport
     public required IReadOnlyList<string> Files { get; init; }
     public required IReadOnlyList<string> ChangedFiles { get; init; }
     public required IReadOnlyList<MigrationSite> Sites { get; init; }
+
+    /// <summary><c>--verify</c>: the compile of the migrated build. Null when the run didn't verify.</summary>
+    internal VerifyReport? Verify { get; set; }
 
     public CoverageSummary Summary => new(
         Sites.Count(s => s.Outcome == Outcome.Applied),
@@ -61,6 +66,7 @@ public sealed class MigrationReport
         files = Files,
         changedFiles = ChangedFiles,
         sites = Sites,
+        verify = Verify,
     }, Json);
 
     public string ToMarkdown()
@@ -78,15 +84,65 @@ public sealed class MigrationReport
 
         var markers = Markers.ToList();
         if (markers.Count == 0)
-        {
             md.AppendLine("No `TAMP-MIGRATE` markers were left.");
-            return md.ToString();
+        else
+        {
+            md.AppendLine($"## Markers to resolve ({markers.Count})").AppendLine();
+            md.AppendLine("| Where | Rule | Outcome | What to do |").AppendLine("|---|---|---|---|");
+            foreach (var m in markers)
+                md.AppendLine($"| `{m.File}:{m.Line}` | `{m.RuleId}` | {m.Outcome.ToString().ToLowerInvariant()} | {Cell(m.Marker!)} |");
         }
 
-        md.AppendLine($"## Markers to resolve ({markers.Count})").AppendLine();
-        md.AppendLine("| Where | Rule | Outcome | What to do |").AppendLine("|---|---|---|---|");
-        foreach (var m in markers)
-            md.AppendLine($"| `{m.File}:{m.Line}` | `{m.RuleId}` | {m.Outcome.ToString().ToLowerInvariant()} | {m.Marker!.Replace("|", "\\|", StringComparison.Ordinal)} |");
+        if (Verify is { } v) VerifyMarkdown(md.AppendLine(), v);
         return md.ToString();
     }
+
+    private static void VerifyMarkdown(StringBuilder md, VerifyReport v)
+    {
+        md.AppendLine("## Verify: the migrated build, compiled").AppendLine();
+        switch (v.Status)
+        {
+            case VerifyStatus.NotCompiled:
+                md.AppendLine($"`{v.Project}` **could not be compiled**, so no error was counted. This is not a pass.").AppendLine();
+                foreach (var why in v.BuildErrors) md.AppendLine($"- {why}");
+                return;
+            case VerifyStatus.Clean:
+                md.AppendLine($"`{v.Project}` compiles: no compiler errors.");
+                return;
+        }
+
+        md.AppendLine($"`{v.Project}` has **{v.Errors} compiler error(s)**; **{v.Unflagged} unflagged**.").AppendLine();
+        md.AppendLine("An error under a marker, or one that depends on something flagged where it is declared, is the migration");
+        md.AppendLine("working as designed: the site was flagged and left for a person or an agent. An **unflagged** error is code");
+        md.AppendLine("the migration left broken without saying so.").AppendLine();
+        if (!v.Complete)
+            md.AppendLine("**This list is not complete.** The compiler stopped before its later stages (it does on a syntax error), so more errors can appear once these are fixed.").AppendLine();
+
+        md.AppendLine("| File | Errors | Under a marker | At a flagged declaration | Unflagged |").AppendLine("|---|---|---|---|---|");
+        foreach (var f in v.Files)
+            md.AppendLine($"| `{f.File}` | {f.Errors} | {f.UnderMarker} | {f.AtDeclaration} | {f.Unflagged} |");
+        md.AppendLine($"| **Total** | **{v.Errors}** | **{v.UnderMarker}** | **{v.AtDeclaration}** | **{v.Unflagged}** |");
+
+        var unflagged = v.Diagnostics.Where(d => d.FlaggedBy is null).ToList();
+        if (unflagged.Count > 0)
+        {
+            md.AppendLine().AppendLine($"### Unflagged errors ({unflagged.Count})").AppendLine();
+            md.AppendLine("| Where | Error | Message |").AppendLine("|---|---|---|");
+            foreach (var d in unflagged)
+                md.AppendLine($"| {Where(d)} | {d.Id} | {Cell(d.Message)} |");
+        }
+
+        var declared = v.Diagnostics.Where(d => d.FlaggedBy is { Via: not FlaggedVia.Marker }).ToList();
+        if (declared.Count > 0)
+        {
+            md.AppendLine().AppendLine($"### Flagged at a declaration ({declared.Count})").AppendLine();
+            md.AppendLine("| Where | Error | Message | Flagged by |").AppendLine("|---|---|---|---|");
+            foreach (var d in declared)
+                md.AppendLine($"| {Where(d)} | {d.Id} | {Cell(d.Message)} | `{d.FlaggedBy!.RuleId}` at `{d.FlaggedBy.File}:{d.FlaggedBy.Line}` |");
+        }
+
+        static string Where(VerifiedError d) => d.File is null ? "(no location)" : $"`{d.File}:{d.Line}`";
+    }
+
+    private static string Cell(string text) => text.Replace("|", "\\|", StringComparison.Ordinal).ReplaceLineEndings(" ");
 }

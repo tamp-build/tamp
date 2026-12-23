@@ -14,15 +14,13 @@ internal static class MigrateForwarder
     private const int ExitDispatchFailed = 3;
 
     /// <summary>
-    /// Exit codes Tamp.Migrate produces itself: 0 success, 2 usage, 3 a dirty working tree. On any of these
-    /// the tool ran and has already said what was wrong, so the "needs the .NET 10 SDK" hint below would be
-    /// noise under a correct message. Anything else means `dotnet tool execute` never got the tool running.
-    /// Keep in step with Tamp.Migrate's Program.ExitUsage / ExitDirtyTree.
+    /// Whether a <c>dotnet tool execute</c> exit code means the tool itself never ran. Tamp.Migrate's own codes
+    /// (<see cref="Tamp.Migrate.MigrateExitCodes"/>: success, usage, a dirty working tree, and <c>--verify</c>'s
+    /// unflagged errors / could not compile) mean it ran and has already said what it found, so the "needs the
+    /// .NET 10 SDK" hint below would be noise under a correct message. That file is the tool's own, linked into
+    /// this project, so a code added there is recognised here without a second edit.
     /// </summary>
-    private static readonly int[] MigrateOwnExitCodes = [0, 2, 3];
-
-    /// <summary>Whether a <c>dotnet tool execute</c> exit code means the tool itself never ran.</summary>
-    internal static bool DispatchFailed(int exitCode) => !MigrateOwnExitCodes.Contains(exitCode);
+    internal static bool DispatchFailed(int exitCode) => !Tamp.Migrate.MigrateExitCodes.All.Contains(exitCode);
 
     public static int Run(IReadOnlyList<string> args)
     {

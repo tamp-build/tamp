@@ -1,0 +1,176 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace Tamp.Migrate.Verify;
+
+// The `verify` section of tamp-migration.json: what `tamp migrate nuke --verify` found when it compiled the
+// migrated build. This file is the contract, and it is self-contained on purpose: System.Text.Json and
+// MigrateExitCodes.cs, nothing else from Tamp.Migrate, no Roslyn. A consumer that must not reference
+// Tamp.Migrate, such as `tamp mcp` in Tamp.Cli, links this file and reads the section with VerifyReport.Read.
+
+/// <summary>The four outcomes of a verify run. The exit code follows from it (<see cref="MigrateExitCodes"/>).</summary>
+internal static class VerifyStatus
+{
+    /// <summary>The build compiles.</summary>
+    public const string Clean = "clean";
+
+    /// <summary>There are compiler errors, and a marker accounts for every one of them.</summary>
+    public const string Flagged = "flagged";
+
+    /// <summary>At least one compiler error has no marker behind it: the tool left broken code without saying so.</summary>
+    public const string Unflagged = "unflagged";
+
+    /// <summary>The build never reached the compiler (no project, no dotnet, a failed restore): nothing was counted.</summary>
+    public const string NotCompiled = "not-compiled";
+}
+
+/// <summary>How an error was tied to a marker.</summary>
+internal static class FlaggedVia
+{
+    /// <summary>The error is inside the statement or member the marker sits on.</summary>
+    public const string Marker = "marker";
+
+    /// <summary>The failing expression names a member of the build whose declaration carries the marker.</summary>
+    public const string Declaration = "declaration";
+
+    /// <summary>A using for a namespace the build project no longer references, under the project's own marker.</summary>
+    public const string BuildProject = "build-project";
+}
+
+/// <summary>The marker that accounts for an error.</summary>
+/// <param name="Via">One of <see cref="FlaggedVia"/>.</param>
+/// <param name="RuleId">The mapping rule in the marker: <c>TAMP-MIGRATE(&lt;rule-id&gt;)</c>.</param>
+/// <param name="File">The file the marker is in, relative to the repository root.</param>
+/// <param name="Line">The marker's line there (1-based), as the file stands now.</param>
+internal sealed record FlaggedBy(string Via, string RuleId, string File, int Line);
+
+/// <summary>
+/// One compiler error, with the marker that accounts for it when there is one. <c>File</c> is relative to the
+/// repository root, and null when the compiler gave no location. Lines and columns are 1-based (0 with no
+/// location) and <c>EndColumn</c> is exclusive. A null <c>FlaggedBy</c> means the error is unflagged.
+/// </summary>
+internal sealed record VerifiedError(
+    string? File, int Line, int Column, int EndLine, int EndColumn, string Id, string Message, FlaggedBy? FlaggedBy);
+
+/// <summary>Counts for one file.</summary>
+internal sealed record VerifyFileSummary(string File, int Errors, int UnderMarker, int AtDeclaration, int Unflagged);
+
+/// <summary>The result of compiling the migrated build.</summary>
+internal sealed record VerifyReport
+{
+    /// <summary>The build project that was compiled, relative to the repository root.</summary>
+    public required string Project { get; init; }
+
+    /// <summary>One of <see cref="VerifyStatus"/>.</summary>
+    public required string Status { get; init; }
+
+    /// <summary>
+    /// False when the compiler stopped before its later stages (it does on a syntax error), so
+    /// <see cref="Diagnostics"/> is what it reported so far and more can follow once those are fixed.
+    /// </summary>
+    public bool Complete { get; init; } = true;
+
+    /// <summary>All compiler errors.</summary>
+    public int Errors { get; init; }
+
+    /// <summary>Errors inside a statement or member that carries a marker.</summary>
+    public int UnderMarker { get; init; }
+
+    /// <summary>Errors outside any marked code that depend on something flagged where it is declared.</summary>
+    public int AtDeclaration { get; init; }
+
+    /// <summary>The contract metric: errors no marker accounts for.</summary>
+    public int Unflagged { get; init; }
+
+    public IReadOnlyList<VerifyFileSummary> Files { get; init; } = [];
+
+    public IReadOnlyList<VerifiedError> Diagnostics { get; init; } = [];
+
+    /// <summary>With <see cref="VerifyStatus.NotCompiled"/>: why, in the build's own words.</summary>
+    public IReadOnlyList<string> BuildErrors { get; init; } = [];
+
+    /// <summary>The exit code this result stands for.</summary>
+    [JsonIgnore]
+    public int ExitCode => Status switch
+    {
+        VerifyStatus.Unflagged => MigrateExitCodes.UnflaggedErrors,
+        VerifyStatus.NotCompiled => MigrateExitCodes.VerifyNotCompiled,
+        _ => MigrateExitCodes.Success,
+    };
+
+    public static VerifyReport Compiled(string project, IReadOnlyList<VerifiedError> errors, bool complete = true)
+    {
+        var ordered = errors
+            .OrderBy(e => e.File is null ? 0 : 1).ThenBy(e => e.File, StringComparer.Ordinal)
+            .ThenBy(e => e.Line).ThenBy(e => e.Column).ThenBy(e => e.Id, StringComparer.Ordinal)
+            .ToList();
+        var unflagged = ordered.Count(e => e.FlaggedBy is null);
+        return new VerifyReport
+        {
+            Project = project,
+            Status = ordered.Count == 0 ? VerifyStatus.Clean : unflagged == 0 ? VerifyStatus.Flagged : VerifyStatus.Unflagged,
+            Complete = complete,
+            Errors = ordered.Count,
+            UnderMarker = ordered.Count(UnderAMarker),
+            AtDeclaration = ordered.Count(AtADeclaration),
+            Unflagged = unflagged,
+            Files = ordered.GroupBy(e => e.File ?? "(no location)", StringComparer.Ordinal)
+                .Select(g => new VerifyFileSummary(g.Key, g.Count(), g.Count(UnderAMarker), g.Count(AtADeclaration), g.Count(e => e.FlaggedBy is null)))
+                .ToList(),
+            Diagnostics = ordered,
+        };
+    }
+
+    public static VerifyReport NotCompiled(string project, IReadOnlyList<string> why) =>
+        new() { Project = project, Status = VerifyStatus.NotCompiled, Complete = false, BuildErrors = why };
+
+    private static bool UnderAMarker(VerifiedError e) => e.FlaggedBy?.Via == FlaggedVia.Marker;
+
+    private static bool AtADeclaration(VerifiedError e) => e.FlaggedBy is { Via: not FlaggedVia.Marker };
+
+    /// <summary>
+    /// Reads the <c>verify</c> section of a <c>tamp-migration.json</c>. Null when the report has none (the
+    /// migration ran without <c>--verify</c>) or isn't a migration report.
+    /// </summary>
+    public static VerifyReport? Read(string migrationReportJson)
+    {
+        JsonDocument document;
+        try { document = JsonDocument.Parse(migrationReportJson); }
+        catch (JsonException) { return null; }
+        using (document)
+        {
+            if (document.RootElement.ValueKind != JsonValueKind.Object
+                || !document.RootElement.TryGetProperty("verify", out var v) || v.ValueKind != JsonValueKind.Object)
+                return null;
+            return new VerifyReport
+            {
+                Project = Text(v, "project") ?? "",
+                Status = Text(v, "status") ?? VerifyStatus.NotCompiled,
+                Complete = v.TryGetProperty("complete", out var c) && c.ValueKind == JsonValueKind.True,
+                Errors = Number(v, "errors"),
+                UnderMarker = Number(v, "underMarker"),
+                AtDeclaration = Number(v, "atDeclaration"),
+                Unflagged = Number(v, "unflagged"),
+                Files = Items(v, "files").Select(f => new VerifyFileSummary(
+                    Text(f, "file") ?? "", Number(f, "errors"), Number(f, "underMarker"), Number(f, "atDeclaration"), Number(f, "unflagged"))).ToList(),
+                Diagnostics = Items(v, "diagnostics").Select(d => new VerifiedError(
+                    Text(d, "file"), Number(d, "line"), Number(d, "column"), Number(d, "endLine"), Number(d, "endColumn"),
+                    Text(d, "id") ?? "", Text(d, "message") ?? "",
+                    d.ValueKind == JsonValueKind.Object && d.TryGetProperty("flaggedBy", out var by) && by.ValueKind == JsonValueKind.Object
+                        ? new FlaggedBy(Text(by, "via") ?? "", Text(by, "ruleId") ?? "", Text(by, "file") ?? "", Number(by, "line"))
+                        : null)).ToList(),
+                BuildErrors = Items(v, "buildErrors").Where(e => e.ValueKind == JsonValueKind.String).Select(e => e.GetString()!).ToList(),
+            };
+        }
+    }
+
+    // A report written by another version is read as far as it makes sense: a missing or mistyped value is its default.
+    private static string? Text(JsonElement e, string name) =>
+        e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() : null;
+
+    private static int Number(JsonElement e, string name) =>
+        e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.Number && p.TryGetInt32(out var n) ? n : 0;
+
+    private static IEnumerable<JsonElement> Items(JsonElement e, string name) =>
+        e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.Array ? p.EnumerateArray().ToList() : [];
+}
