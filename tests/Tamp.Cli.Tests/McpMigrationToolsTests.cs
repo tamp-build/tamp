@@ -212,6 +212,30 @@ public sealed class McpMigrationToolsTests : IDisposable
         Assert.Equal("boilerplate.build-project", Assert.Single(after.GetProperty("byRule").EnumerateArray()).GetProperty("ruleId").GetString());
     }
 
+    /// <summary>
+    /// The report has marker lists of its own (sites, and carriedMarkers from an earlier run). They are one run's
+    /// view; what an agent is told is what the source says now, whichever way the two differ.
+    /// </summary>
+    [Fact]
+    public void The_Source_Decides_What_Is_Left_Not_The_Marker_Lists_In_The_Report()
+    {
+        var build = Corpus("exact");
+        File.WriteAllText(Path.Combine(_root, "build", "Build.cs"), """
+            #if NEVER
+            // TAMP-MIGRATE(logging.serilog): only the source has this one.
+            #endif
+            class Build { }
+            """);
+        File.WriteAllText(Path.Combine(_root, "tamp-migration.json"),
+            """{"sites":[],"carriedMarkers":[{"file":"build/Build.cs","line":9,"ruleId":"boilerplate.entrypoint-default","marker":"resolved since"}]}""");
+
+        var markers = Parse(Tools(build).MigrationStatus()).GetProperty("markers");
+
+        Assert.Equal(["boilerplate.build-project", "logging.serilog"],
+            markers.GetProperty("items").EnumerateArray().Select(m => m.GetProperty("ruleId").GetString()).Order(StringComparer.Ordinal));
+        Assert.Equal(2, markers.GetProperty("count").GetInt32());
+    }
+
     [Fact]
     public void Markers_Are_Counted_By_Rule_And_The_List_Can_Be_Bounded()
     {

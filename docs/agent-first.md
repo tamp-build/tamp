@@ -298,6 +298,9 @@ project, as `list_targets` does; a project that still references `Nuke.*` is not
 }
 ```
 
+- `markers` is read from the source on every call, and it decides what is left. The report's own lists (`sites` and
+  `carriedMarkers`) are what one run saw: they can still name a marker you have resolved since, and they leave out one
+  in a disabled `#if` region.
 - `report.olderThan` names a build file changed since the report was written; `verify.stale` is then `true`.
   `verify.status` is `none` when there is no verify result.
 - `parity.status` is `match`, `different` or `unavailable` (with a `reason`). It compares the NUKE graph recorded in

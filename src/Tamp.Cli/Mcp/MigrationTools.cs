@@ -351,6 +351,8 @@ internal sealed class MigrationTools
 
     // `// TAMP-MIGRATE(rule-id): text` in C#, `<!-- TAMP-MIGRATE(rule-id): text -->` in the build project. A scan
     // of the text: no parser, so a marker in a disabled #if region counts, and so would one inside a string.
+    // The report's own lists (sites with a marker, carriedMarkers) are what one run saw. They are not read here:
+    // a marker resolved since would still be on them, and one in a disabled region is on neither.
     private static IEnumerable<MarkerItem> Markers(BuildFile file)
     {
         string[] lines;

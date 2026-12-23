@@ -53,6 +53,7 @@ public sealed class MigrationReport
 
     /// <summary>Markers an earlier run left that are still in the source and are not among <see cref="Sites"/>.</summary>
     public IReadOnlyList<CarriedMarker> CarriedMarkers { get; init; } = [];
+
     /// <summary>
     /// The NUKE build's target graph, read from the source while it was still NUKE's: what Tamp's own graph is
     /// compared against after the migration (the parity check). Null when the source scanned is not a NUKE build.
