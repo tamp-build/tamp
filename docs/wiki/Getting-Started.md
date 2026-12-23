@@ -22,7 +22,7 @@ That's it. `tamp init` writes five files into the current directory:
 | Path | Purpose |
 |---|---|
 | `build/Build.cs` | Build script (shape varies by template) with Clean / Restore / Compile / Test / Default targets |
-| `build/Build.csproj` | Pins `Tamp.Core` and `Tamp.NetCli.V10` at the version of the CLI that scaffolded you |
+| `build/Build.csproj` | Pins `Tamp.Core` and `Tamp.NetCli.V10` at the version of the CLI that scaffolded you; independent of your repo's `Directory.*` files (see [below](#the-build-project-stands-apart-from-your-repos-msbuild-settings)) |
 | `.config/dotnet-tools.json` | Registers `dotnet-tamp` as a local tool (only if absent — your existing manifest is preserved) |
 | `tamp.sh` | POSIX entry-point shim that auto-restores the tool manifest on first run, then forwards to `dotnet tamp` |
 | `tamp.cmd` | Windows entry-point shim (same behavior as `tamp.sh`) |
@@ -49,7 +49,7 @@ After `tamp init`, your `build/Build.cs` looks like:
 using Tamp;
 using Tamp.NetCli.V10;
 
-class Build : TampBuild
+sealed class Build : TampBuild
 {
     public static int Main(string[] args) => Execute<Build>(args);
 
@@ -58,7 +58,7 @@ class Build : TampBuild
 
     [Solution] readonly Solution Solution = null!;
 
-    AbsolutePath Artifacts => RootDirectory / "artifacts";
+    static AbsolutePath Artifacts => RootDirectory / "artifacts";
 
     Target Clean => _ => _.Executes(() => CleanArtifacts());
 
@@ -149,6 +149,14 @@ Solution detection: if there's exactly one `.slnx` (preferred) or `.sln` at the 
 Versions in the generated `build/Build.csproj` are **pinned, never floating** — floating versions in build scripts have caused enough pain that we don't generate them. The pin is resolved at scaffold time: `tamp init` looks up the newest stable `Tamp.Core` on nuget.org and uses that, never anything older than the CLI doing the scaffolding. If NuGet can't be reached inside 5 seconds it falls back to the CLI's own version, so the on-ramp still works offline. `--tamp-version <x>` pins an explicit version and skips the lookup entirely; `TAMP_NUGET_FLAT_CONTAINER_URL` points the lookup at a different v3 feed.
 
 All three Tamp pins — `Tamp.Core`, `Tamp.NetCli.V10` and `dotnet-tamp` in the tool manifest — get the same version. To upgrade later, edit those references (there is no `tamp upgrade` yet).
+
+### The build project stands apart from your repo's MSBuild settings
+
+`build/Build.csproj` does not import your repository's `Directory.Build.props`, `Directory.Build.targets` or `Directory.Packages.props`. Those files describe the projects you ship; applied to the build script, they stop it from restoring or compiling (Central Package Management, an analyzer every project references, `TreatWarningsAsErrors` with a strict `AnalysisMode`, a `LangVersion`, `TargetFrameworks`).
+
+- **The build project manages its own package versions**, also when the rest of the repository uses Central Package Management. `dotnet add build/Build.csproj package <id>` writes the version into `Build.csproj`.
+- To share one of those files with the build project after all, remove its `<ImportDirectory…>false</…>` line at the top of `Build.csproj`.
+- `nuget.config`, `global.json` and `.editorconfig` still apply. An `.editorconfig` that raises analyzer rules to `error` therefore applies to the code you add to `Build.cs`.
 
 ### Template availability
 

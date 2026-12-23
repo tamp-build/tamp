@@ -11,12 +11,12 @@ namespace Tamp.Cli.Scaffold.Templates;
 internal static class BuildScaffold
 {
     internal const string ArtifactsPath = """
-            AbsolutePath Artifacts => RootDirectory / "artifacts";
+            static AbsolutePath Artifacts => RootDirectory / "artifacts";
         """;
 
     internal const string ArtifactsAndNupkgPaths = $"""
         {ArtifactsPath}
-            AbsolutePath NupkgOut => Artifacts / "nupkg";
+            static AbsolutePath NupkgOut => Artifacts / "nupkg";
         """;
 
     /// <summary>The five files every template writes, around its own <c>Build.cs</c>.</summary>
@@ -37,7 +37,7 @@ internal static class BuildScaffold
         using Tamp;
         using Tamp.NetCli.V10;
 
-        class Build : TampBuild
+        sealed class Build : TampBuild
         {
             public static int Main(string[] args) => Execute<Build>(args);
 

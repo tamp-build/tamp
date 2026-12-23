@@ -356,6 +356,8 @@ public static class InitCommand
         w.WriteLine("WHAT IT WRITES (any template):");
         w.WriteLine("  build/Build.cs               build script (shape varies by template)");
         w.WriteLine("  build/Build.csproj           pins Tamp.Core + Tamp.NetCli.V10");
+        w.WriteLine("                               (does not use the repository's Directory.Build.props,");
+        w.WriteLine("                               Directory.Build.targets or Directory.Packages.props)");
         w.WriteLine("  (all Tamp pins use one version: the newest stable Tamp.Core on NuGet, never older");
         w.WriteLine("   than this CLI; this CLI's own version if NuGet can't be reached within 5s)");
         w.WriteLine("  .config/dotnet-tools.json    registers dotnet-tamp as a local tool (if absent)");

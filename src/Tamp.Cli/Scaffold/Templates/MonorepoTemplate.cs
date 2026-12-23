@@ -42,7 +42,7 @@ public sealed class MonorepoTemplate : IScaffoldTemplate
                 Target Test => _ => _
                     .DependsOn(Compile)
                     .Executes(() => Solution.Projects
-                        .Where(project => project.Name.EndsWith(".Tests"))
+                        .Where(project => project.Name.EndsWith(".Tests", StringComparison.Ordinal))
             {{testProject}}
 
             {{shared.Pack}}

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO.Compression;
 using System.Reflection;
 using System.Text;
 using System.Text.Json;
@@ -25,7 +26,50 @@ namespace Tamp.Cli.Tests.Scaffold;
 public sealed class ScaffoldedBuildCompilesTests : IDisposable
 {
     /// <summary>What the repo looks like, and whether <c>--solution</c> is passed.</summary>
-    public enum Repo { NoSolution, OneSolution, SeveralSolutions, SolutionFlag }
+    public enum Repo { NoSolution, OneSolution, SeveralSolutions, SolutionFlag, OwnMSBuildSettings }
+
+    // #272: settings a repository makes for its own projects. Each file breaks the scaffolded project on its own
+    // if the project reads it: NU1008 for a version on a PackageReference, NU1015 for the analyzer that has none.
+    private static readonly Dictionary<string, string> OwnMSBuildSettings = new()
+    {
+        ["Directory.Packages.props"] = """
+            <Project>
+              <PropertyGroup>
+                <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+                <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
+              </PropertyGroup>
+              <ItemGroup>
+                <PackageVersion Include="House.Analyzers" Version="1.0.0" />
+              </ItemGroup>
+            </Project>
+            """,
+        ["Directory.Build.props"] = """
+            <Project>
+              <PropertyGroup>
+                <TargetFrameworks>net8.0;net10.0</TargetFrameworks>
+                <LangVersion>8.0</LangVersion>
+                <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+                <AnalysisMode>All</AnalysisMode>
+              </PropertyGroup>
+              <ItemGroup>
+                <PackageReference Include="House.Analyzers" PrivateAssets="all" />
+              </ItemGroup>
+            </Project>
+            """,
+        ["Directory.Build.targets"] = """
+            <Project>
+              <ItemGroup>
+                <PackageReference Include="House.Analyzers.More" PrivateAssets="all" />
+              </ItemGroup>
+            </Project>
+            """,
+        // The scaffolded project does read this one, so the scaffolded code has to pass the strictest setting.
+        [".editorconfig"] = """
+            root = true
+            [*.cs]
+            dotnet_analyzer_diagnostic.severity = error
+            """,
+    };
 
     // The packages a scaffolded csproj may reference, as built in this repo.
     private static readonly Dictionary<string, Assembly> InTreePackages = new()
@@ -97,6 +141,27 @@ public sealed class ScaffoldedBuildCompilesTests : IDisposable
         Assert.Contains("Test", output);
     }
 
+    /// <summary>
+    /// #272. The other tests compile with Roslyn and never see what MSBuild and NuGet make of the project,
+    /// so this one runs the real <c>dotnet build</c>, against packages made from the assemblies in this repo.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(TemplatesAndStyles))]
+    public void Scaffolded_Project_Restores_And_Builds_Whatever_The_Repository_Sets_For_Its_Own_Projects(string template, SettingsStyle style)
+    {
+        Init(template, style, Repo.OwnMSBuildSettings);
+        // The in-tree assemblies are built for the framework this test runs on, so the project has to target it too.
+        var framework = $"net{Environment.Version.Major}.0";
+        var project = Path.Combine(_root, "build", "Build.csproj");
+        File.WriteAllText(project, File.ReadAllText(project)
+            .Replace("<TargetFramework>net10.0<", $"<TargetFramework>{framework}<", StringComparison.Ordinal));
+        WritePackages(framework);
+
+        RunDotnet(_root, "build", project, "-p:UseAppHost=false", "-p:UseSharedCompilation=false", "-nodeReuse:false", "-tl:off");
+
+        Assert.True(File.Exists(Path.Combine(_root, "build", "bin", "Debug", framework, "Build.dll")));
+    }
+
     [Theory]
     [InlineData("library", SettingsStyle.Fluent)]
     [InlineData("library", SettingsStyle.Init)]
@@ -141,6 +206,9 @@ public sealed class ScaffoldedBuildCompilesTests : IDisposable
         if (repo != Repo.NoSolution) File.WriteAllText(app, solution);
         if (repo == Repo.SeveralSolutions) File.WriteAllText(Path.Combine(_root, "Other.slnx"), solution);
 
+        if (repo == Repo.OwnMSBuildSettings)
+            foreach (var (name, content) in OwnMSBuildSettings) File.WriteAllText(Path.Combine(_root, name), content);
+
         List<string> args = ["--template", template, "--settings-style", style.ToString()];
         if (repo == Repo.SolutionFlag) args.AddRange(["--solution", app]);
         args.Add(_root);
@@ -148,6 +216,43 @@ public sealed class ScaffoldedBuildCompilesTests : IDisposable
         var stderr = new StringWriter();
         var exit = InitCommand.Run([.. args], new StringWriter(), stderr, new FakeVersionFeed(InitCommand.ResolveCliVersion()));
         Assert.True(exit == InitCommand.ExitOk, stderr.ToString());
+    }
+
+    // A feed with the Tamp packages the scaffolded project references, and a package cache of its own: the
+    // version is a released one, and must not take its place in the user's cache.
+    private void WritePackages(string framework)
+    {
+        var feed = Directory.CreateDirectory(Path.Combine(_root, "feed")).FullName;
+        foreach (var (id, assembly) in InTreePackages)
+        {
+            using var package = ZipFile.Open(Path.Combine(feed, $"{id}.{InitCommand.ResolveCliVersion()}.nupkg"), ZipArchiveMode.Create);
+            package.CreateEntryFromFile(assembly.Location, $"lib/{framework}/{id}.dll");
+            using var nuspec = new StreamWriter(package.CreateEntry($"{id}.nuspec").Open());
+            nuspec.Write($"""
+                <package>
+                  <metadata>
+                    <id>{id}</id>
+                    <version>{InitCommand.ResolveCliVersion()}</version>
+                    <authors>test</authors>
+                    <description>test</description>
+                  </metadata>
+                </package>
+                """);
+        }
+        // nuget.org only for a targeting pack this machine doesn't have.
+        File.WriteAllText(Path.Combine(_root, "nuget.config"), """
+            <configuration>
+              <packageSources>
+                <clear />
+                <add key="feed" value="feed" />
+                <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
+              </packageSources>
+              <packageSourceMapping>
+                <packageSource key="feed"><package pattern="Tamp.*" /></packageSource>
+                <packageSource key="nuget.org"><package pattern="*" /></packageSource>
+              </packageSourceMapping>
+            </configuration>
+            """);
     }
 
     private CSharpCompilation Compile()
@@ -193,20 +298,29 @@ public sealed class ScaffoldedBuildCompilesTests : IDisposable
                 runtimeOptions = new { framework = new { name = "Microsoft.NETCore.App", version = Environment.Version.ToString() } },
             }));
 
-        var start = new ProcessStartInfo("dotnet", [dll, .. args])
+        return RunDotnet(_root, [dll, .. args]);
+    }
+
+    private string RunDotnet(string workingDirectory, params string[] args)
+    {
+        var start = new ProcessStartInfo("dotnet", args)
         {
-            WorkingDirectory = _root,
+            WorkingDirectory = workingDirectory,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             StandardOutputEncoding = Encoding.UTF8,
+            Environment = { ["NUGET_PACKAGES"] = Path.Combine(_root, "packages") },
         };
+        // `dotnet test` points its children at its own SDK.
+        foreach (var name in start.Environment.Keys.Where(k => k.StartsWith("MSBUILD", StringComparison.OrdinalIgnoreCase)).ToList())
+            start.Environment.Remove(name);
         using var process = Process.Start(start)!;
         var stderr = process.StandardError.ReadToEndAsync();
         var stdout = process.StandardOutput.ReadToEndAsync();
-        if (!process.WaitForExit(TimeSpan.FromMinutes(1)))
+        if (!process.WaitForExit(TimeSpan.FromMinutes(3)))
         {
             process.Kill(entireProcessTree: true);
-            Assert.Fail($"`{string.Join(' ', args)}` did not finish within a minute.");
+            Assert.Fail($"`{string.Join(' ', args)}` did not finish within three minutes.");
         }
         var output = stdout.GetAwaiter().GetResult();
         Assert.True(process.ExitCode == 0, output + stderr.GetAwaiter().GetResult());
