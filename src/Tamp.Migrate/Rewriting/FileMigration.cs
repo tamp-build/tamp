@@ -288,6 +288,8 @@ internal sealed partial class FileMigration
             if (generic.Count > 0) return;
         }
 
+        if (typeArguments is null && EdgeTarget(inv, name)) return;
+
         foreach (var rule in Rules("invocation").Where(r => r.Names.Contains(name) && IsNukes(inv, r, name)))
         {
             if (rule.Receiver is not null && rule.Receiver != receiverTail) continue;
@@ -645,7 +647,7 @@ internal sealed partial class FileMigration
         // a component Tamp ships under NUKE's name. Any other I (a NUKE-based package's) is not known to exist.
         var shipped = _mapping.Components.Interface(type!);
         var known = _build.DeclaredTypes.Contains(type!)
-            || (shipped is not null && targets.All(t => shipped.Members.Contains(t!)));
+            || (shipped is not null && targets.All(t => _mapping.Components.TampClosure(type!).Any(i => _mapping.Components.Interface(i)!.Members.Contains(t!))));
         // The output is the plain call, so a marker about it is the plain call's rule: a second run finds it there.
         var older = Rules("invocation").Where(r => r.Since is not null && r.Names.Contains(name)).Any(r => MarkedForOlderTamp(inv, r, name));
         if (!known)

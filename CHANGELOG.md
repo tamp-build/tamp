@@ -78,6 +78,19 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
 
   **A run has not changed**: `Requires` is still checked when its target is reached, so a missing parameter can still fail the build after earlier targets have run. The documentation now says so, and shows how to [make a requirement fail first](https://github.com/tamp-build/tamp/wiki/Build-Script-Authoring#when-requirements-are-checked).
 
+- **`tamp migrate nuke`: a dependency on a component's target no longer breaks the migrated build at start-up** ([#279](https://github.com/tamp-build/tamp/issues/279)). `.DependsOn(((ICompile)this).Compile)` and `.DependsOn(From<ICompile>().Compile)` were left as written and counted as applied. They compile, and then every run stopped at start-up, `--list` included. They now become `.DependsOn(nameof(ICompile.Compile))`, also with `as` or through a variable declared as the component, and in `Before`, `After`, `Triggers` and `TriggeredBy`. A single target written any other way that Tamp can't read (a local holding the target, a condition, a method call) gets a marker. **If you migrated with an earlier version and the build stops with "expects a simple target reference"**, run the migrator again, or write the `nameof` form.
+
+  The error itself now names the target that has the problem and, for a component's target, what to write. What `Tamp.Core` accepts has not changed.
+
+- **`tamp migrate nuke`: markers that were wrong or missing** ([#282](https://github.com/tamp-build/tamp/issues/282)).
+
+  - **Parameters and secrets whose names change are marked, with both names.** NUKE reads `NuGetSource` from `--nuget-source` or `NUGET_SOURCE`; Tamp from `--nu-get-source` or `NU_GET_SOURCE`, and a secret never from the command line. Nothing said so, and CI failed or went without the value. **If you have already migrated**, check every parameter with `NuGet`, `GitHub`, `MSBuild`, `DotNet` or an acronym in its name, or an explicit `Name`; `[Parameter(Name = "nuget-source", EnvironmentVariable = "NUGET_SOURCE")]` keeps NUKE's names.
+  - A `PackageDownload` is no longer said to become `[NuGetPackage("<same id>")]`, which fails for a package that isn't a .NET tool. The marker names the tool package where it is known (`ReportGenerator` is `dotnet-reportgenerator-globaltool`) and otherwise says to check.
+  - The marker for a component Tamp doesn't ship says what the build got from it. `IHazGitRepository`, for one, has no target but put the repository URL in your assemblies and packages.
+  - The marker text for ReportGenerator shows the tool argument that `ReportGenerator.Run` needs.
+  - A `[Secret]` declared as `String` or `string?` is converted too. One that is a property, which the migrator leaves alone, is no longer said to have been converted.
+  - **Running the migrator on a finished build changes nothing and reports no markers.** It put markers back on `[GitRepository]`, `[Secret]` and `.Requires(() => X != null)`. In a build with nothing of NUKE's left, a construct that is Tamp's as well is now reported only while its marker is still there. NUKE's leftover scripts are a warning instead of markers.
+
 ### Added
 
 - **Docs: an agent playbook for finishing a NUKE migration, and a second dogfood** ([#200](https://github.com/tamp-build/tamp/issues/200), [#201](https://github.com/tamp-build/tamp/issues/201), part of [#58](https://github.com/tamp-build/tamp/issues/58)). The [playbook](docs/nuke-migration/agent-playbook.md) is what to do after `tamp migrate nuke`: what to record from NUKE first, the order to resolve markers in, what to run, and when to stop and ask. The [write-up](docs/nuke-migration/dogfood-ntfycator.md) follows a `Nuke.Components` build to green and says what is missing before the preview label can come off.
