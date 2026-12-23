@@ -95,7 +95,9 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
 
 - **A build in a linked git worktree or a submodule now uses its own root, branch and commit** ([#244](https://github.com/tamp-build/tamp/issues/244)). There `.git` is a file, and Tamp only looked for a directory, so it went on to a parent. In a worktree inside the main checkout, `[GitRepository]` reported **the main checkout's branch and commit**, so versions and tags could name the wrong commit; in one beside it, the build stopped with "No .git directory found". `RootDirectory` was wrong in the same way when the worktree had no solution file at its root, and with it `artifacts/`, `.tamp/`, `Produces` and a `[Solution("a/A.slnx")]` written by `tamp init`. An ordinary clone is not affected.
 
-  **If your build runs inside a submodule and has no solution file at the submodule's root**, `RootDirectory` is now the submodule and no longer the repository around it. This includes a shared `build/` folder that is itself a submodule: write `[Solution("../App.slnx")]` and `RootDirectory.Parent` there.
+  **If your build runs inside a submodule and has no solution file at the submodule's root**, `RootDirectory` is now the submodule and no longer the repository around it. That is what you want when your whole project is checked out as a submodule.
+
+  **You have to act if only a shared `build/` folder is the submodule.** `RootDirectory` is then `build/` itself: `artifacts/` and `.tamp/` go under it, and `[GitRepository]` gives the branch and commit of the build scripts, not of your product, so a version taken from it names the wrong commit. Write `[Solution("../App.slnx")]`, use `RootDirectory.Parent` where you used `RootDirectory`, and replace `[GitRepository]` with `GitRepository.Load(RootDirectory.Parent)`.
 
   A worktree whose main repository is not there (one mounted alone into a container, for example) has no commit to read: `[GitRepository]` fails and names the missing path.
 
