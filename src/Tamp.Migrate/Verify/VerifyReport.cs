@@ -52,7 +52,7 @@ internal sealed record FlaggedBy(string Via, string RuleId, string File, int Lin
 
 /// <summary>
 /// One compiler error, with the marker that accounts for it when there is one. <c>File</c> is relative to the
-/// repository root (a file outside it is <see cref="VerifyReport.Outside"/> and its name), and null when the compiler gave no location. Lines and columns are 1-based (0 with no
+/// repository root (<see cref="VerifyReport.Outside"/> for a file outside it; a path is cut off after <c>bin/</c> or <c>obj/</c>), and null when the compiler gave no location. Lines and columns are 1-based (0 with no
 /// location) and <c>EndColumn</c> is exclusive. A null <c>FlaggedBy</c> means the error is unflagged.
 /// </summary>
 internal sealed record VerifiedError(
@@ -120,8 +120,8 @@ internal sealed record VerifyReport
     /// </summary>
     public bool GeneratedSourcesIncluded { get; init; }
 
-    /// <summary>The prefix of a file outside the repository. Where it is on this machine is not in the report.</summary>
-    public const string Outside = "(outside the repository)/";
+    /// <summary>In place of the path of a file outside the repository.</summary>
+    public const string Outside = "(outside the repository)";
 
     /// <summary>
     /// The exit code this result stands for. Only the two statuses that are a pass exit 0: a status this

@@ -6,16 +6,18 @@ using Tamp.Migrate.Verify;
 namespace Tamp.Cli.Mcp;
 
 /// <summary>
-/// Proves, from a compiled build, that running it hands control to Tamp: its entry point calls
-/// <c>Tamp.TampBuild.Execute&lt;T&gt;</c> of Tamp.Core, and on the way there calls nothing that could be another build
-/// system. It reads what the compiler wrote, so an alias, an <c>#if</c>, a file that isn't compiled, or a type that only has the
-/// right name makes no difference; that <c>T</c> derives from Tamp's <c>TampBuild</c> is the compiler's own
-/// constraint on the call. Nothing is loaded or run.
+/// Follows a compiled build from its entry point to <c>Tamp.TampBuild.Execute&lt;T&gt;</c> of Tamp.Core, and refuses it when
+/// it can't, or when something on the way could be another build system. It reads what the compiler wrote, so an alias, an
+/// <c>#if</c>, a file that isn't compiled, or a type that only has the right name makes no difference; that <c>T</c> derives
+/// from Tamp's <c>TampBuild</c> is the compiler's own constraint on the call. Nothing is loaded or run.
 /// <para>
-/// It passes what it recognises and refuses the rest: the build's own code (which it follows), everyday types of .NET
-/// (not the ones that start a process or load code), and resolved <c>Tamp.*</c> packages. Any other call could do
-/// anything, so the answer is "can't tell". Not looked at: what the runtime itself is told to load (startup hooks) and
-/// the initializers of referenced assemblies.
+/// On the way there may be the build's own code (which is followed), everyday types of .NET (not the ones that start a
+/// process or load code), and resolved <c>Tamp.*</c> packages. Any other type, in whatever instruction or type argument it
+/// stands, is a refusal: using it can run its code.
+/// </para>
+/// <para>
+/// Not looked at: what <c>Execute&lt;T&gt;</c> does from there on, which includes the build class's constructor and field
+/// initializers; what the runtime is told to load (startup hooks); the initializers of referenced assemblies.
 /// </para>
 /// </summary>
 internal static class BuildEntryPoint
@@ -56,9 +58,11 @@ internal static class BuildEntryPoint
 
     private static readonly HashSet<string> SystemTypes = new(StringComparer.Ordinal)
     {
-        "Array", "Boolean", "Char", "Console", "Convert", "DateTime", "DateTimeOffset", "Double", "Enum", "Environment", "GC", "Guid", "IAsyncDisposable",
-        "IDisposable", "Index", "Int32", "Int64", "Lazy`1", "Math", "MemoryExtensions", "Nullable`1", "Object", "OperatingSystem", "Range", "ReadOnlySpan`1",
-        "Span`1", "String", "StringComparer", "TimeSpan", "Tuple", "Uri", "ValueTuple", "Version",
+        "Array", "Boolean", "Byte", "Char", "Comparison`1", "Console", "ConsoleColor", "Convert", "DateOnly", "DateTime", "DateTimeOffset", "Decimal", "Double",
+        "Enum", "Environment", "GC", "Guid", "IAsyncDisposable", "IComparable", "IComparable`1", "IDisposable", "IEquatable`1", "Index", "Int16", "Int32", "Int64",
+        "IntPtr", "Lazy`1", "Math", "MemoryExtensions", "Nullable`1", "Object", "OperatingSystem", "Range", "ReadOnlySpan`1", "SByte", "Single", "Span`1",
+        "String", "StringComparer", "StringComparison", "StringSplitOptions", "TimeOnly", "TimeSpan", "Tuple", "UInt16", "UInt32", "UInt64", "UIntPtr", "Uri",
+        "ValueTuple", "ValueType", "Version",
     };
 
     private static bool IsEveryday(string space, string type) =>
@@ -69,6 +73,7 @@ internal static class BuildEntryPoint
     private sealed class Walk(PEReader pe, MetadataReader reader, IReadOnlyCollection<string> resolved)
     {
         private readonly HashSet<MethodDefinitionHandle> _seen = [];
+        private readonly HashSet<TypeDefinitionHandle> _whole = [];
         private readonly Queue<MethodDefinitionHandle> _next = new();
         private bool _executes;
         private string? _problem;
@@ -82,6 +87,10 @@ internal static class BuildEntryPoint
             var entry = MetadataTokens.EntityHandle(entryPoint);
             if (entry.Kind != HandleKind.MethodDefinition || entry.IsNil) return "it has no entry point (a Main method)";
             Enqueue((MethodDefinitionHandle)entry);
+            // An explicit static constructor of the type Main is in runs before Main. Plain field initializers (which make the
+            // type beforefieldinit) run when a field is used, and are followed there.
+            var program = reader.GetTypeDefinition(reader.GetMethodDefinition((MethodDefinitionHandle)entry).GetDeclaringType());
+            if ((program.Attributes & System.Reflection.TypeAttributes.BeforeFieldInit) == 0) EnqueueType(reader.GetMethodDefinition((MethodDefinitionHandle)entry).GetDeclaringType(), all: false);
             // A module initializer runs before Main.
             foreach (var h in reader.GetTypeDefinition(MetadataTokens.TypeDefinitionHandle(1)).GetMethods()) Enqueue(h);
 
@@ -123,8 +132,11 @@ internal static class BuildEntryPoint
                         if (targets < 0 || targets > il.RemainingBytes / 4) throw new BadImageFormatException();
                         il.Offset += targets * 4;
                         break;
-                    case (>= 0x7B and <= 0x80) or 0x8C or 0xFE15: // a field, box, initobj: can run the type's initializer, or hand the value on
-                        Touch(MetadataTokens.EntityHandle(il.ReadInt32()), all: op is 0x8C or 0xFE15);
+                    // ldsfld and the other field instructions, and every one that names a type; ldtoken can also name a method.
+                    // A value of the type can be there afterwards without a constructor having run, but for castclass and isinst.
+                    case (>= 0x7B and <= 0x80) or 0x70 or 0x71 or 0x74 or 0x75 or 0x79 or 0x81 or 0x8C or 0x8D or 0x8F or (>= 0xA3 and <= 0xA5)
+                        or 0xC2 or 0xC6 or 0xD0 or 0xFE15 or 0xFE16 or 0xFE1C:
+                        Touch(MetadataTokens.EntityHandle(il.ReadInt32()), all: op is not ((>= 0x7B and <= 0x80) or 0x74 or 0x75));
                         break;
                     default:
                         il.Offset += OperandSize(op);
@@ -152,21 +164,15 @@ internal static class BuildEntryPoint
                         break;
                     }
                     // A state machine that is a struct is handed over as a type argument, and never constructed by a call.
-                    foreach (var type in TypeArguments(generic)) EnqueueType(type, all: true);
+                    var arguments = new TypesIn();
+                    generic.DecodeSignature(arguments, null);
+                    Follow(arguments, all: true);
                     Call(generic.Method);
                     break;
                 case HandleKind.MemberReference:
                     var member = reader.GetMemberReference((MemberReferenceHandle)target);
-                    if (member.Parent.Kind == HandleKind.TypeSpecification && OwnType(member.Parent) is { } ownGeneric)
-                    {
-                        EnqueueType(ownGeneric, all: true);
-                        break;
-                    }
-                    if (Origin(member.Parent) is not { } from)
-                        _problem = $"its Main calls {reader.GetString(member.Name)}, and it can't be told where that is from";
-                    else if (!(Framework.Value.Contains(from.Assembly) && IsEveryday(from.Namespace, from.Type))
-                             && !(from.Assembly.StartsWith("Tamp.", StringComparison.Ordinal) && resolved.Contains(from.Assembly, StringComparer.OrdinalIgnoreCase)))
-                        _problem = $"its Main reaches {from.Type}.{reader.GetString(member.Name)} of {from.Assembly}, which could run something other than Tamp. Let Main only call Execute<T>(args), and move the rest into the build";
+                    if (member.Parent.Kind is HandleKind.TypeReference or HandleKind.TypeSpecification) Touch(target, all: true);
+                    else _problem = $"its Main calls {reader.GetString(member.Name)}, and it can't be told where that is from";
                     break;
                 default:
                     _problem = "its Main makes a call that could not be followed";
@@ -174,23 +180,60 @@ internal static class BuildEntryPoint
             }
         }
 
-        // All of a type's methods, or only its static constructor.
+        // All of a type's methods, with those it inherits (an interface can bring a body too), or only its static constructor.
         private void EnqueueType(TypeDefinitionHandle type, bool all)
         {
-            foreach (var h in reader.GetTypeDefinition(type).GetMethods())
+            var definition = reader.GetTypeDefinition(type);
+            foreach (var h in definition.GetMethods())
                 if (all || reader.GetString(reader.GetMethodDefinition(h).Name) == ".cctor") Enqueue(h);
+            if (!all || !_whole.Add(type)) return;
+            foreach (var inherited in definition.GetInterfaceImplementations().Select(i => reader.GetInterfaceImplementation(i).Interface).Append(definition.BaseType))
+                if (!inherited.IsNil) Touch(inherited, all: true);
         }
 
+        // An instruction that names a type, or a member of one.
         private void Touch(EntityHandle token, bool all)
         {
-            var type = token.Kind switch
+            var member = "";
+            switch (token.Kind)
             {
-                HandleKind.FieldDefinition => reader.GetFieldDefinition((FieldDefinitionHandle)token).GetDeclaringType(),
-                HandleKind.MemberReference => reader.GetMemberReference((MemberReferenceHandle)token).Parent,
-                _ => token,
-            };
-            if (type.Kind == HandleKind.TypeSpecification && OwnType(type) is { } generic) type = generic;
-            if (type.Kind == HandleKind.TypeDefinition) EnqueueType((TypeDefinitionHandle)type, all);
+                case HandleKind.FieldDefinition:
+                    (token, all) = (reader.GetFieldDefinition((FieldDefinitionHandle)token).GetDeclaringType(), false);
+                    break;
+                case HandleKind.MemberReference:
+                    var reference = reader.GetMemberReference((MemberReferenceHandle)token);
+                    (token, member) = (reference.Parent, "." + reader.GetString(reference.Name));
+                    all |= token.Kind == HandleKind.TypeSpecification; // what is generic can use its type arguments anywhere
+                    break;
+                case HandleKind.MethodDefinition or HandleKind.MethodSpecification: // ldtoken
+                    Call(token);
+                    return;
+            }
+            var types = new TypesIn();
+            switch (token.Kind)
+            {
+                case HandleKind.TypeDefinition: types.Own.Add((TypeDefinitionHandle)token); break;
+                case HandleKind.TypeReference: types.Others.Add((TypeReferenceHandle)token); break;
+                case HandleKind.TypeSpecification: reader.GetTypeSpecification((TypeSpecificationHandle)token).DecodeSignature(types, null); break;
+                default: _problem = "its Main uses something that could not be followed"; return;
+            }
+            Follow(types, all, member);
+        }
+
+        // The build's own types are followed. Of the others, only the recognised ones can be there.
+        private void Follow(TypesIn types, bool all, string member = "")
+        {
+            foreach (var type in types.Own) EnqueueType(type, all);
+            foreach (var type in types.Others)
+            {
+                if (_problem is not null) return;
+                if (Origin(type) is not { } from)
+                    _problem = "its Main uses a type, and it can't be told where that is from";
+                else if (!(Framework.Value.Contains(from.Assembly) && IsEveryday(from.Namespace, from.Type))
+                         && !(from.Assembly.StartsWith("Tamp.", StringComparison.Ordinal) && resolved.Contains(from.Assembly, StringComparer.OrdinalIgnoreCase)))
+                    _problem = $"its Main reaches {from.Type}{member} of {from.Assembly}, which could run something other than Tamp. "
+                        + "Let Main, and a static constructor of the class it is in, do nothing but call Execute<T>(args), and move the rest into the build";
+            }
         }
 
         private bool IsExecute(MemberReference member)
@@ -203,45 +246,16 @@ internal static class BuildEntryPoint
         // Where a type is from; a nested one goes by the type it is in.
         private (string Assembly, string Namespace, string Type)? Origin(EntityHandle type)
         {
-            switch (type.Kind)
+            if (type.Kind != HandleKind.TypeReference) return null;
+            var reference = reader.GetTypeReference((TypeReferenceHandle)type);
+            var scope = reference.ResolutionScope;
+            return scope.Kind switch
             {
-                case HandleKind.TypeReference:
-                    var reference = reader.GetTypeReference((TypeReferenceHandle)type);
-                    var scope = reference.ResolutionScope;
-                    return scope.Kind switch
-                    {
-                        HandleKind.AssemblyReference => (reader.GetString(reader.GetAssemblyReference((AssemblyReferenceHandle)scope).Name),
-                            reader.GetString(reference.Namespace), reader.GetString(reference.Name)),
-                        HandleKind.TypeReference => Origin(scope),
-                        _ => null,
-                    };
-                case HandleKind.TypeSpecification:
-                    var blob = reader.GetBlobReader(reader.GetTypeSpecification((TypeSpecificationHandle)type).Signature);
-                    var code = blob.ReadSignatureTypeCode();
-                    if (code is SignatureTypeCode.Array or SignatureTypeCode.SZArray) return ("System.Runtime", "System", "Array"); // an array's own Get, Set, Address
-                    if (code != SignatureTypeCode.GenericTypeInstance) return null;
-                    blob.ReadCompressedInteger(); // class or value type
-                    return Origin(blob.ReadTypeHandle());
-                default:
-                    return null;
-            }
-        }
-
-        // The build's own generic type behind a type specification, or null.
-        private TypeDefinitionHandle? OwnType(EntityHandle specification)
-        {
-            var blob = reader.GetBlobReader(reader.GetTypeSpecification((TypeSpecificationHandle)specification).Signature);
-            if (blob.ReadSignatureTypeCode() != SignatureTypeCode.GenericTypeInstance) return null;
-            blob.ReadCompressedInteger();
-            var type = blob.ReadTypeHandle();
-            return type.Kind == HandleKind.TypeDefinition ? (TypeDefinitionHandle)type : null;
-        }
-
-        private List<TypeDefinitionHandle> TypeArguments(MethodSpecification method)
-        {
-            var found = new List<TypeDefinitionHandle>();
-            method.DecodeSignature(new OwnTypes(found), null);
-            return found;
+                HandleKind.AssemblyReference => (reader.GetString(reader.GetAssemblyReference((AssemblyReferenceHandle)scope).Name),
+                    reader.GetString(reference.Namespace), reader.GetString(reference.Name)),
+                HandleKind.TypeReference => Origin(scope),
+                _ => null,
+            };
         }
     }
 
@@ -257,11 +271,14 @@ internal static class BuildEntryPoint
         _ => 0,
     };
 
-    // Collects the build's own types out of a signature.
-    private sealed class OwnTypes(List<TypeDefinitionHandle> found) : ISignatureTypeProvider<int, object?>
+    // Collects the types a signature names, at any depth.
+    private sealed class TypesIn : ISignatureTypeProvider<int, object?>
     {
-        public int GetTypeFromDefinition(MetadataReader reader, TypeDefinitionHandle handle, byte rawTypeKind) { found.Add(handle); return 0; }
-        public int GetTypeFromReference(MetadataReader reader, TypeReferenceHandle handle, byte rawTypeKind) => 0;
+        public List<TypeDefinitionHandle> Own { get; } = [];
+        public List<TypeReferenceHandle> Others { get; } = [];
+
+        public int GetTypeFromDefinition(MetadataReader reader, TypeDefinitionHandle handle, byte rawTypeKind) { Own.Add(handle); return 0; }
+        public int GetTypeFromReference(MetadataReader reader, TypeReferenceHandle handle, byte rawTypeKind) { Others.Add(handle); return 0; }
         public int GetTypeFromSpecification(MetadataReader reader, object? genericContext, TypeSpecificationHandle handle, byte rawTypeKind) =>
             reader.GetTypeSpecification(handle).DecodeSignature(this, genericContext);
         public int GetPrimitiveType(PrimitiveTypeCode typeCode) => 0;

@@ -235,22 +235,37 @@ every satellite.
 
 ### Which builds are started
 
-`list_targets`, `describe_target`, `plan`, `run_target` and `migration_status` compile the build project, and start it only
-when it is shown to be a Tamp build: it resolves the package `Tamp.Core` and none of NUKE's, and its `Main` goes to
-`TampBuild.Execute<T>`, calling nothing on the way but the build's own code, everyday .NET types and `Tamp.*` packages. A
-NUKE build would ignore Tamp's arguments and run its default target. When it is not shown, nothing is run and the reason
-is returned: `{"error": "_build.csproj could not be shown to be a Tamp build, so it was not run: …"}` (from `run_target`,
+`list_targets`, `describe_target`, `plan`, `run_target` and `migration_status` compile the build project, and refuse to
+start it unless both hold:
+
+- it resolves the package `Tamp.Core` and none of NUKE's;
+- its `Main` can be followed to `TampBuild.Execute<T>` through code the tool can read: the build's own code, a list of
+  everyday .NET types, and `Tamp.*` packages. A use of any other type on the way is a refusal.
+
+A NUKE build would ignore Tamp's arguments and run its default target. On a refusal nothing is run and the reason is
+returned: `{"error": "_build.csproj could not be shown to be a Tamp build, so it was not run: …"}` (from `run_target`,
 exit code `-1` with the reason in `stderr`; from `migration_status`, parity `unavailable`). If your `Main` does more than
-`Execute<Build>(args)`, move the rest into the build. Of compile errors these tools name the id and the place only;
-`compile_diagnostics` or `dotnet build` shows the messages.
+`Execute<Build>(args)`, move the rest into the build. A project with several target frameworks is refused too. Of compile
+errors these tools name the id and the place only; `compile_diagnostics` or `dotnet build` shows the messages.
+
+The check does not look at .NET startup hooks, at initializers of referenced assemblies, or at anything from
+`Execute<T>` on, the build class's constructor included.
+
+### What these checks are for
+
+They protect against **accidents**: running a NUKE or half-migrated build by mistake, a secret from the environment that a
+build tool happened to print ending up in an agent's context or a committed report, an agent trusting a result that is out
+of date or incomplete. **They are not a sandbox against a repository that sets out to deceive.** Compiling a build project
+already executes that repository's MSBuild targets, analyzers and source generators. Point these tools only at a
+repository whose build you would run yourself.
 
 ### The NUKE migration loop
 
 Two read tools let an agent finish what [`tamp migrate nuke`](adr/0021-nuke-to-tamp-migration.md) left marked: resolve
-a marker, call `compile_diagnostics`, call `migration_status`, repeat. The migration is done when no marker is left,
-the compile is `clean`, and parity is `match`, or you have checked every difference and caveat by hand: a finished
-build that uses components lists their targets as `extra-in-tamp`. The [playbook](nuke-migration/agent-playbook.md)
-says how to read it.
+a marker, call `compile_diagnostics`, call `migration_status`, repeat. The migration is done when no marker is left, a
+`compile_diagnostics` run just now is `clean`, and the targets agree with NUKE's own `--help` output, recorded before the
+migration, with every parity difference and caveat checked by hand: a finished build that uses components lists their
+targets as `extra-in-tamp`. The [playbook](nuke-migration/agent-playbook.md) says how to read it.
 Neither tool changes a source file.
 
 Both run code from the repository. `compile_diagnostics` builds the build project, which executes the repository's
@@ -293,11 +308,20 @@ first. `via` is `marker`, `declaration` or `build-project`. These fields appear 
 for the last three statuses), `buildErrors` (for `not-compiled`), and `generatedSources` with `generatedSourcesIncluded`
 for a build that uses source generators (`false` means the counts are an upper bound).
 
-`file` is relative to the repository root; a file elsewhere is `(outside the repository)/` and its name. `buildErrors`
-names every error by id, with its file and line when it has them. The text of an error is the compiler's (ids `CS`, `CA`,
-`IDE`, `SYSLIB`, `TAMP`) or NuGet's, with addresses cut to scheme and host. For a few well-known MSBuild and SDK errors it is
-a fixed explanation. For everything else, such as an `<Error>` task or a command the build runs, it says that the message was
-withheld: run `dotnet build` yourself to read it.
+`file` is relative to the repository root. A file elsewhere is `(outside the repository)`, one that isn't there is
+`(file not found)`, and the path of one the build generated is cut short.
+
+The text of an error is returned only for a compiler error (ids `CS`, `CA`, `IDE`, `SYSLIB`, `TAMP`) in a source file that
+is in the repository, not under a `bin` or `obj` folder, and was there before the compile started. For every other error
+the message says that it was withheld. `buildErrors` names each error by id, with its file and line when it has them, and a
+fixed sentence for well-known NuGet, MSBuild and SDK errors; for a NuGet error also the level and the package id. NuGet's
+own text, addresses and paths are not returned. Run `dotnet build` yourself to read the rest. `tamp-migration.json` and
+`.md` hold the same.
+
+What that rule does not cover: a compiler message quotes names from the source, so a secret written there as a name can
+appear. An analyzer or generator that reports under one of those ids is taken for the compiler. A source file that an
+earlier build wrote into the repository counts as source, and `#line` can place an error in one. An error id is shown when
+it is 2 to 10 capital letters and up to 6 digits, whoever chose it.
 
 A `tamp-migration.json` that can't be read (a merge conflict in it, say) stops the run and is left as it is: it may be
 the only record of the NUKE target graph.
@@ -331,22 +355,34 @@ Argument: `maxMarkers` (default 100).
   in a disabled `#if` region.
 - `report.problem` says why a report that is there can't be read. `verify.status` is then `unreadable`; it is `none`
   when there is no verify result.
-- `verify.freshness` compares a hash of the build's files with the one recorded when the result was taken: `current`,
-  `stale`, or `unknown`. It covers the build directory's C#, project, props and targets files, and `Directory.*.props` /
-  `.targets`, `Directory.Build.rsp`, `global.json`, `nuget.config`, `packages.lock.json`, `.editorconfig` and
-  `.globalconfig` from there up to the root. When the compile read any other file (a linked source, an import from
-  elsewhere, another project), the result is `unknown` and `note` names some of them. It does not see the installed SDK,
-  restored packages, user-level configuration or environment variables.
-- `parity.status` is `match` (everything was compared), `match-with-gaps` (no difference found, but `caveats` names
-  what could not be compared), `different`, or `unavailable` (with a `reason`). It compares the NUKE graph recorded in
-  the report at migration time with Tamp's graph now. A difference's `kind` is `missing-in-tamp`, `extra-in-tamp` or
-  `edges`; an edge is `dependsOn`, `after` or `triggers`. Restating an edge on its other end is not a difference:
-  `A.Before(B)` is `B.After(A)`.
-- `parity.caveats` says what could not be compared: anything in the NUKE source or build project that was not recognised.
-  Examples are a component from a package, a call on a target that is not NUKE's own, any `#if`, a `<Compile>` or
-  `<Import>` in the project, a `Try*` edge Tamp does not have. A report from a version that did not record this has a
-  caveat too. **One that is missing in Tamp is not
-  detected**, so check each by hand.
+- `verify.freshness` is `current`, `stale` or `unknown`. `current` means that the inputs this tool records are unchanged
+  since the result was taken: every file under the build directory except the projects' own `bin/` and `obj/`, and
+  `Directory.*.props` / `.targets`, `Directory.Build.rsp`, `global.json`, `nuget.config`, `packages.lock.json`,
+  `.editorconfig` and `.globalconfig` in every directory above it up to the filesystem root (so another machine can read
+  `stale`). When the compile read any other file (a linked source, an import from elsewhere, another project), the result is
+  `unknown` and `note` names some of them. It does not see the installed SDK, restored packages, user-level configuration,
+  environment variables, or a file outside the build directory that only a target reads. `compile_diagnostics` is the
+  authority: run it again before relying on a result for anything that matters, such as calling the migration done.
+- `parity.status` compares the NUKE graph recorded in the report at migration time with Tamp's graph now:
+  - `match`: no difference was found between NUKE's graph, as read from the files MSBuild says are compiled, and Tamp's,
+    and nothing unrecognised was met. **It is not proof that the builds are equivalent.** The ground truth is NUKE's own
+    `--help` output, recorded before the migration (Phase 1 of the [playbook](nuke-migration/agent-playbook.md)).
+  - `match-with-gaps`: no difference was found, but `caveats` names what could not be compared.
+  - `different`, or `unavailable` (with a `reason`).
+- A difference's `kind` is `missing-in-tamp`, `extra-in-tamp`, `edges`, `default-missing-in-tamp` or
+  `default-extra-in-tamp` (what runs when no target is named). An edge is `dependsOn`, `after` or `triggers`. Restating an
+  edge on its other end is not a difference: `A.Before(B)` is `B.After(A)`. A default target that was added only to depend
+  on NUKE's defaults is a caveat, not a difference.
+- `parity.caveats` lists what was met in the NUKE source or build project and not recognised. Examples are a component
+  from a package, a base type that could be another one than the source's, a call on a target that is not NUKE's own, any
+  `#if`, syntax the tool can't read, a file that is compiled and was not read, a `Try*` edge Tamp does not have. A report
+  from a version that did not record this has a caveat too. **Something lost there is not detected**, so check each by hand.
+- What `match` does not cover: an extension method in a package with the name of one of NUKE's own calls, code that changes
+  the graph when the build runs, and source files that a target adds during the build without a `<Target>` this tool sees.
+
+To know which files are compiled, `tamp migrate nuke` asks MSBuild to evaluate the NUKE build project
+(`dotnet msbuild -getItem:Compile`). That runs no target and restores nothing, but it does evaluate the project. If it
+fails, that is a caveat.
 
 ## Capability tiers — correct-by-default
 

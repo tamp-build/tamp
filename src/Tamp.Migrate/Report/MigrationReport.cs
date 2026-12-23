@@ -111,6 +111,7 @@ public sealed class MigrationReport
             optional = t.Optional.Count > 0 ? t.Optional : null,
             unresolved = Some(t.Unresolved),
         }),
+        defaultTargets = g.DefaultTargets,
         inheritedFrom = Some(g.InheritedFrom),
         gaps = g.Gaps,
     };
@@ -167,6 +168,8 @@ public sealed class MigrationReport
             foreach (var t in g.Targets)
                 md.AppendLine($"| `{t.Name}` | `{t.File}:{t.Line}` | {Cell(Edges(t))} |");
         }
+        if (g.DefaultTargets is { } defaults)
+            md.AppendLine().AppendLine(defaults.Count == 0 ? "NUKE had no default target." : $"NUKE's default target: {string.Join(", ", defaults.Select(d => $"`{d}`"))}.");
         if (g.InheritedFrom.Count > 0)
             md.AppendLine().AppendLine(
                 $"The build class also took members from {string.Join(", ", g.InheritedFrom.Select(i => $"`{i}`"))}, declared outside the build's source: "

@@ -294,6 +294,9 @@
         ]
       }
     ],
+    "defaultTargets": [
+      "Pack"
+    ],
     "gaps": []
   }
 }

@@ -25,7 +25,8 @@ internal static class Verifier
         if (FindProject(buildRoot, out var problem) is not { } project)
             return VerifyReport.NotCompiled(buildDirectory, [problem]);
 
-        var projectPath = Relative(root, project);
+        var started = DateTime.UtcNow;
+        var projectPath = Relative(root, project)!;
         var projectText = File.ReadAllText(project);
         if (NukeReferences.InProject(projectText) is { } named) return StillNuke(projectPath, named);
 
@@ -33,21 +34,26 @@ internal static class Verifier
         // The project doesn't say so itself: Directory.Build.props, a property, another project or package does.
         if (result.NukePackage is { } package) return StillNuke(projectPath, package);
         var notHashed = result.Inputs?.Where(i => !BuildInputs.Covers(root, buildDirectory, i) && !BuildInputs.Covers(root, buildDirectory, PhysicalPath.Of(i)))
-            .Select(i => Relative(root, i)).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).Take(20).ToList();
+            .Select(i => Shown(Relative(root, i))!).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).Take(20).ToList();
         if (result.Succeeded) return VerifyReport.Compiled(projectPath, []) with { InputsNotHashed = notHashed };
         if (result.Errors.Count == 0)
         {
             var why = result.BuildErrors
                 .Concat(result.Failures.SelectMany(f => SafeOutput.Explain(f, result.NuGetMessages)
-                    .Select(text => $"{SafeOutput.ShownId(f.Id)}{(f.File is null ? "" : $" ({Relative(root, f.File)}{(f.Line > 0 ? $", line {f.Line}" : "")})")}: {text}")))
+                    .Select(text => $"{SafeOutput.ShownId(f.Id)}{(f.File is null ? "" : $" ({Shown(Relative(root, f.File))}{(f.Line > 0 ? $", line {f.Line}" : "")})")}: {text}")))
                 .Distinct(StringComparer.Ordinal).ToList();
             return VerifyReport.NotCompiled(projectPath, why.Count > 0 ? why : ["The build failed without a compiler error."]);
         }
 
         var attributor = new ErrorAttributor(sources, new SourceFile(projectPath, projectText), RuleNames(mapping));
-        var errors = result.Errors.Select(e => e with { File = e.File is null ? null : Relative(root, e.File) });
-        // Attributed by their text, and only then cut down to what can be repeated.
-        var attributed = attributor.Attribute(errors).Select(e => e with { Id = SafeOutput.ShownId(e.Id), Message = SafeOutput.CompilerText(e.Id, e.Message) }).ToList();
+        var errors = result.Errors.Select(e => e with { File = Relative(root, e.File) });
+        // Attributed by their text and place, and only then cut down to what can be repeated.
+        var attributed = attributor.Attribute(errors).Select(e => e with
+        {
+            Id = SafeOutput.ShownId(e.Id),
+            Message = SafeOutput.CompilerText(e.Id, e.Message, IsSource(root, e.File, started)),
+            File = ShownIfThere(root, e.File),
+        }).ToList();
         return VerifyReport.Compiled(projectPath, attributed, result.Complete, result.GeneratedSources, result.GeneratedSourcesIncluded) with { InputsNotHashed = notHashed };
     }
 
@@ -97,18 +103,37 @@ internal static class Verifier
         return null;
     }
 
-    // Under the root: relative, with forward slashes (the report's convention). Generated code: as given. A file
-    // outside the repository: said to be, and named without its path. The root is a physical path (Program resolves it), and
-    // so is what the compiler reports; a file the build itself reaches through a link is resolved before it is
-    // given up on.
-    private static string Relative(string root, string path)
+    // Under the root: relative, with forward slashes (the report's convention). Generated code: as given. A file outside
+    // the repository: only that. The root is a physical path (Program resolves it), and so is what the compiler reports;
+    // a file the build itself reaches through a link is resolved before it is given up on.
+    internal static string? Relative(string root, string? path)
     {
-        if (!Path.IsPathRooted(path)) return path;
+        if (path is null || !Path.IsPathRooted(path)) return path;
         foreach (var candidate in new[] { path, PhysicalPath.Of(path) })
         {
             var relative = Path.GetRelativePath(root, candidate);
             if (!relative.StartsWith("..", StringComparison.Ordinal) && !Path.IsPathRooted(relative)) return relative.Replace('\\', '/');
         }
-        return VerifyReport.Outside + Path.GetFileName(path);
+        return VerifyReport.Outside;
     }
+
+    // What a build writes to bin/ or obj/ can be named after anything: such a path is cut off there. So is the name a
+    // generator gave its file.
+    internal static string? Shown(string? file)
+    {
+        if (file is null) return null;
+        if (file.StartsWith(DotnetBuildCompiler.GeneratedPrefix, StringComparison.Ordinal)) return DotnetBuildCompiler.GeneratedPrefix + "…";
+        var parts = file.Split('/');
+        var output = Array.FindIndex(parts, BuildInputs.IsOutputName);
+        return output >= 0 && output < parts.Length - 1 ? string.Join('/', parts[..(output + 1)]) + "/…" : file;
+    }
+
+    // A path no file is at can be anything (CS2001).
+    private static string? ShownIfThere(string root, string? file) =>
+        file is null || file == VerifyReport.Outside || file.StartsWith(DotnetBuildCompiler.GeneratedPrefix, StringComparison.Ordinal) || File.Exists(Path.Combine(root, file)) ? Shown(file) : "(file not found)";
+
+    // A file of the repository that was there before this compile and is not in an output folder.
+    private static bool IsSource(string root, string? file, DateTime started) =>
+        file is not null && file == Shown(file) && file != VerifyReport.Outside && Path.Combine(root, file) is var full
+        && File.Exists(full) && File.GetLastWriteTimeUtc(full) <= started;
 }

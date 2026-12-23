@@ -6,41 +6,38 @@ namespace Tamp.Migrate.Verify;
 // Self-contained like VerifyReport.cs: `tamp mcp` in Tamp.Cli links it to compare the hash a verify run recorded.
 
 /// <summary>
-/// A hash of what a build is compiled from, so a verify result can be told from one of a different build. By
+/// A hash of the files a build is recorded as made of, so a verify result can be told from one of a different build. By
 /// content: file times say nothing after a clone, and nothing about a file that was deleted.
+/// <para>
+/// Recorded: every file under the build directory except each project's own <c>bin/</c> and <c>obj/</c>, and
+/// <see cref="InheritedFiles"/> in every directory above it, up to the root of the file system, as MSBuild, NuGet, the SDK
+/// and the compiler look for them. Not recorded: anything else that is on the machine (the SDK, restored packages, a
+/// user's own configuration, environment variables), and any other file a target of the build reads.
+/// </para>
 /// </summary>
 internal static class BuildInputs
 {
-    private static readonly string[] BuildFileExtensions = [".cs", ".csproj", ".props", ".targets"];
-
     private static readonly string[] InheritedFiles =
         ["Directory.Build.props", "Directory.Build.targets", "Directory.Packages.props", "Directory.Solution.props", "Directory.Solution.targets", "Directory.Build.rsp",
          "global.json", "nuget.config", "packages.lock.json", ".editorconfig", ".globalconfig"];
 
-    /// <summary>
-    /// The build directory's sources, projects, props and targets (<c>bin/</c> and <c>obj/</c> aside), and the files
-    /// MSBuild, NuGet, the SDK and the compiler pick up from there up to <paramref name="root"/>. What else a build was
-    /// compiled from is what <see cref="Covers"/> says no to. Line endings don't count, because git may change them in a clone.
-    /// </summary>
-    /// <returns>The hash, or null when a file could not be read.</returns>
+    /// <summary>The hash. Line endings don't count, because git may change them in a clone; which files there are does.</summary>
+    /// <returns>Null when a file could not be read.</returns>
     public static string? Hash(string root, string buildDirectory)
     {
         try
         {
-            var fullRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
-            var build = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.Combine(fullRoot, buildDirectory)));
+            var build = BuildRoot(root, buildDirectory);
             if (!Directory.Exists(build)) return null;
 
-            var files = Directory.EnumerateFiles(build, "*", SearchOption.AllDirectories)
-                .Select(f => (Name: "build/" + Path.GetRelativePath(build, f).Replace('\\', '/'), Path: f))
-                .Where(f => BuildFileExtensions.Contains(Path.GetExtension(f.Path), StringComparer.OrdinalIgnoreCase) || IsInherited(f.Path))
-                .Where(f => !IsOutput(f.Name))
-                .ToList();
+            // With the build at the root of the repository the report is among its files, and changes with every run.
+            var files = Files(build).Where(f => !(Path.GetDirectoryName(f) == build && Path.GetFileName(f).StartsWith("tamp-migration.", StringComparison.Ordinal)))
+                .Select(f => (Name: "build/" + Path.GetRelativePath(build, f).Replace('\\', '/'), Path: f)).ToList();
             var level = 0;
-            for (var at = build; !at.Equals(fullRoot, StringComparison.OrdinalIgnoreCase) && Path.GetDirectoryName(at) is { } parent; at = parent)
+            for (var at = Path.GetDirectoryName(build); at is not null; at = Path.GetDirectoryName(at))
             {
                 level++;
-                files.AddRange(Directory.EnumerateFiles(parent).Where(IsInherited).Select(f => (Name: $"up{level}/{Path.GetFileName(f)}", Path: f)));
+                files.AddRange(Inherited(at).Select(f => (Name: $"up{level}/{Path.GetFileName(f)}", Path: f)));
             }
 
             using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
@@ -55,19 +52,42 @@ internal static class BuildInputs
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
     }
 
+    /// <summary>
+    /// The files under a build directory, apart from what a build writes: <c>bin/</c> and <c>obj/</c> beside a project
+    /// file (or at the top). A folder of that name anywhere else is source, and the SDK compiles what is in it.
+    /// </summary>
+    public static IReadOnlyList<string> Files(string buildRoot)
+    {
+        var found = new List<string>();
+        var next = new Stack<string>([buildRoot]);
+        while (next.TryPop(out var directory))
+        {
+            found.AddRange(Directory.EnumerateFiles(directory));
+            var hasProject = directory == buildRoot || Directory.EnumerateFiles(directory, "*.*proj").Any();
+            foreach (var child in new DirectoryInfo(directory).EnumerateDirectories())
+            {
+                if (child.Name == ".git" || (hasProject && IsOutputName(child.Name))) continue;
+                // A link back to a directory this one is in would never end.
+                if (child.LinkTarget is not null && child.ResolveLinkTarget(returnFinalTarget: true) is { } target && IsUnder(target.FullName, directory)) continue;
+                next.Push(child.FullName);
+            }
+        }
+        return found;
+    }
+
     /// <summary>Whether a change to the file would change the hash, or the file is the build's own output.</summary>
     /// <param name="root">The repository root.</param>
     /// <param name="buildDirectory">The build project's directory, relative to the root.</param>
     /// <param name="file">An absolute path.</param>
     public static bool Covers(string root, string buildDirectory, string file)
     {
-        var fullRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
-        var build = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.Combine(fullRoot, buildDirectory)));
-        if (IsUnder(build, file))
-            return IsOutput(Path.GetRelativePath(build, file)) || BuildFileExtensions.Contains(Path.GetExtension(file), StringComparer.OrdinalIgnoreCase) || IsInherited(file);
-        var directory = Path.GetDirectoryName(Path.GetFullPath(file)) ?? "";
-        return IsInherited(file) && IsUnder(fullRoot, file) && IsUnder(directory, build);
+        var build = BuildRoot(root, buildDirectory);
+        return IsUnder(build, file)
+            || (InheritedFiles.Contains(Path.GetFileName(file), StringComparer.OrdinalIgnoreCase) && IsUnder(Path.GetDirectoryName(Path.GetFullPath(file)) ?? "", build));
     }
+
+    /// <summary>The name of a folder a build writes to.</summary>
+    public static bool IsOutputName(string name) => name.Equals("bin", StringComparison.OrdinalIgnoreCase) || name.Equals("obj", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>The path is in the directory, at any depth.</summary>
     public static bool IsUnder(string directory, string path)
@@ -76,8 +96,13 @@ internal static class BuildInputs
         return relative != ".." && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) && !Path.IsPathRooted(relative);
     }
 
-    private static bool IsOutput(string relative) => relative.Split('/', '\\')
-        .Any(part => part.Equals("bin", StringComparison.OrdinalIgnoreCase) || part.Equals("obj", StringComparison.OrdinalIgnoreCase));
+    private static string BuildRoot(string root, string buildDirectory) =>
+        Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.Combine(Path.GetFullPath(root), buildDirectory)));
 
-    private static bool IsInherited(string path) => InheritedFiles.Contains(Path.GetFileName(path), StringComparer.OrdinalIgnoreCase);
+    private static List<string> Inherited(string directory)
+    {
+        try { return Directory.EnumerateFiles(directory).Where(f => InheritedFiles.Contains(Path.GetFileName(f), StringComparer.OrdinalIgnoreCase)).ToList(); }
+        // A directory above the repository that this account may not list can still be one the tools find a file in.
+        catch (UnauthorizedAccessException) { return InheritedFiles.Select(n => Path.Combine(directory, n)).Where(File.Exists).ToList(); }
+    }
 }

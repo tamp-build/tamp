@@ -169,7 +169,7 @@ public sealed class MigrateCorpusTests : IDisposable
         File.WriteAllText(Path.Combine(build, "_build.csproj"), NukeProject);
         File.WriteAllText(Path.Combine(build, "Build.cs"), nuke);
 
-        var exit = Program.Run(["nuke", "--root", root, "--allow-dirty"], new NoCompile());
+        var exit = Program.Run(["nuke", "--root", root, "--allow-dirty"], new NoCompile(), (_, _) => new ProjectEvaluation { Compiled = ["build/Build.cs"] });
 
         Assert.Equal(MigrateExitCodes.Success, exit);
         return (Normalise(File.ReadAllText(Path.Combine(build, "Build.cs"))), Normalise(File.ReadAllText(Path.Combine(root, "tamp-migration.json"))));

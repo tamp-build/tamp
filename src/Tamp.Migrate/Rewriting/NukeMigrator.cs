@@ -3,6 +3,7 @@ using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Tamp.Migrate.Mapping;
 using Tamp.Migrate.Report;
+using Tamp.Migrate.Verify;
 
 namespace Tamp.Migrate.Rewriting;
 
@@ -43,6 +44,9 @@ public sealed class NukeMigrator
 
     private readonly MigrationMapping _mapping;
     private readonly MigrationOptions _options;
+
+    /// <summary>Asks MSBuild what the build project compiles, for the recorded graph. Without it the graph has a gap that says so.</summary>
+    internal Func<ProjectEvaluation>? Evaluate { get; init; }
 
     public NukeMigrator(MigrationMapping mapping, MigrationOptions? options = null)
     {
@@ -130,7 +134,7 @@ public sealed class NukeMigrator
             ChangedFiles = changed.Concat(generated.Select(g => g.Path)).ToList(),
             Sites = ordered,
             CarriedMarkers = carried.OrderBy(c => c.File, StringComparer.Ordinal).ThenBy(c => c.Line).ThenBy(c => c.RuleId, StringComparer.Ordinal).ToList(),
-            NukeGraph = TargetGraphExtractor.Extract(trees, ProjectFiles(repositoryFiles, readFile)),
+            NukeGraph = TargetGraphExtractor.Extract(build.Declarations, ProjectFiles(repositoryFiles, readFile), Evaluate),
         }) { Deleted = deleted, Warnings = warnings };
     }
 

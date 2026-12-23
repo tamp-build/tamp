@@ -61,6 +61,12 @@ internal sealed record NukeTargetGraph
     public IReadOnlyList<NukeTarget> Targets { get; init; } = [];
 
     /// <summary>
+    /// The targets NUKE ran when none was named (<c>Execute&lt;Build&gt;(x =&gt; x.Compile)</c>). Null when that was not read;
+    /// <see cref="Gaps"/> says why.
+    /// </summary>
+    public IReadOnlyList<string>? DefaultTargets { get; init; }
+
+    /// <summary>
     /// Base-list entries of the build class that are declared outside the build's own source (NUKE components
     /// such as <c>ICompile</c>). Their targets and edges are not in <see cref="Targets"/>.
     /// </summary>
@@ -106,6 +112,7 @@ internal sealed record NukeTargetGraph
                             .Select(o => new OptionalEdge(Json.Text(o, "edge")!, Json.Text(o, "target")!)).ToList(),
                         Unresolved = Json.Names(t, "unresolved"),
                     }).ToList(),
+                DefaultTargets = g.TryGetProperty("defaultTargets", out _) ? Json.Names(g, "defaultTargets") : null,
                 InheritedFrom = Json.Names(g, "inheritedFrom"),
                 Gaps = Json.Names(g, "gaps").Concat(Whole(g) ? [] : [NotWhole]).ToList(),
             };
@@ -119,11 +126,11 @@ internal sealed record NukeTargetGraph
 
     // Everything in the section is something this version writes, so the reader above dropped nothing.
     private static bool Whole(JsonElement g) =>
-        g.TryGetProperty("gaps", out _) && g.TryGetProperty("targets", out var targets) && targets.ValueKind == JsonValueKind.Array
+        g.TryGetProperty("gaps", out var gaps) && (g.TryGetProperty("defaultTargets", out _) || Json.Names(g, "gaps").Count > 0) && gaps.ValueKind == JsonValueKind.Array && g.TryGetProperty("targets", out var targets) && targets.ValueKind == JsonValueKind.Array
         && g.EnumerateObject().All(p => p.Name switch
         {
             "targets" => true,
-            "gaps" or "inheritedFrom" => IsNames(p.Value),
+            "gaps" or "inheritedFrom" or "defaultTargets" => IsNames(p.Value),
             _ => false,
         })
         && targets.EnumerateArray().All(t => Json.Text(t, "name") is { Length: > 0 } && t.EnumerateObject().All(p =>
@@ -151,6 +158,9 @@ internal sealed record TampTarget
 internal sealed record TampTargetGraph
 {
     public IReadOnlyList<TampTarget> Targets { get; init; } = [];
+
+    /// <summary>What Tamp runs when no target is named. Null when the catalog does not say.</summary>
+    public IReadOnlyList<string>? Defaults { get; init; }
 
     /// <summary>
     /// Reads the catalog out of a build's standard output. Only the JSON document is read: a build can print
@@ -190,6 +200,7 @@ internal sealed record TampTargetGraph
                 return null;
             return new TampTargetGraph
             {
+                Defaults = root.TryGetProperty("defaults", out var defaults) && defaults.ValueKind == JsonValueKind.Array ? Json.Names(root, "defaults") : null,
                 Targets = Json.Items(root, "targets")
                     .Where(t => Json.Text(t, "name") is { Length: > 0 })
                     .Select(t => new TampTarget
@@ -209,7 +220,10 @@ internal sealed record TampTargetGraph
 /// <summary>What the parity check says.</summary>
 internal static class ParityStatus
 {
-    /// <summary>Every target and edge of the NUKE graph was compared, and the two graphs are the same.</summary>
+    /// <summary>
+    /// No difference was found between the NUKE graph, as read from the files MSBuild says are compiled, and Tamp's, and nothing
+    /// was met that was not recognised. That is not proof that the builds are equivalent.
+    /// </summary>
     public const string Match = "match";
 
     /// <summary>No difference in what could be compared, but <see cref="GraphParity.Caveats"/> names what could not be.</summary>
@@ -229,6 +243,12 @@ internal static class ParityKind
 
     /// <summary>The target is in both graphs and its edges differ.</summary>
     public const string Edges = "edges";
+
+    /// <summary>NUKE ran the target when none was named; Tamp does not.</summary>
+    public const string DefaultMissingInTamp = "default-missing-in-tamp";
+
+    /// <summary>Tamp runs the target when none is named; NUKE did not.</summary>
+    public const string DefaultExtraInTamp = "default-extra-in-tamp";
 }
 
 /// <summary>
@@ -300,12 +320,16 @@ internal sealed record GraphParity
         // (a component's target): it is not "extra" in Tamp, and it is missing there when Tamp has none.
         var known = new HashSet<string>(declared, StringComparer.Ordinal);
         known.UnionWith(nukeEdges.Names);
+        known.UnionWith(nuke.DefaultTargets ?? []);
         // Named only by a Try* call: it may never have been in the NUKE build, so it is neither missing nor extra.
         var perhaps = optional.Names.Where(n => !known.Contains(n)).ToHashSet(StringComparer.Ordinal);
         var inTamp = tamp.Targets.Select(t => t.Name).ToHashSet(StringComparer.Ordinal);
+        // The way to keep several default targets, or one a component declares: a target of Tamp's own that only depends on them.
+        var standIn = nuke.DefaultTargets is { Count: > 0 } wanted && tamp.Defaults is [var only] && !known.Contains(only)
+            && tampEdges.Of(DependsOn, only).ToHashSet(StringComparer.Ordinal).SetEquals(wanted) && !tampEdges.Touches(only, except: DependsOn) ? only : null;
 
         var differences = new List<TargetDifference>();
-        foreach (var name in known.Union(inTamp).Where(n => !perhaps.Contains(n)).Order(StringComparer.Ordinal))
+        foreach (var name in known.Union(inTamp).Where(n => !perhaps.Contains(n) && n != standIn).Order(StringComparer.Ordinal))
         {
             if (!inTamp.Contains(name))
             {
@@ -332,13 +356,21 @@ internal sealed record GraphParity
             }
             if (edges.Count > 0) differences.Add(new TargetDifference(name, ParityKind.Edges, edges));
         }
+        if (nuke.DefaultTargets is { } ranInNuke && tamp.Defaults is { } runInTamp && standIn is null)
+        {
+            differences.AddRange(ranInNuke.Except(runInTamp, StringComparer.Ordinal).Where(inTamp.Contains).Select(t => new TargetDifference(t, ParityKind.DefaultMissingInTamp)));
+            differences.AddRange(runInTamp.Except(ranInNuke, StringComparer.Ordinal).Where(known.Contains).Select(t => new TargetDifference(t, ParityKind.DefaultExtraInTamp)));
+        }
 
         return new GraphParity
         {
             NukeTargets = nuke.Targets.Count,
             TampTargets = tamp.Targets.Count,
             Differences = differences,
-            Caveats = CaveatsOf(nuke, optional.Except(nukeEdges).Except(tampEdges)),
+            Caveats = [.. CaveatsOf(nuke, optional.Except(nukeEdges).Except(tampEdges)),
+                .. nuke.DefaultTargets is null && nuke.Gaps.Count == 0 ? ["The recorded NUKE graph does not say what NUKE's default target was."] : Array.Empty<string>(),
+                .. tamp.Defaults is null ? ["Tamp's target list does not say what its default target is, so it was not compared."] : Array.Empty<string>(),
+                .. standIn is null ? Array.Empty<string>() : [$"Tamp's default target {standIn} stands in for NUKE's ({string.Join(", ", nuke.DefaultTargets!)}): it is not in the NUKE graph, and depends on exactly those."]],
         };
     }
 
@@ -368,7 +400,7 @@ internal sealed record GraphParity
                 $"NUKE target {t.Name}: {string.Join(" ", t.Unresolved)} could not be read from the source, "
                 + "so the edges it declared are not in the recorded NUKE graph, and one that is missing in Tamp is not detected.");
         foreach (var gap in nuke.Gaps)
-            caveats.Add($"In the NUKE source: {gap} A target or an edge that came from there and is missing in Tamp is not detected.");
+            caveats.Add($"In the NUKE source: {gap} What that hides, and Tamp has lost, is not detected.");
         foreach (var (kind, target, other) in notInTamp.All)
             caveats.Add(
                 $"NUKE's {target} {kind} {other} was a Try* call, which counts only when the build has {other}. Tamp has no such edge. "
@@ -391,6 +423,9 @@ internal sealed record GraphParity
             Names.Add(target);
             Names.Add(other);
         }
+
+        // An edge of another kind, or one of any kind on another target that leads to this one.
+        public bool Touches(string target, string except) => All.Any(e => (e.Target == target && e.Kind != except) || e.Other == target);
 
         public IEnumerable<(string Kind, string Target, string Other)> All =>
             _edges.SelectMany(e => e.Value.Select(other => (e.Key.Kind, e.Key.Target, Other: other)))

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Xml;
 using System.Xml.Linq;
 
@@ -39,14 +40,30 @@ internal static class NukeReferences
 }
 
 /// <summary>
+/// An entry of the log NuGet keeps in the assets file, without its text: that quotes the addresses of package sources, and
+/// a credential can be in any part of one.
+/// </summary>
+/// <param name="Code"><c>NU1101</c>.</param>
+/// <param name="Level">Lower case: <c>error</c>, <c>warning</c>; empty when the entry has none.</param>
+/// <param name="Package">The package id the entry is about, when it names one.</param>
+internal sealed record NuGetMessage(string Code, string Level, string? Package)
+{
+    private static readonly Regex KnownCode = new(@"^NU\d{4}$", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(2));
+    private static readonly Regex PackageId = new(@"^\w+([_.-]\w+)*$", RegexOptions.CultureInvariant | RegexOptions.ECMAScript, TimeSpan.FromSeconds(2));
+
+    public static NuGetMessage? Of(string code, string level, string package) => !KnownCode.IsMatch(code) ? null : new(
+        code, level.ToLowerInvariant() is "error" or "warning" ? level.ToLowerInvariant() : "", package.Length <= 100 && PackageId.IsMatch(package) ? package : null);
+}
+
+/// <summary>
 /// The packages and projects a build project resolves to, from the assets file of a restore that has just run:
 /// whatever brings a package in (the project, <c>Directory.Build.props</c>, a property, another project, another
 /// package), it is in there.
 /// </summary>
 /// <param name="Names">Package and project names in the resolved graph.</param>
 /// <param name="Problem">Why it could not be resolved; null when it was.</param>
-/// <param name="Messages">What NuGet itself recorded of the restore, by code: its own text, not a line someone printed.</param>
-internal sealed record ResolvedPackages(IReadOnlyList<string> Names, string? Problem = null, IReadOnlyList<(string Code, string Text)>? Messages = null)
+/// <param name="Messages">What NuGet recorded of the restore.</param>
+internal sealed record ResolvedPackages(IReadOnlyList<string> Names, string? Problem = null, IReadOnlyList<NuGetMessage>? Messages = null)
 {
     /// <summary>The NUKE package in the graph, or null.</summary>
     public string? Nuke => Names.FirstOrDefault(NukeReferences.IsNuke);
@@ -74,7 +91,7 @@ internal sealed record ResolvedPackages(IReadOnlyList<string> Names, string? Pro
             using var document = JsonDocument.Parse(File.ReadAllText(assetsFile));
             var root = document.RootElement;
             var messages = root.ValueKind == JsonValueKind.Object && root.TryGetProperty("logs", out var logs) && logs.ValueKind == JsonValueKind.Array
-                ? logs.EnumerateArray().Select(l => (Code: Text(l, "code"), Message: Text(l, "message"))).Where(l => l.Code.Length > 0).ToList()
+                ? logs.EnumerateArray().Select(l => NuGetMessage.Of(Text(l, "code"), Text(l, "level"), Text(l, "libraryId"))).OfType<NuGetMessage>().ToList()
                 : [];
             if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("libraries", out var libraries) || libraries.ValueKind != JsonValueKind.Object)
                 return new ResolvedPackages([], "the build project's package assets file has no list of packages", messages);

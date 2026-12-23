@@ -8,9 +8,10 @@ namespace Tamp.Cli.Mcp;
 /// through this one check (<see cref="BuildProjectInvoker"/>): <c>tamp mcp</c> also locates a NUKE <c>_build.csproj</c>, and NUKE
 /// ignores arguments it doesn't know and runs its default target, so listing such a build's targets would run it.
 /// <para>
-/// A build is run only on proof that it is Tamp's: it compiles, it resolves <c>Tamp.Core</c> and no package of NUKE's, <c>dotnet
-/// run</c> would start the assembly that was just compiled, and that assembly's entry point goes to Tamp and nowhere else
-/// (<see cref="BuildEntryPoint"/>). That no trace of NUKE was found is not proof.
+/// A build is run only when it compiles, resolves <c>Tamp.Core</c> and no package of NUKE's, <c>dotnet run</c> would start the
+/// assembly that was just compiled, and that assembly's entry point can be followed to <c>TampBuild.Execute&lt;T&gt;</c>
+/// (<see cref="BuildEntryPoint"/>, which says what it does not look at). That no trace of NUKE was found is not enough.
+/// This is against running the wrong build by mistake. It is no sandbox: compiling already runs the project's own targets.
 /// </para>
 /// </summary>
 internal static class BuildGuard
@@ -38,7 +39,14 @@ internal static class BuildGuard
         var packages = ResolvedPackages.Read(properties.GetValueOrDefault("ProjectAssetsFile") is { Length: > 0 } assets ? Path.GetFullPath(assets, directory) : null);
         if (packages.Nuke is { } nuke)
             return $"{name} resolves to the package {nuke}, so it is a NUKE build and was not run (NUKE would run its default target). Migrate it first: `tamp migrate nuke`.";
-        if (run.ExitCode != 0) return $"{name} does not compile, so it was not run.{Errors(run, directory)} Run `dotnet build` on it to see the messages.";
+        if (run.ExitCode != 0)
+        {
+            var failures = SafeOutput.FailuresIn(run.Stdout + "\n" + run.Stderr, directory);
+            // ComputeRunArguments is not there when a project is built for several frameworks, compile as it may.
+            if (failures.Count > 0 && failures.All(f => f.Id == "MSB4057"))
+                return $"{name} has no single assembly that `dotnet run` would start (error MSB4057, as for a project with several target frameworks), so it was not run. Give it a single <TargetFramework>.";
+            return $"{name} does not compile, so it was not run.{Errors(failures)} Run `dotnet build` on it to see the messages.";
+        }
 
         var why = properties.Count == 0 ? "the SDK's answer about it could not be read (something in the build may print to standard output)"
             : packages.Problem is { } unknown ? unknown
@@ -62,10 +70,10 @@ internal static class BuildGuard
     }
 
     // Which errors, not what they say: see SafeOutput.
-    private static string Errors(MigrateRun run, string directory)
+    private static string Errors(IReadOnlyList<BuildFailure> found)
     {
-        var failures = SafeOutput.FailuresIn(run.Stdout + "\n" + run.Stderr, directory)
-            .Select(f => SafeOutput.ShownId(f.Id) + (f.File is null ? "" : $" in {Path.GetFileName(f.File)}{(f.Line > 0 ? $" line {f.Line}" : "")}"))
+        var failures = found
+            .Select(f => SafeOutput.ShownId(f.Id) + (f.File is null || f.File.Split('/', '\\').Any(BuildInputs.IsOutputName) ? "" : $" in {Path.GetFileName(f.File)}{(f.Line > 0 ? $" line {f.Line}" : "")}"))
             .Distinct(StringComparer.Ordinal).Take(10).ToList();
         return failures.Count == 0 ? "" : $" Errors: {string.Join(", ", failures)}.";
     }

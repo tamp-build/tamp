@@ -28,7 +28,7 @@ internal sealed record CompileResult
     public IReadOnlyList<BuildFailure> Failures { get; init; } = [];
 
     /// <summary>What NuGet recorded of the restore: the text for <see cref="Failures"/> that are its own.</summary>
-    public IReadOnlyList<(string Code, string Text)> NuGetMessages { get; init; } = [];
+    public IReadOnlyList<NuGetMessage> NuGetMessages { get; init; } = [];
 
     /// <summary>
     /// Every file the build was compiled from (sources, imports, references, analyzers, their configuration) apart from
@@ -165,7 +165,7 @@ internal sealed class DotnetBuildCompiler(string? scratchRoot = null) : IBuildCo
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
         {
-            return NotBuilt($"dotnet build couldn't be started ({ex.Message}).");
+            return NotBuilt($"dotnet build couldn't be started ({ex.GetType().Name}).");
         }
         finally
         {
@@ -300,12 +300,12 @@ internal sealed class DotnetBuildCompiler(string? scratchRoot = null) : IBuildCo
     private static string Escape(string value) =>
         value.Replace("%", "%25", StringComparison.Ordinal).Replace(";", "%3B", StringComparison.Ordinal).Replace(",", "%2C", StringComparison.Ordinal);
 
-    private sealed record Finished(int ExitCode, string StandardOutput, string Output, bool TimedOut);
+    internal sealed record Finished(int ExitCode, string StandardOutput, string Output, bool TimedOut);
 
     // One dotnet process, run to its end or to the deadline. On the deadline the whole process tree goes:
     // MSBuild's worker nodes and the compiler are children, and would otherwise keep running (and keep this
     // process's pipes open).
-    private static Finished Run(string dotnet, IReadOnlyList<string> arguments, string workingDirectory, TimeSpan remaining)
+    internal static Finished Run(string dotnet, IReadOnlyList<string> arguments, string workingDirectory, TimeSpan remaining)
     {
         if (remaining <= TimeSpan.Zero) return new Finished(-1, "", "", TimedOut: true);
         var psi = new ProcessStartInfo(dotnet)
@@ -349,7 +349,7 @@ internal sealed class DotnetBuildCompiler(string? scratchRoot = null) : IBuildCo
     /// task of its own. Those aren't in the compiler's log, so this is the one place console text is read, and only for
     /// which errors there were (<see cref="SafeOutput"/>).
     /// </summary>
-    internal static CompileResult Failed(string output, int exitCode, string projectDirectory, IReadOnlyList<(string Code, string Text)> nuget)
+    internal static CompileResult Failed(string output, int exitCode, string projectDirectory, IReadOnlyList<NuGetMessage> nuget)
     {
         var failures = SafeOutput.FailuresIn(output, projectDirectory);
         return new CompileResult

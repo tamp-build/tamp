@@ -173,8 +173,8 @@ public sealed class McpMigrationToolsTests : IDisposable
     public void A_Graph_With_Gaps_Never_Reads_As_A_Plain_Match(string onTarget, string onGraph, string caveat)
     {
         var build = Corpus("exact");
-        build.Catalog = """{"targets":[{"name":"Pack"}]}""";
-        File.WriteAllText(Path.Combine(_root, "tamp-migration.json"), "{\"nukeGraph\":{\"targets\":[{\"name\":\"Pack\"," + onTarget + "}]" + onGraph + "}}");
+        build.Catalog = """{"defaults":["Pack"],"targets":[{"name":"Pack"}]}""";
+        File.WriteAllText(Path.Combine(_root, "tamp-migration.json"), "{\"nukeGraph\":{\"defaultTargets\":[\"Pack\"],\"targets\":[{\"name\":\"Pack\"," + onTarget + "}]" + onGraph + "}}");
 
         var parity = Parse(Tools(build).MigrationStatus()).GetProperty("parity");
 
@@ -665,7 +665,7 @@ public sealed class McpMigrationToolsTests : IDisposable
         {
             Exit = 1, // `dotnet tool execute` itself failed
             Stdout = "tamp-migrate-stdout-sentinel\n",
-            Stderr = "Unrecognized command or argument 'execute'.\n::add-mask::hunter2\n\n",
+            Stderr = "error NU1101: Unable to find package Tamp.Migrate in https://hunter2@feed/hunter2\nhunter2\n::add-mask::hunter2\n\n",
         };
 
         var text = Tools(new FakeBuild(), migrate).CompileDiagnostics();
@@ -676,8 +676,8 @@ public sealed class McpMigrationToolsTests : IDisposable
         var why = result.GetProperty("notVerified").GetString()!;
         Assert.Contains("could not be fetched or started", why, StringComparison.Ordinal);
         Assert.Contains($"Tamp.Migrate@{MigrateForwarder.PackageVersion}", why, StringComparison.Ordinal);
-        Assert.Contains("Unrecognized command or argument 'execute'.", why, StringComparison.Ordinal);
-        // Not what the child printed as it came: no workflow commands, and nothing of its standard output.
+        Assert.Contains("NU1101: the package is in none of the configured package sources", why, StringComparison.Ordinal);
+        // Which error it was, and none of the text.
         Assert.DoesNotContain("hunter2", text, StringComparison.Ordinal);
         Assert.DoesNotContain("sentinel", text, StringComparison.Ordinal);
         Assert.False(result.TryGetProperty("project", out _));
@@ -722,7 +722,7 @@ public sealed class McpMigrationToolsTests : IDisposable
         {
             Exit = exit,
             Stdout = stdout,
-            Stderr = "Unhandled exception. System.InvalidOperationException: it fell over\n   at Tamp.Migrate.Program.Run() in /home/someone/src/Program.cs:line 9\n",
+            Stderr = "Unhandled exception. System.InvalidOperationException: it fell over /home/someone\n   at Tamp.Migrate.Program.Run() in /home/someone/src/Program.cs:line 9\n",
         };
 
         var result = Parse(Tools(new FakeBuild(), migrate).CompileDiagnostics());
@@ -730,7 +730,7 @@ public sealed class McpMigrationToolsTests : IDisposable
         Assert.Equal("not-run", result.GetProperty("status").GetString());
         var why = result.GetProperty("notVerified").GetString()!;
         Assert.Contains($"crashed (exit code {exit})", why, StringComparison.Ordinal);
-        Assert.Contains("it fell over", why, StringComparison.Ordinal);
+        Assert.Contains("Unhandled exception: System.InvalidOperationException", why, StringComparison.Ordinal);
         Assert.DoesNotContain("SDK", why, StringComparison.Ordinal);
         Assert.DoesNotContain("someone", why, StringComparison.Ordinal);
     }
@@ -744,7 +744,7 @@ public sealed class McpMigrationToolsTests : IDisposable
 
         var text = Tools(new FakeBuild(), migrate).CompileDiagnostics();
 
-        Assert.Equal("(outside the repository)/Shared.cs", Parse(text).GetProperty("diagnostics")[0].GetProperty("file").GetString());
+        Assert.Equal("(outside the repository)", Parse(text).GetProperty("diagnostics")[0].GetProperty("file").GetString());
         Assert.DoesNotContain("someone", text, StringComparison.Ordinal);
     }
 

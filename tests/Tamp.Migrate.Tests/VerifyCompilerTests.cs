@@ -350,23 +350,44 @@ public sealed class VerifyCompilerTests
     [Fact]
     public void A_Build_That_Failed_Before_Compiling_Says_Why()
     {
-        // What NuGet wrote into the assets file, and the ids on the console. The console's text is not used.
+        // From NuGet's log: code, level and package. Neither its text nor the console's is used.
         const string console = """
             C:\repo\build\_build.csproj : error NU1102: something else [C:\repo\build\_build.csproj]
             C:\repo\build\_build.csproj : error NU1301: something else [C:\repo\build\_build.csproj]
             """;
-        var why = Shown(console, ("NU1102", "Unable to find package Tamp.Core with version (>= 99.0.0)\n  - Found 48 version(s) in nuget.org [ Nearest version: 1.21.2 ]"),
-            ("NU1301", "Unable to load the service index for source https://me:hunter2@feed.example/hunter2/index.json?sig=hunter2."));
+        var why = Shown(console, new NuGetMessage("NU1102", "error", "Tamp.Core"), new NuGetMessage("NU1301", "error", null), new NuGetMessage("NU1903", "warning", "Other"));
 
         Assert.Equal(
         [
-            "NU1102: Unable to find package Tamp.Core with version (>= 99.0.0)   - Found 48 version(s) in nuget.org [ Nearest version: 1.21.2 ]",
-            "NU1301: Unable to load the service index for source https://feed.example/…",
+            "NU1102: error, package Tamp.Core: the package exists, but no version in the configured package sources satisfies the version asked for.",
+            "NU1301: error: a package source could not be read: it is unreachable, does not exist, or refused the credentials. Its address is not shown.",
         ], why);
     }
 
+    /// <summary>An assets file with everything in its log that could carry an address or a credential.</summary>
+    [Fact]
+    public void Of_NuGets_Log_Only_The_Code_The_Level_And_The_Package_Are_Read()
+    {
+        var directory = Directory.CreateTempSubdirectory("tamp-assets-").FullName;
+        try
+        {
+            var assets = Path.Combine(directory, "project.assets.json");
+            File.WriteAllText(assets, """
+                {"libraries":{},"logs":[
+                  {"code":"NU1301","level":"Error","message":"source hunter2","filePath":"hunter2","targetGraphs":["hunter2"]},
+                  {"code":"NU1101","level":"Error","message":"hunter2","libraryId":"Acme.Build-X_1"},
+                  {"code":"NU1101","level":"hunter2","message":"hunter2","libraryId":"user:hunter2@feed"},
+                  {"code":"hunter2","level":"Error"}]}
+                """);
+
+            Assert.Equal([new NuGetMessage("NU1301", "error", null), new NuGetMessage("NU1101", "error", "Acme.Build-X_1"), new NuGetMessage("NU1101", "", null)],
+                ResolvedPackages.Read(assets).Messages);
+        }
+        finally { Directory.Delete(directory, recursive: true); }
+    }
+
     // What a report shows of a build that failed before compiling.
-    private static IReadOnlyList<string> Shown(string console, params (string, string)[] nuget)
+    private static IReadOnlyList<string> Shown(string console, params NuGetMessage[] nuget)
     {
         var root = Directory.CreateTempSubdirectory("tamp-shown-").FullName;
         try
@@ -400,7 +421,8 @@ public sealed class VerifyCompilerTests
     [InlineData("error ACME1: hunter2", "ACME1: (message withheld")]
     [InlineData("error hunter2: denied", "(id withheld): (message withheld")]
     [InlineData("error CS0103: hunter2", "CS0103: (message withheld")] // printed, not in the compiler's log
-    [InlineData("error NU1301: hunter2", "NU1301: (message withheld")] // printed, not in NuGet's record
+    [InlineData("error NU1301: hunter2", "NU1301: a package source could not be read")]
+    [InlineData("error NU9999: hunter2", "NU9999: NuGet could not restore")]
     [InlineData("error TS2304: Cannot find name 'hunter2'", "TS2304: (message withheld")]
     [InlineData("curl: (22) error E22: hunter2", "E22")]
     [InlineData("{root}/build/_build.csproj(9,5): error MSB3073: The command \"login --token hunter2\" exited with code 7. [x]", "MSB3073 (build/_build.csproj, line 9): a command the build runs failed. The command and its output are not shown.")]
@@ -409,7 +431,7 @@ public sealed class VerifyCompilerTests
     [InlineData("{root}/build/_build.csproj : error NETSDK1045: hunter2", "NETSDK1045 (build/_build.csproj): the .NET SDK in use does not support")]
     [InlineData("multi\nerror X\nhunter2 : error ABC123: a\nhunter2\n", "ABC123: (message withheld")]
     [InlineData("::add-mask::hunter2\n::error file=x::error ABC1: hunter2", "(id withheld): (message withheld")]
-    public void The_Text_Of_A_Line_On_The_Console_Is_Never_Returned(string console, string shown)
+    public void The_Text_Of_A_Line_On_The_Console_Is_Not_Returned(string console, string shown)
     {
         var why = string.Join("\n", Shown(console));
 
@@ -431,7 +453,8 @@ public sealed class VerifyCompilerTests
     [InlineData("CS0103 hunter2", false)]
     public void The_Text_Of_A_Compile_Error_Is_Returned_Only_For_The_Toolchains_Own(string id, bool shown)
     {
-        Assert.Equal(shown ? "the text" : SafeOutput.Withheld, SafeOutput.CompilerText(id, "the text"));
+        Assert.Equal(shown ? "the text" : SafeOutput.Withheld, SafeOutput.CompilerText(id, "the text", inSource: true));
+        Assert.Equal(SafeOutput.Withheld, SafeOutput.CompilerText(id, "the text", inSource: false));
         Assert.DoesNotContain("hunter2", SafeOutput.ShownId(id), StringComparison.Ordinal);
     }
 

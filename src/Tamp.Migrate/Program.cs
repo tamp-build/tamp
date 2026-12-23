@@ -26,10 +26,13 @@ internal static class Program
     /// <summary>How long <c>--verify</c>'s compile may take unless <c>--verify-timeout</c> says otherwise.</summary>
     internal static readonly TimeSpan DefaultVerifyTimeout = TimeSpan.FromMinutes(15);
 
-    public static int Main(string[] args) => Run(args, new DotnetBuildCompiler());
+    public static int Main(string[] args) => Run(args, new DotnetBuildCompiler(), ProjectEvaluation.Of);
 
-    /// <summary><see cref="Main"/>, with what <c>--verify</c> compiles with: <c>dotnet build</c>, or a stand-in under test.</summary>
-    internal static int Run(string[] args, IBuildCompiler compiler)
+    /// <summary><see cref="Main"/>, with what starts a <c>dotnet</c> process handed in, so that a test starts none.</summary>
+    /// <param name="args">The command line.</param>
+    /// <param name="compiler">What <c>--verify</c> compiles with.</param>
+    /// <param name="evaluate">Asks MSBuild what a build project compiles: (repository root, build project). Null asks nothing.</param>
+    internal static int Run(string[] args, IBuildCompiler compiler, Func<string, string, ProjectEvaluation>? evaluate = null)
     {
         if (args.Length == 0 || args[0] is "--help" or "-h")
         {
@@ -121,7 +124,11 @@ internal static class Program
 
         var options = new MigrationOptions(major, tampVersion, buildDir);
         var mapping = MigrationMapping.LoadEmbedded();
+        // Asked only when the source is a NUKE build, and before anything is rewritten.
         var result = new NukeMigrator(mapping, options)
+        {
+            Evaluate = evaluate is null ? null : () => Verifier.FindProject(buildRoot, out var none) is { } project ? evaluate(root, project) : new ProjectEvaluation { Problem = none },
+        }
             .Migrate(files, repositoryFiles, path => File.Exists(Path.Combine(root, path)) ? File.ReadAllText(Path.Combine(root, path)) : null);
 
         var written = new List<string>();
@@ -155,7 +162,7 @@ internal static class Program
             catch (Exception ex)
 #pragma warning restore CA1031
             {
-                result.Report.Verify = VerifyReport.NotCompiled(buildDir, [$"--verify failed before it had a result ({ex.GetType().Name}): {ex.Message}"]);
+                result.Report.Verify = VerifyReport.NotCompiled(buildDir, [$"--verify failed before it had a result ({ex.GetType().Name})."]);
             }
             result.Report.Verify = result.Report.Verify with { InputsHash = inputs, TakenAt = takenAt };
             if (!WriteReports(root, result.Report, "That report is this run's, written before the compile. It has no verify result, and the one from this compile is lost: run it again."))
@@ -250,20 +257,15 @@ internal static class Program
         return v.ExitCode;
     }
 
-    // The build's C# files as they are on disk, bin/ and obj/ aside. Paths relative to the root.
+    // The build's C# files as they are on disk, the project's bin/ and obj/ aside. Paths relative to the root.
     private static List<SourceFile> SourceFiles(string root, string buildRoot) =>
-        Directory.EnumerateFiles(buildRoot, "*.cs", SearchOption.AllDirectories)
-            .Where(f => !IsUnder(root, f, "bin") && !IsUnder(root, f, "obj"))
+        BuildInputs.Files(buildRoot).Where(f => Path.GetExtension(f).Equals(".cs", StringComparison.OrdinalIgnoreCase))
             .OrderBy(f => f, StringComparer.Ordinal)
             .Select(f => new SourceFile(Relative(root, f), File.ReadAllText(f)))
             .ToList();
 
     private static IEnumerable<string> Existing(string dir, SearchOption option = SearchOption.TopDirectoryOnly) =>
         Directory.Exists(dir) ? Directory.EnumerateFiles(dir, "*", option) : [];
-
-    // bin/obj under the build directory, not anywhere in the absolute path (a repo can live under ~/obj).
-    private static bool IsUnder(string root, string path, string dir) =>
-        Relative(root, path).Split('/').Contains(dir, StringComparer.OrdinalIgnoreCase);
 
     private static string Relative(string root, string path) => Path.GetRelativePath(root, path).Replace('\\', '/');
 

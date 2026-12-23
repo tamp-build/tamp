@@ -54,8 +54,8 @@ internal sealed class TampMcpToolset
 
     // One check for every tool that starts the build (BuildGuard).
     private const string Starts =
-        "Compiles the build project first, and starts it only when it is shown to be a Tamp build (its Main goes to TampBuild.Execute<T> "
-        + "and to no other package); otherwise the reason is returned.";
+        "Compiles the build project first, and starts it only when no NUKE package is resolved and its Main can be followed to "
+        + "TampBuild.Execute<T> through code this tool can read; otherwise the reason is returned.";
 
     [McpServerTool(Name = "list_targets"), Description("List the build's targets with their dependencies, produced artifacts, and capability tier (JSON). " + Starts)]
     public string ListTargets() => _tools.ListTargets();
@@ -89,10 +89,10 @@ internal sealed class TampMcpToolset
         + "not-compiled: the build never reached the compiler and nothing was counted, not a pass | not-run: the check itself "
         + "could not be made (the tool could not be fetched, crashed, ran out of time, or tamp-migration.json is damaged), which "
         + "says nothing about the build), project, complete, errors, "
-        + "underMarker, atDeclaration, unflagged, diagnostics[] {file (repository-relative; a file elsewhere is (outside the repository)/name), line, column, endLine, endColumn "
-        + "(1-based, end exclusive), id, message, flaggedBy {via: marker | declaration | build-project, ruleId, file, line} or null "
+        + "underMarker, atDeclaration, unflagged, diagnostics[] {file (repository-relative; a file elsewhere is (outside the repository), one the build generated is cut short), line, column, endLine, endColumn "
+        + "(1-based, end exclusive), id, message (the compiler's text for an error in a source file of the repository; withheld, and saying so, for any other), flaggedBy {via: marker | declaration | build-project, ruleId, file, line} or null "
         + "when no marker accounts for it}, returned, truncated, unflaggedOnly. Also notVerified (why, when incomplete, "
-        + "not-compiled or not-run), buildErrors[] (not-compiled), and generatedSources with generatedSourcesIncluded when the build uses "
+        + "not-compiled or not-run), buildErrors[] (not-compiled: error ids, with a fixed explanation for well-known ones), and generatedSources with generatedSourcesIncluded when the build uses "
         + "source generators (false: the counts are an upper bound). Unflagged errors are listed first.";
 
     internal const string MigrationStatusDescription =
@@ -102,17 +102,19 @@ internal sealed class TampMcpToolset
         + "report {path, exists, problem: why it can't be read}; markers {count, byRule[] "
         + "{ruleId, count}, items[] {file, line, ruleId, text}, truncated}: the // TAMP-MIGRATE(rule-id) comments in the "
         + "build's source now (this list decides what is left, not the marker lists in the report, which are one run's); verify {status, unflagged, errors, takenAt, freshness: current | stale | unknown, note}: the last "
-        + "compile_diagnostics / --verify result in the report, status \"none\" when there is none; believe it only when freshness is "
-        + "current. That compares a hash of the build directory's C#, project, props and targets files and of the MSBuild, NuGet, SDK "
-        + "and .editorconfig files from there up to the root; it is unknown when the compile read any other file of the repository, and it does not see the "
-        + "installed SDK, restored packages or environment variables; parity {status: match | match-with-gaps | different | unavailable, reason, "
-        + "nukeTargets, tampTargets, differences[] {target, kind: missing-in-tamp | extra-in-tamp | edges, edges[] {edge: "
+        + "compile_diagnostics / --verify result in the report, status \"none\" when there is none. freshness current means only that the inputs this tool records are unchanged: every file under "
+        + "the build directory except the projects' own bin/ and obj/, and the MSBuild, NuGet, SDK and .editorconfig files above it, up to the "
+        + "filesystem root. It is unknown when the compile read another file. compile_diagnostics is the authority: run it again "
+        + "before relying on a result for anything that matters, such as calling the migration done; parity {status: match | match-with-gaps | different | unavailable, reason, "
+        + "nukeTargets, tampTargets, differences[] {target, kind: missing-in-tamp | extra-in-tamp | edges | default-missing-in-tamp | default-extra-in-tamp, edges[] {edge: "
         + "dependsOn | after | triggers, missingInTamp[], extraInTamp[]}}, caveats[]}: the NUKE target graph recorded at "
         + "migration time against Tamp's current graph. Edges are compared in one direction each, so A.Before(B) equals "
-        + "B.After(A), A.TriggeredBy(B) equals B.Triggers(A), and A.DependentFor(B) equals B.DependsOn(A). match means everything "
-        + "was compared; match-with-gaps means no difference was found but caveats[] names targets or edges that could not be "
-        + "compared, so one of those may be lost. The migration is done when markers.count is 0, compile_diagnostics is clean, and "
-        + "parity is match, or every difference and caveat has been checked by hand: a finished build that uses components "
+        + "B.After(A), A.TriggeredBy(B) equals B.Triggers(A), and A.DependentFor(B) equals B.DependsOn(A). match means no "
+        + "difference was found between NUKE's graph, as read from the files MSBuild says are compiled, and Tamp's, and nothing "
+        + "unrecognised was met. It is not proof of equivalence: the ground truth is NUKE's own --help output, recorded before migrating "
+        + "(Phase 1 of docs/nuke-migration/agent-playbook.md). match-with-gaps means no difference was found but caveats[] names what could not be "
+        + "compared, so something there may be lost. The migration is done when markers.count is 0, a compile_diagnostics run just now is clean, and "
+        + "the targets agree with that --help output, with every difference and caveat checked by hand: a finished build that uses components "
         + "reports their targets as extra-in-tamp. Never remove a target or an edge only to reach match.";
 
     [McpServerTool(Name = "compile_diagnostics"), Description(CompileDiagnosticsDescription)]

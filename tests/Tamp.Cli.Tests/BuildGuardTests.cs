@@ -41,6 +41,9 @@ public sealed class BuildGuardTests : IDisposable
     [InlineData("class Build : Tamp.TampBuild { static async System.Threading.Tasks.Task<int> Main(string[] args) { await System.Threading.Tasks.Task.Yield(); System.Console.WriteLine($\"{args.Length} argument(s)\"); return Execute<Build>(args); } }")]
     [InlineData("using System; using System.Linq; try { Environment.SetEnvironmentVariable(\"X\", \"1\"); return Tamp.TampBuild.Execute<Build>(args.Where(a => a.Length > 0).ToArray()); } catch (Exception e) { Console.Error.WriteLine(e.Message); return 1; } class Build : Tamp.TampBuild { }")]
     [InlineData("using Acme.Build; class Build : AcmeTampBuild { static int Main(string[] args) => Execute<Build>(args); }")]
+    // Field initializers of the build class do not run before Main, and what they use is the build's business.
+    [InlineData("class Build : Tamp.TampBuild { static readonly int Code = Acme.Build.Launcher.Go(); static int Main(string[] args) => Execute<Build>(args); }")]
+    [InlineData("using System; class Build : Tamp.TampBuild { static Build() { Console.OutputEncoding = System.Text.Encoding.UTF8; } static int Main(string[] args) { byte[] b = new byte[4]; var d = new System.Collections.Generic.Dictionary<string, Pair>(); d[\"a\"] = new Pair(1, \"b\"); return b.Length + d.Count > 0 ? Execute<Build>(args) : 1; } } record struct Pair(int A, string B);")]
     public void A_Build_Whose_Main_Goes_To_Tamp_Is_Run(string source)
     {
         Assert.Null(Refusal(source));
@@ -63,6 +66,24 @@ public sealed class BuildGuardTests : IDisposable
     [InlineData("class Build : Tamp.TampBuild { static int Main(string[] a) => Execute<Build>(a); } static class M { [System.Runtime.CompilerServices.ModuleInitializer] internal static void I() => Acme.Build.Launcher.Go(); }", "Acme.Build")]
     [InlineData("class Build : Tamp.TampBuild { static async System.Threading.Tasks.Task<int> Main(string[] a) { await System.Threading.Tasks.Task.Yield(); Acme.Build.Launcher.Go(); return Execute<Build>(a); } }", "Acme.Build")]
     [InlineData("class Build : Tamp.TampBuild { static int Main(string[] a) { System.IDisposable d = new S(); d.Dispose(); return Execute<Build>(a); } } struct S : System.IDisposable { public void Dispose() => Acme.Build.Launcher.Go(); }", "Acme.Build")]
+    // A static constructor of the class Main is in, whichever that is.
+    [InlineData("class Build : Tamp.TampBuild { static Build() { Acme.Build.Launcher.Go(); } static int Main(string[] a) => Execute<Build>(a); }", "Launcher.Go of Acme.Build")]
+    [InlineData("class Build : Tamp.TampBuild { } class Program { static Program() { Acme.Build.Launcher.Go(); } static int Main(string[] a) => Tamp.TampBuild.Execute<Build>(a); }", "Launcher.Go of Acme.Build")]
+    // Any use of a type from elsewhere, by whichever instruction: it can run that type's initializer.
+    [InlineData("class Build : Tamp.TampBuild { static int Main(string[] a) => Acme.Build.Eager.Code != 0 ? 1 : Execute<Build>(a); }", "Eager.Code of Acme.Build")]
+    [InlineData("class Build : Tamp.TampBuild { static int Main(string[] a) { Acme.Build.Eager.Code = 1; return Execute<Build>(a); } }", "Eager.Code of Acme.Build")]
+    [InlineData("class Build : Tamp.TampBuild { static int Main(string[] a) { ref int c = ref Acme.Build.Eager.Code; c = 1; return Execute<Build>(a); } }", "Eager.Code of Acme.Build")]
+    [InlineData("class Build : Tamp.TampBuild { static int Main(string[] a) { object o = new Acme.Build.Item[1]; System.GC.KeepAlive(o); return Execute<Build>(a); } }", "Item of Acme.Build")]
+    [InlineData("class Build : Tamp.TampBuild { static int Main(string[] a) { object o = default(Acme.Build.Item); System.GC.KeepAlive(o); return Execute<Build>(a); } }", "Item of Acme.Build")]
+    [InlineData("class Build : Tamp.TampBuild { static int Main(string[] a) { object o = a; if (o is Acme.Build.Item) { } return Execute<Build>(a); } }", "Item of Acme.Build")]
+    [InlineData("class Build : Tamp.TampBuild { static int Main(string[] a) { new System.Collections.Generic.List<Acme.Build.Item>(); return Execute<Build>(a); } }", "of Acme.Build")]
+    [InlineData("class Build : Tamp.TampBuild { static int Main(string[] a) { new G<Acme.Build.Item>(); return Execute<Build>(a); } } class G<T> { }", "of Acme.Build")]
+    // The build's own code, reached only through a type argument, an array, or a body an interface brings.
+    [InlineData("class Build : Tamp.TampBuild { static int Main(string[] a) { new Runner<S>().Do(); return Execute<Build>(a); } } interface IGo { void Go(); } struct S : IGo { public void Go() => Acme.Build.Launcher.Go(); } class Runner<T> where T : struct, IGo { public void Do() { T t = default; t.Go(); } }", "Launcher.Go of Acme.Build")]
+    [InlineData("class Build : Tamp.TampBuild { static int Main(string[] a) { new System.Collections.Generic.List<S>(new S[2]).Sort(); return Execute<Build>(a); } } struct S : System.IComparable<S> { public int CompareTo(S o) { Acme.Build.Launcher.Go(); return 0; } }", "Launcher.Go of Acme.Build")]
+    [InlineData("class Build : Tamp.TampBuild { static int Main(string[] a) { System.Array.Sort(new S[2]); return Execute<Build>(a); } } struct S : System.IComparable<S> { public int CompareTo(S o) { Acme.Build.Launcher.Go(); return 0; } }", "Launcher.Go of Acme.Build")]
+    [InlineData("class Build : Tamp.TampBuild { static int Main(string[] a) { System.Array.Sort(new S[2]); return Execute<Build>(a); } } struct S : Acme.Build.ISortable<S> { }", "ISortable`1 of Acme.Build")]
+    [InlineData("class Build : Tamp.TampBuild { static int Main(string[] a) { int x = G<S>.X; return Execute<Build>(a); } } struct S : System.IDisposable { public void Dispose() => Acme.Build.Launcher.Go(); } class G<T> where T : struct, System.IDisposable { public static int X = Run(); static int Run() { default(T).Dispose(); return 1; } }", "Launcher.Go of Acme.Build")]
     // .NET's own ways to run something else.
     [InlineData("class Build : Tamp.TampBuild { static int Main(string[] a) { System.Diagnostics.Process.Start(\"nuke\"); return Execute<Build>(a); } }", "Process.Start")]
     [InlineData("class Build : Tamp.TampBuild { static int Main(string[] a) { System.Reflection.Assembly.LoadFrom(\"x.dll\").EntryPoint!.Invoke(null, null); return Execute<Build>(a); } }", "Assembly.LoadFrom")]
@@ -159,6 +180,18 @@ public sealed class BuildGuardTests : IDisposable
         Assert.False(_build.WasRun);
     }
 
+    /// <summary>It compiles: "does not compile" would send an agent looking for an error that isn't there.</summary>
+    [Fact]
+    public void A_Project_With_Several_Target_Frameworks_Is_Told_Apart_From_One_That_Does_Not_Compile()
+    {
+        _build.Compile(TampBuild, ["Tamp.Core"]);
+        var refusal = _build.Failing($"{_build.Project} : error MSB4057: The target \"ComputeRunArguments\" does not exist in the project.\n").Run(["--list"]).Stderr;
+
+        Assert.Contains("several target frameworks", refusal, StringComparison.Ordinal);
+        Assert.DoesNotContain("does not compile", refusal, StringComparison.Ordinal);
+        Assert.False(_build.WasRun);
+    }
+
     // ------------------------------------------------------------------ every tool
 
     [Fact]
@@ -208,6 +241,9 @@ internal sealed class GuardedBuild : IDisposable
         {
             public abstract class CompanyBuild : Nuke.Common.NukeBuild { protected static new int Execute<T>() where T : CompanyBuild => 0; }
             public abstract class AcmeTampBuild : Tamp.TampBuild { }
+            public static class Eager { public static int Code = Launcher.Go(); }
+            public struct Item { }
+            public interface ISortable<T> : System.IComparable<T> { int System.IComparable<T>.CompareTo(T? other) => Launcher.Go(); }
             public static class Launcher { public static int Go() => 0; public static int Start<T>() where T : CompanyBuild => 0; }
         }
         """, NukeCommon);

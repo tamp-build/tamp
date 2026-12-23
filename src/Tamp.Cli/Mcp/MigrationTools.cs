@@ -124,7 +124,7 @@ internal sealed class MigrationTools
                 Started(run)
                 ? $"The {MigrateForwarder.PackageId} tool crashed (exit code {run.ExitCode}), so there is no result. This says nothing about the build." + Said(run.Stderr, ofTheTool: true)
                 : $"The {MigrateForwarder.PackageId} tool could not be fetched or started (`dotnet tool execute {MigrateForwarder.PackageId}@{MigrateForwarder.PackageVersion}` exited {run.ExitCode}), "
-                  + "so nothing was compiled. It needs the .NET 10 SDK and that package on a NuGet feed." + Said(run.Stderr));
+                  + "so nothing was compiled. It needs the .NET 10 SDK and that package on a NuGet feed. Run that command to see what it says." + Said(run.Stderr));
         if (run.ExitCode == MigrateExitCodes.Usage && run.Stderr.Contains("unknown or incomplete option '--verify", StringComparison.Ordinal))
             return NotRun(unflaggedOnly,
                 $"The published {MigrateForwarder.PackageId} {MigrateForwarder.PackageVersion} that was fetched is older than this tamp ({MigrateForwarder.CliVersion}): "
@@ -195,7 +195,7 @@ internal sealed class MigrationTools
 
     // A report from an earlier version can name a file outside the repository by its path on this machine.
     private static string? Located(string? file) =>
-        file is not null && Path.IsPathRooted(file) ? VerifyReport.Outside + Path.GetFileName(file) : file;
+        file is not null && Path.IsPathRooted(file) ? VerifyReport.Outside : file;
 
     // The tool's first line on standard output is its own banner: with it, the tool ran, and an exit code that is
     // none of its own is a crash. Without it only `dotnet` ran, which exits 1 when it can't get the package.
@@ -209,18 +209,21 @@ internal sealed class MigrationTools
         return kept;
     }
 
-    // The last lines of what the tool said on standard error, for a run that produced no result. Bounded, and
-    // without the lines written for a CI runner. Of an unhandled exception, what it was and not where: the trace is of no
-    // use to an agent and names paths on this machine.
+    // Why a run produced no result, from its standard error. The tool's own lines are its own words. Of anything else (what
+    // `dotnet` says when it can't get the tool, an unhandled exception) only which error it was: the text can name package
+    // sources and paths on this machine.
     private static string Said(string stderr, bool ofTheTool = false)
     {
-        var said = stderr.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0 && !SafeOutput.IsRunnerCommand(l)).ToList();
-        var thrown = said.FindIndex(l => l.StartsWith("Unhandled exception", StringComparison.Ordinal));
-        var lines = (thrown >= 0 ? said.Skip(thrown).Take(1) : said.Where(l => !ofTheTool || l.StartsWith("tamp-migrate: ", StringComparison.Ordinal)).TakeLast(8))
-            .Select(l => Short(SafeOutput.HostsOnly(l)))
-            .ToList();
+        var said = stderr.Split('\n').Select(l => l.Trim()).ToList();
+        var thrown = said.Select(l => Thrown.Match(l)).FirstOrDefault(m => m.Success);
+        var lines = thrown is not null ? [$"Unhandled exception: {thrown.Groups["type"].Value}"]
+            : ofTheTool ? said.Where(l => l.StartsWith("tamp-migrate: ", StringComparison.Ordinal)).TakeLast(8).Select(Short).ToList()
+            : SafeOutput.FailuresIn(stderr, ".").Select(f => $"{SafeOutput.ShownId(f.Id)}: {SafeOutput.Explain(f, [])[0]}").Distinct(StringComparer.Ordinal).Take(8).ToList();
         return lines.Count == 0 ? "" : " It said: " + string.Join(" | ", lines);
     }
+
+    private static readonly System.Text.RegularExpressions.Regex Thrown = new(@"^Unhandled exception[.:]\s+(?<type>[A-Za-z_][\w.]*)",
+        System.Text.RegularExpressions.RegexOptions.CultureInvariant, TimeSpan.FromSeconds(2));
 
     private static string Short(string text) => text.Length <= MaxTextLength ? text : text[..MaxTextLength] + "…";
 
@@ -322,17 +325,16 @@ internal sealed class MigrationTools
 
     private sealed record BuildFile(string Path, string FullPath);
 
-    // The build's C# files and its project file(s), bin/ and obj/ aside: where a marker can be. Paths relative to the root.
+    // The build's C# files and its project file(s), what it builds aside: where a marker can be. Paths relative to the root.
     private List<BuildFile> BuildFiles()
     {
         var buildRoot = Path.Combine(_where.Root, _where.BuildDirectory);
         if (!Directory.Exists(buildRoot)) return [];
         try
         {
-            return Directory.EnumerateFiles(buildRoot, "*", SearchOption.AllDirectories)
+            return BuildInputs.Files(buildRoot)
                 .Where(f => Path.GetExtension(f) is ".cs" or ".csproj")
                 .Select(f => (Full: f, Relative: Path.GetRelativePath(_where.Root, f).Replace('\\', '/')))
-                .Where(f => !f.Relative.Split('/').Any(part => part.Equals("bin", StringComparison.OrdinalIgnoreCase) || part.Equals("obj", StringComparison.OrdinalIgnoreCase)))
                 .OrderBy(f => f.Relative, StringComparer.Ordinal)
                 .Select(f => new BuildFile(f.Relative, f.Full))
                 .ToList();

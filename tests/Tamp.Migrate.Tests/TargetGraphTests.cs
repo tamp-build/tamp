@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Tamp.Migrate.Mapping;
 using Tamp.Migrate.Report;
 using Tamp.Migrate.Rewriting;
@@ -227,7 +228,7 @@ public sealed class TargetGraphTests : IDisposable
     // ------------------------------------------------------------------ closed world: what it can't vouch for is a gap
 
     // The same targets and edges on Tamp's side as were read from the NUKE source: what was lost shows in neither.
-    private static GraphParity AgainstItself(NukeTargetGraph graph) => GraphParity.Compare(graph, new TampTargetGraph { Targets = graph.Targets
+    private static GraphParity AgainstItself(NukeTargetGraph graph) => GraphParity.Compare(graph, new TampTargetGraph { Defaults = graph.DefaultTargets ?? [], Targets = graph.Targets
         .Select(t => new TampTarget { Name = t.Name, DependsOn = t.DependsOn, OrderBefore = t.Before, OrderAfter = t.After, Triggers = t.Triggers, TriggeredBy = t.TriggeredBy }).ToList() });
 
     private static NukeTargetGraph? ReadBack(NukeTargetGraph graph)
@@ -345,7 +346,227 @@ public sealed class TargetGraphTests : IDisposable
     {
         var graph = new NukeMigrator(Mapping).Migrate([new SourceFile("build/Build.cs", "using Nuke.Common;\nclass Build : NukeBuild { Target A => _ => _; }\n")]).Report.NukeGraph!;
 
-        Assert.Contains("was not read", Assert.Single(graph.Gaps), StringComparison.Ordinal);
+        Assert.Contains(graph.Gaps, g => g.Contains("build project was not read", StringComparison.Ordinal));
+        Assert.Contains(graph.Gaps, g => g.StartsWith("MSBuild was not asked", StringComparison.Ordinal));
+    }
+
+    // ------------------------------------------------------------------ which type a base is
+
+    [Theory]
+    // The name is in the source, and C# would not find it from there.
+    [InlineData("namespace Legacy { interface IMine { } } class Build : NukeBuild, IMine { Target A => _ => _; }", "took members from IMine")]
+    [InlineData("interface IMine<T> { } class Build : NukeBuild, IMine { Target A => _ => _; }", "took members from IMine")]
+    [InlineData("static class Old { public interface IMine { } } class Build : NukeBuild, IMine { Target A => _ => _; }", "took members from IMine")]
+    // It would, but it is also the name of a component, of another type, or in a scope behind one a package can add to.
+    [InlineData("interface IPack { } class Build : NukeBuild, IPack { Target A => _ => _; }", "NUKE has a component of that name")]
+    [InlineData("interface IHazLicense { } class Build : NukeBuild, IHazLicense { Target A => _ => _; }", "NUKE has a component of that name")]
+    [InlineData("namespace Legacy { interface IMine { } } interface IMine { } class Build : NukeBuild, IMine { Target A => _ => _; }", "more than one type of that name")]
+    [InlineData("interface IMine { } namespace Ci { class Build : NukeBuild, IMine { Target A => _ => _; } }", "a package could have one in Ci")]
+    [InlineData("interface IMine { } namespace Ci { using Acme; class Build : NukeBuild, IMine { Target A => _ => _; } }", "in a namespace used there")]
+    [InlineData("interface IMine { } class Outer { class Build : NukeBuild, IMine { Target A => _ => _; } }", "nested in another type")]
+    [InlineData("namespace Legacy { class NukeBuild { } } class Build : NukeBuild { Target A => _ => _; }", "was taken for NUKE's")]
+    [InlineData("delegate object Target(object o); class Build : NukeBuild { Target A => _ => _; }", "whether that is a target was not determined")]
+    public void A_Base_That_Could_Be_Another_Type_Is_A_Gap(string source, string named)
+    {
+        var graph = Extract("using Nuke.Common;\n" + source);
+
+        AssertNotAMatch(graph);
+        Assert.Contains(AgainstItself(graph).Caveats, c => c.Contains(named, StringComparison.Ordinal));
+    }
+
+    /// <summary>Control: found by C#'s lookup, one candidate. Its targets are read.</summary>
+    [Theory]
+    [InlineData("interface IMine { Target M => _ => _; } class Build : NukeBuild, IMine { Target A => _ => _; }")]
+    [InlineData("namespace Ci { interface IMine { Target M => _ => _; } class Build : NukeBuild, IMine { Target A => _ => _; } }")]
+    [InlineData("namespace Ci { using Parts; class Build : NukeBuild, IMine { Target A => _ => _; } } namespace Parts { interface IMine { Target M => _ => _; } }")]
+    [InlineData("namespace Parts { interface IMine { Target M => _ => _; } } class Build : NukeBuild, Parts.IMine { Target A => _ => _; }")]
+    [InlineData("static class Parts { public interface IMine { Target M => _ => _; } } class Build : Nuke.Common.NukeBuild, global::Parts.IMine { Target A => _ => _; }")]
+    public void A_Base_Found_In_The_Source_Is_Part_Of_The_Build(string source)
+    {
+        var graph = Extract("using Nuke.Common;\n" + source);
+
+        Assert.Equal(["A", "M"], graph.Targets.Select(t => t.Name).Order());
+        Assert.Equal(ParityStatus.Match, AgainstItself(graph).Status);
+    }
+
+    /// <summary>C# reads all three as the same identifier.</summary>
+    [Theory]
+    [InlineData("@Target")]
+    [InlineData("\\u0054arget")]
+    [InlineData("Nuke.Common.@Target")]
+    public void A_Target_Is_Found_However_Its_Type_Is_Spelled(string type)
+    {
+        var graph = Extract($"using Nuke.Common;\nclass Build : @NukeBuild {{ Target A => _ => _; {type} @B => _ => _.@DependsOn(@A); }}\n");
+
+        Assert.Equal(["A", "B"], graph.Targets.Select(t => t.Name));
+        Assert.Equal("B: dependsOn=A", Edges(graph, "B"));
+        Assert.Empty(graph.Gaps);
+    }
+
+    /// <summary>C# 14's extension blocks, which this parser takes for something else: what is in them is not known.</summary>
+    [Theory]
+    [InlineData("static class X { extension(ITargetDefinition d) { public ITargetDefinition Description(string s, string t) => d.DependsOn<Build>(x => x.A); } }")]
+    [InlineData("static class X { extension(ITargetDefinition d) { } }")]
+    [InlineData("class X { int = ; }")]
+    public void A_File_With_Syntax_That_Is_Not_Understood_Is_A_Gap(string code)
+    {
+        var graph = Extract("using Nuke.Common;\nclass Build : NukeBuild { Target A => _ => _; Target B => _ => _.Description(\"x\", \"A\"); }\n" + code + "\n");
+
+        AssertNotAMatch(graph);
+        Assert.Contains(graph.Gaps, g => g.StartsWith("build/Build.cs:3 is not C# that this tool can read", StringComparison.Ordinal));
+    }
+
+    // ------------------------------------------------------------------ which files
+
+    [Fact]
+    public void The_Files_Read_Are_Held_Against_The_Ones_MSBuild_Says_Are_Compiled()
+    {
+        const string source = "using Nuke.Common;\nclass Build : NukeBuild { Target A => _ => _; }\n";
+        string Gap(ProjectEvaluation evaluated)
+        {
+            var graph = Extract(source, evaluated: evaluated);
+            AssertNotAMatch(graph);
+            return Assert.Single(graph.Gaps);
+        }
+
+        Assert.Equal("The build project compiles files that were not read: (outside the repository), build/obj/…, shared/Extra.cs.",
+            Gap(new ProjectEvaluation { Compiled = ["build/Build.cs", "shared/Extra.cs", "(outside the repository)", "build/obj/x/Gen.cs"] }));
+        Assert.Equal("Files were read that the build project does not compile: build/Build.cs.", Gap(new ProjectEvaluation()));
+        Assert.Contains("(exited 1)", Gap(new ProjectEvaluation { Problem = "exited 1" }), StringComparison.Ordinal);
+        // An import the project redirects to is held to the same rules as one found by its name.
+        Assert.Contains("eng/x.targets has a <Target>", Gap(new ProjectEvaluation { Compiled = ["build/Build.cs"], Imports = [("eng/x.targets", "<Project><Target Name=\"G\" /></Project>")] }), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void MSBuilds_Answer_Is_Read_And_Anything_Else_Is_No_Answer()
+    {
+        var project = Path.Combine(_root, "build", "_build.csproj");
+        Directory.CreateDirectory(Path.Combine(_root, "build"));
+        File.WriteAllText(Path.Combine(_root, "after.targets"), "<Project />");
+        File.WriteAllText(project + ".user", "<Project/>");
+        string Answer(string frameworks) => JsonSerializer.Serialize(new
+        {
+            Properties = new { TargetFrameworks = frameworks, DirectoryBuildPropsPath = "", DirectoryBuildTargetsPath = Path.Combine("..", "after.targets"), DirectoryPackagesPropsPath = Path.Combine(_root, "none.props") },
+            Items = new { Compile = new[] { new { Identity = "Build.cs", FullPath = Path.Combine(_root, "build", "Build.cs") }, new { Identity = "x", FullPath = Path.Combine(Path.GetTempPath(), "elsewhere.cs") } } },
+        });
+
+        var read = ProjectEvaluation.Read(Answer(""), _root, project);
+        Assert.Null(read.Problem);
+        Assert.Equal(["build/Build.cs", "(outside the repository)"], read.Compiled);
+        Assert.Equal([("after.targets", "<Project />"), ("build/_build.csproj.user", "<Project/>")], read.Imports);
+
+        Assert.Contains("several target frameworks", ProjectEvaluation.Read(Answer("net10.0;net11.0"), _root, project).Problem, StringComparison.Ordinal);
+        foreach (var other in new[] { "", "a line\n" + Answer(""), "[]", "{}", "{\"Properties\":{},\"Items\":{}}" })
+            Assert.Contains("could not be read", ProjectEvaluation.Read(other, _root, project).Problem, StringComparison.Ordinal);
+    }
+
+    /// <summary>The SDK leaves out the project's own bin and obj. A folder of that name further down is compiled.</summary>
+    [Fact]
+    public void A_Source_Folder_Called_Bin_Is_Read_And_Migrated()
+    {
+        Write(TwoTargets.Replace("class Build", "partial class Build", StringComparison.Ordinal));
+        var nested = Directory.CreateDirectory(Path.Combine(_root, "build", "parts", "bin")).FullName;
+        var output = Directory.CreateDirectory(Path.Combine(_root, "build", "obj")).FullName;
+        File.WriteAllText(Path.Combine(nested, "Extra.cs"), "using Nuke.Common;\npartial class Build { Target Extra => _ => _.DependsOn(Pack); }\n");
+        File.WriteAllText(Path.Combine(output, "Old.cs"), "using Nuke.Common;\npartial class Build { Target Old => _ => _; }\n");
+
+        Assert.Equal(MigrateExitCodes.Success, Program.Run(["nuke", "--root", _root, "--allow-dirty"], new NoCompile(),
+            (_, _) => new ProjectEvaluation { Compiled = ["build/Build.cs", "build/parts/bin/Extra.cs"] }));
+
+        var graph = ReadGraph()!;
+        Assert.Equal(["Compile", "Pack", "Extra"], graph.Targets.Select(t => t.Name));
+        Assert.DoesNotContain(graph.Gaps, g => g.Contains("MSBuild", StringComparison.Ordinal) || g.Contains("compile", StringComparison.Ordinal));
+        Assert.Contains("using Tamp;", File.ReadAllText(Path.Combine(nested, "Extra.cs")), StringComparison.Ordinal);
+        Assert.Contains("using Nuke.Common;", File.ReadAllText(Path.Combine(output, "Old.cs")), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void MSBuild_Is_Asked_About_The_Nuke_Build_And_Not_About_A_Migrated_One()
+    {
+        var asked = new List<(string, string)>();
+        ProjectEvaluation Evaluate(string root, string project)
+        {
+            asked.Add((Path.GetFileName(root), Path.GetFileName(project)));
+            Assert.Contains("NukeBuild", File.ReadAllText(Path.Combine(root, "build", "Build.cs")), StringComparison.Ordinal);
+            return new ProjectEvaluation { Compiled = ["build/Build.cs"] };
+        }
+        Write(TwoTargets);
+
+        Program.Run(["nuke", "--root", _root, "--allow-dirty"], new NoCompile(), Evaluate);
+        Program.Run(["nuke", "--root", _root, "--dry-run"], new NoCompile(), Evaluate);
+
+        Assert.Equal([(Path.GetFileName(_root), "_build.csproj")], asked);
+        Assert.Empty(ReadGraph()!.Gaps);
+    }
+
+    // ------------------------------------------------------------------ the default target
+
+    [Theory]
+    [InlineData("Execute<Build>(x => x.A)", "A")]
+    [InlineData("NukeBuild.Execute<Build>(x => x.A, x => ((ICompile)x).@Compile)", "A,Compile")]
+    [InlineData("Execute<Build>()", "")]
+    public void The_Default_Target_Is_Recorded(string call, string names)
+    {
+        var graph = Extract($"using Nuke.Common;\nclass Build : NukeBuild {{ static int Main() => {call}; int F() => Policy.Execute<int>(() => 1); Target A => _ => _; }}\n");
+
+        Assert.Equal(names, string.Join(',', graph.DefaultTargets!));
+        Assert.Empty(graph.Gaps);
+        Assert.Equal(graph.DefaultTargets, ReadBack(graph)!.DefaultTargets);
+    }
+
+    [Theory]
+    [InlineData("static int Main() => Execute<Build>(Chosen);", "it is given as (Chosen)")]
+    [InlineData("static int Main() => Execute<Build>(x => Pick(x));", "it is given as")]
+    [InlineData("static int Main() => Ci ? Execute<Build>(x => x.A) : Execute<Build>(x => x.B);", "several calls")]
+    [InlineData("static int Main() => Start.Execute<int>();", "no call")]
+    public void A_Default_Target_That_Is_Not_Plain_Is_A_Gap(string main, string why)
+    {
+        var graph = Extract($"using Nuke.Common;\nclass Build : NukeBuild {{ {main} Target A => _ => _; }}\n");
+
+        Assert.Null(graph.DefaultTargets);
+        Assert.Contains(why, Assert.Single(graph.Gaps), StringComparison.Ordinal);
+        AssertNotAMatch(graph);
+    }
+
+    private static GraphParity WithDefaults(string[] nuke, string tampDefaults, params string[] targets) => GraphParity.Compare(
+        new NukeTargetGraph { DefaultTargets = nuke, Targets = [new NukeTarget { Name = "Clean" }, new NukeTarget { Name = "Compile" }] },
+        TampTargetGraph.ReadCatalog(Catalog(targets).Replace("\"defaults\":[]", tampDefaults, StringComparison.Ordinal))!);
+
+    [Fact]
+    public void Another_Default_Target_Is_A_Difference()
+    {
+        var changed = WithDefaults(["Compile"], "\"defaults\":[\"Clean\"]", T("Clean"), T("Compile"));
+        Assert.Equal(["Compile: default-missing-in-tamp", "Clean: default-extra-in-tamp"], changed.Differences.Select(Describe));
+
+        Assert.Equal(["Compile: default-missing-in-tamp"], WithDefaults(["Compile"], "\"defaults\":[]", T("Clean"), T("Compile")).Differences.Select(Describe));
+        Assert.Equal(["Clean: default-extra-in-tamp"], WithDefaults([], "\"defaults\":[\"Clean\"]", T("Clean"), T("Compile")).Differences.Select(Describe));
+        // Not there at all is one difference, not two.
+        Assert.Equal(["Pack: missing-in-tamp"], WithDefaults(["Pack"], "\"defaults\":[]", T("Clean"), T("Compile")).Differences.Select(Describe));
+        Assert.Equal(ParityStatus.Match, WithDefaults(["Compile"], "\"defaults\":[\"Compile\"]", T("Clean"), T("Compile")).Status);
+    }
+
+    [Fact]
+    public void A_Default_Target_Neither_Side_Names_Is_A_Caveat()
+    {
+        var parity = WithDefaults(["Compile"], "\"x\":0", T("Clean"), T("Compile"));
+        Assert.Equal(ParityStatus.MatchWithGaps, parity.Status);
+        Assert.Contains("not say what its default target is", Assert.Single(parity.Caveats), StringComparison.Ordinal);
+    }
+
+    /// <summary>What the entry-point marker asks for when Tamp can't mark NUKE's own default(s).</summary>
+    [Fact]
+    public void A_Default_Added_To_Stand_In_For_Nukes_Is_A_Caveat()
+    {
+        const string tamp = "\"defaults\":[\"Default\"]";
+        var parity = WithDefaults(["Clean", "Compile"], tamp, T("Clean"), T("Compile"), T("Default", dependsOn: "Compile,Clean"));
+        Assert.Empty(parity.Differences);
+        Assert.Contains("Default stands in for NUKE's (Clean, Compile)", Assert.Single(parity.Caveats), StringComparison.Ordinal);
+
+        // Anything less, or more, is a target that was added and a default that was changed.
+        Assert.Equal(["Default: extra-in-tamp", "Clean: default-missing-in-tamp", "Compile: default-missing-in-tamp"],
+            WithDefaults(["Clean", "Compile"], tamp, T("Clean"), T("Compile"), T("Default", dependsOn: "Compile")).Differences.Select(Describe));
+        Assert.Contains("Default: extra-in-tamp",
+            WithDefaults(["Clean", "Compile"], tamp, T("Clean"), T("Compile"), T("Default", dependsOn: "Compile,Clean", after: "Clean")).Differences.Select(Describe));
     }
 
     // ------------------------------------------------------------------ in the report
@@ -684,6 +905,7 @@ public sealed class TargetGraphTests : IDisposable
 
     private static readonly NukeTargetGraph Nuke = new()
     {
+        DefaultTargets = [],
         Targets =
         [
             new NukeTarget { Name = "Clean", Before = ["Restore"] },
@@ -768,6 +990,7 @@ public sealed class TargetGraphTests : IDisposable
         var nuke = new NukeTargetGraph
         {
             Targets = [new NukeTarget { Name = "Pack", DependsOn = ["Compile"] }, new NukeTarget { Name = "Sign", DependentFor = ["Publish"] }],
+            DefaultTargets = [],
             InheritedFrom = ["ICompile"],
         };
 
@@ -793,12 +1016,12 @@ public sealed class TargetGraphTests : IDisposable
     {
         var nuke = Extract("using Nuke.Common;\nclass Build : NukeBuild { Target Compile => _ => _.TryDependsOn<IRestore>(x => x.Restore); }\n");
 
-        var without = GraphParity.Compare(nuke, TampTargetGraph.ReadCatalog(Catalog(T("Compile")))!);
+        var without = GraphParity.Compare(nuke, TampTargetGraph.ReadCatalog(Catalog(T("Compile")).Replace("\"defaults\":[]", "\"defaults\":[\"Compile\"]", StringComparison.Ordinal))!);
         Assert.Empty(without.Differences);
         Assert.Equal(ParityStatus.MatchWithGaps, without.Status);
         Assert.Contains("Compile dependsOn Restore", Assert.Single(without.Caveats), StringComparison.Ordinal);
 
-        var with = GraphParity.Compare(nuke, TampTargetGraph.ReadCatalog(Catalog(T("Compile", dependsOn: "Restore"), T("Restore")))!);
+        var with = GraphParity.Compare(nuke, TampTargetGraph.ReadCatalog(Catalog(T("Compile", dependsOn: "Restore"), T("Restore")).Replace("\"defaults\":[]", "\"defaults\":[\"Compile\"]", StringComparison.Ordinal))!);
         Assert.Empty(with.Differences);
         Assert.Empty(with.Caveats);
         Assert.Equal(ParityStatus.Match, with.Status);
@@ -808,12 +1031,12 @@ public sealed class TargetGraphTests : IDisposable
     public void A_Lost_Edge_Or_Component_Target_That_Was_Never_Read_Is_Not_A_Match()
     {
         var edge = Extract("using Nuke.Common;\nclass Build : NukeBuild { Target Compile => _ => _; Target Pack => _ => _.DependsOn(new Target[] { Compile }); }\n");
-        var parity = GraphParity.Compare(edge, TampTargetGraph.ReadCatalog(Catalog(T("Compile"), T("Pack")))!);
+        var parity = GraphParity.Compare(edge, TampTargetGraph.ReadCatalog(Catalog(T("Compile"), T("Pack")).Replace("\"defaults\":[]", "\"defaults\":[\"Compile\"]", StringComparison.Ordinal))!);
         Assert.Empty(parity.Differences);
         Assert.Equal(ParityStatus.MatchWithGaps, parity.Status);
 
         var component = Extract("using Nuke.Common;\nclass Build : NukeBuild, ICompile { Target Hello => _ => _; }\n");
-        parity = GraphParity.Compare(component, TampTargetGraph.ReadCatalog(Catalog(T("Hello")))!);
+        parity = GraphParity.Compare(component, TampTargetGraph.ReadCatalog(Catalog(T("Hello")).Replace("\"defaults\":[]", "\"defaults\":[\"Hello\"]", StringComparison.Ordinal))!);
         Assert.Empty(parity.Differences);
         Assert.Equal(ParityStatus.MatchWithGaps, parity.Status);
         Assert.Contains("MISSING in Tamp is therefore not detected", Assert.Single(parity.Caveats), StringComparison.Ordinal);
@@ -830,7 +1053,7 @@ public sealed class TargetGraphTests : IDisposable
     [Fact]
     public void Edges_That_Could_Not_Be_Read_Are_A_Caveat_On_The_Target()
     {
-        var nuke = new NukeTargetGraph { Targets = [new NukeTarget { Name = "Pack", Unresolved = [".DependsOn<ICompile>()"] }] };
+        var nuke = new NukeTargetGraph { DefaultTargets = [], Targets = [new NukeTarget { Name = "Pack", Unresolved = [".DependsOn<ICompile>()"] }] };
 
         var parity = GraphParity.Compare(nuke, TampTargetGraph.ReadCatalog(Catalog(T("Pack", dependsOn: "Compile"), T("Compile")))!);
 
@@ -871,11 +1094,15 @@ public sealed class TargetGraphTests : IDisposable
         </Project>
         """;
 
-    private static NukeTargetGraph Extract(string source, string project = NukeProject, string? props = null)
+    private static NukeTargetGraph Extract(string source, string project = NukeProject, string? props = null, ProjectEvaluation? evaluated = null)
     {
         var files = new Dictionary<string, string>(StringComparer.Ordinal) { ["build/_build.csproj"] = project };
         if (props is not null) files["Directory.Build.props"] = props;
-        var graph = new NukeMigrator(Mapping).Migrate([new SourceFile("build/Build.cs", source)], files.Keys, files.GetValueOrDefault).Report.NukeGraph;
+        // Every build has an entry point; most sources here are not about it. On the same line, so the numbers stay.
+        if (!source.Contains("Execute<", StringComparison.Ordinal))
+            source = new Regex(@"class Build\b[^{]*\{", RegexOptions.None, TimeSpan.FromSeconds(5)).Replace(source, "$0 public static int Main() => Execute<Build>(x => x." + Regex.Match(source, @"Target (\w+) (=>|\{)", RegexOptions.None, TimeSpan.FromSeconds(5)).Groups[1].Value + ");", 1);
+        var graph = new NukeMigrator(Mapping) { Evaluate = () => evaluated ?? new ProjectEvaluation { Compiled = ["build/Build.cs"] } }
+            .Migrate([new SourceFile("build/Build.cs", source)], files.Keys, files.GetValueOrDefault).Report.NukeGraph;
         Assert.NotNull(graph);
         return graph;
     }
@@ -901,7 +1128,7 @@ public sealed class TargetGraphTests : IDisposable
     /// <summary>A graph as text, for comparing two of them: records compare their lists by reference.</summary>
     internal static string Describe(NukeTargetGraph graph) =>
         string.Join('\n', graph.Targets.Select(t => $"{Edges(graph, t.Name)} @{t.File}:{t.Line} ?{string.Join('|', t.Unresolved)} ~{string.Join('|', t.Optional)}"))
-        + "\ninherited: " + string.Join(',', graph.InheritedFrom) + "\ngaps: " + string.Join('|', graph.Gaps);
+        + "\ndefault: " + string.Join(',', graph.DefaultTargets ?? ["?"]) + "\ninherited: " + string.Join(',', graph.InheritedFrom) + "\ngaps: " + string.Join('|', graph.Gaps);
 
     internal static string Describe(TargetDifference d) =>
         d.Kind != ParityKind.Edges

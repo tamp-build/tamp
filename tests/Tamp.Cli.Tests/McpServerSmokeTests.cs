@@ -104,7 +104,9 @@ public sealed class McpServerSmokeTests
             Assert.Contains("executes that repository's MSBuild targets, analyzers and source generators", compileDiagnostics, StringComparison.Ordinal);
             var migrationStatus = tools.Single(t => t.Name == "migration_status").Description;
             Assert.Contains("restores, builds and runs the migrated build project", migrationStatus, StringComparison.Ordinal);
-            Assert.Contains("parity is match, or every difference and caveat has been checked by hand", migrationStatus, StringComparison.Ordinal);
+            // What a good answer does not prove, and where to look instead.
+            Assert.Contains("not proof of equivalence: the ground truth is NUKE's own --help output", migrationStatus, StringComparison.Ordinal);
+            Assert.Contains("compile_diagnostics is the authority", migrationStatus, StringComparison.Ordinal);
 
             // A no-arg call round-trips and returns the catalog JSON.
             var list = await client.CallToolAsync("list_targets",

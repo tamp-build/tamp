@@ -167,6 +167,9 @@
         ]
       }
     ],
+    "defaultTargets": [
+      "Publish"
+    ],
     "gaps": []
   }
 }

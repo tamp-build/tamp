@@ -279,4 +279,44 @@ public sealed class VerifyBuildTests : IDisposable
         Assert.Equal(VerifyStatus.NotCompiled, report.Status);
         Assert.Equal(MigrateExitCodes.NotVerified, report.ExitCode);
     }
+
+    /// <summary>
+    /// MSBuild's own answer to which files a project compiles, from an evaluation: no restore, nothing written. Each file here
+    /// is brought in by something the text of the project and of the files usually beside it does not show.
+    /// </summary>
+    [Fact]
+    public void MSBuild_Says_Which_Files_A_Project_Compiles_However_They_Come_In()
+    {
+        var root = Path.Combine(PhysicalPath.Of(_temp), "above", "repo");
+        void File_(string path, string text)
+        {
+            var full = Path.GetFullPath(Path.Combine([root, .. path.Split('/')]));
+            Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+            File.WriteAllText(full, text);
+        }
+        string Adds(string folder) => $"<Project><ItemGroup><Compile Include=\"$(MSBuildThisFileDirectory){folder}/*.cs\" /></ItemGroup></Project>";
+        File_("build/_build.csproj", """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <TargetFramework>net10.0</TargetFramework>
+                <DirectoryBuildTargetsPath>$(MSBuildThisFileDirectory)../eng/x.targets</DirectoryBuildTargetsPath>
+              </PropertyGroup>
+            </Project>
+            """);
+        File_("build/_build.csproj.user", Adds("../user"));
+        File_("eng/x.targets", Adds("../redirected"));
+        File_("../Directory.Build.props", Adds("outside"));
+        foreach (var file in new[] { "build/Build.cs", "build/parts/bin/Nested.cs", "build/obj/Old.cs", "user/User.cs", "redirected/Redirected.cs", "../outside/Outside.cs", "other/Not.cs" })
+            File_(file, "");
+
+        var answer = ProjectEvaluation.Of(root, Path.Combine(root, "build", "_build.csproj"));
+
+        Assert.Null(answer.Problem);
+        Assert.Equal(["(outside the repository)", "build/Build.cs", "build/parts/bin/Nested.cs", "redirected/Redirected.cs", "user/User.cs"], answer.Compiled.Order(StringComparer.Ordinal));
+        Assert.Equal(["(outside the repository)", "eng/x.targets", "build/_build.csproj.user"], answer.Imports.Select(i => i.Path));
+        Assert.Equal(["Old.cs"], Directory.EnumerateFileSystemEntries(Path.Combine(root, "build", "obj")).Select(Path.GetFileName));
+
+        File_("build/_build.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><Broken");
+        Assert.NotNull(ProjectEvaluation.Of(root, Path.Combine(root, "build", "_build.csproj")).Problem);
+    }
 }
