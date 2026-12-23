@@ -10,6 +10,20 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
 
 ### Fixed
 
+- **A security scan that failed is no longer recorded as "completed, 0 findings"** ([#269](https://github.com/tamp-build/tamp/issues/269)). The pipeline judged a scan by the file it found on disk. osv-scanner without network exits `127` but still writes an empty, valid `cve.sarif`, so the receipt, the build log and the metrics said the scan was clean, `SecurityGate` passed, and the empty report was sent to DefectDojo, **which closes every open finding that is missing from a new report**. A scan that never started was reported with the file an earlier build had left behind. The build itself did fail in both cases, because the scan's target failed. All scans and the SBOM were affected, not only osv-scanner.
+
+  An output is now a result only if the target that writes it succeeded in the same build. Otherwise the scan is `failed` (new) or `not_run`, has no findings count, is not sent to DefectDojo or Dependency-Track, and fails `SecurityGate`. If only one of OpenGrep and Roslyn worked, the SAST report is sent without closing old findings. If `Sbom` fails, `SecurityScanCveSbom` fails too instead of scanning an old SBOM. [What each case looks like](https://github.com/tamp-build/tamp/blob/main/docs/security-chain.md#a-failed-scan-is-not-a-clean-one).
+
+  **After upgrading:**
+
+  - **Check DefectDojo** for findings closed on a day a scan failed. The next good scan should reopen them.
+  - If you alert on `tamp.security.scan.status` being `not_run`, add `failed`: a crashed scan used to be `not_run` or `completed`.
+  - If you run the chain in several `tamp` calls (`--skip-deps`, `--skip`, `--from`), the later calls now report the earlier calls' scans as `not_run` and `SecurityGate` fails. Run the chain in one call.
+  - If you added your own scan to `SecurityExpectedScans`, set `ProducedBy = nameof(YourTarget)` on it, so that its failure is seen. A file that no target of the build writes is now `not_run`.
+  - In `security-receipt.json`, `totalFindings` and `totalSuppressed` are `null` when no scan has a result.
+
+  New API: `SecurityEvidenceStatus.Failed`, `SecurityEvidenceSummary.FailedScans`, `SecurityScanSource.ProducedBy`, and in `Tamp.Core` `BuildRun.OutcomeOf(target)`, which tells an `AssuredAfterFailure` target how an earlier target ended.
+
 - **OpenGrep findings are now graded by their rule's severity, not all as `warning`** ([#248](https://github.com/tamp-build/tamp/issues/248)). OpenGrep and Semgrep write severity on the rule and never on the result. Tamp read only the result, so every such finding counted as `warning`, and a policy of "fail on any `error`" could not fire on one. The security counts, the receipt, `FindingsAtOrAbove`, the `tamp.security.scan.findings_count` metric and `SarifDiagnostics` now use the level the SARIF specification defines, whichever scanner wrote the file.
 
   **Your security gate may start failing after you upgrade**, on `ERROR` findings that were there all along. A gate on `warning` may also start passing, because `INFO` rules now count as `note`. Look at `security-receipt.json` after the first run.

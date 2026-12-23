@@ -545,6 +545,8 @@ public sealed class Executor
     private ExecutionResult RunActual(IReadOnlyList<TargetSpec> order, IReadOnlySet<string> rootSet)
     {
         var records = new List<TargetExecutionRecord>(order.Count);
+        // #269: let assured targets ask how the targets before them ended.
+        using var runScope = BuildRun.Activate(records, _redactionTable);
         var skipped = new List<string>();
         var handlersInvoked = new List<string>();
         (string Name, int ExitCode)? buildFailedAt = null;

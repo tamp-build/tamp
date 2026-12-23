@@ -67,7 +67,7 @@ public static class SecurityPipelineMetrics
 
     /// <summary>
     /// Counter: one point per scan output read, tagged by <c>tool</c> and <c>status</c>
-    /// (<c>not_run</c> / <c>unreadable</c> / <c>completed</c>).
+    /// (<c>not_run</c> / <c>failed</c> / <c>unreadable</c> / <c>completed</c>).
     /// </summary>
     /// <remarks>
     /// <para>
@@ -80,14 +80,14 @@ public static class SecurityPipelineMetrics
     /// <para>
     /// With this counter the three states separate: <c>status{status="completed"}</c> with no findings
     /// point is a clean scan, <c>status{status="completed"}</c> with findings points is a scan with
-    /// findings, and <c>status{status="not_run"}</c> is no result at all. Alert on the third.
+    /// findings, and <c>"failed"</c>, <c>"not_run"</c> and <c>"unreadable"</c> are no result at all. Alert on those.
     /// </para>
     /// </remarks>
     public static readonly Counter<long> ScanStatus =
         Meter.CreateCounter<long>(
             "tamp.security.scan.status",
             unit: "{scans}",
-            description: "One point per scan output read, tagged by tool and status (not_run / unreadable / completed). "
+            description: "One point per scan output read, tagged by tool and status (not_run / failed / unreadable / completed). "
                        + "Distinguishes a clean scan from an absent one, which findings_count alone cannot.");
 
     /// <summary>
@@ -98,7 +98,7 @@ public static class SecurityPipelineMetrics
         Meter.CreateCounter<long>(
             "tamp.security.sbom.status",
             unit: "{boms}",
-            description: "One point per SBOM read, tagged by producer and status (not_run / unreadable / completed).");
+            description: "One point per SBOM read, tagged by producer and status (not_run / failed / unreadable / completed).");
 
     /// <summary>
     /// Parse <paramref name="sarifPath"/> and emit <see cref="ScanStatus"/> plus

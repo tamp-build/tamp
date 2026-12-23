@@ -139,6 +139,7 @@ public abstract class SecurityPipelineBuild : TampBuild
         .Executes(() =>
         {
             SecurityArtifactsDir.CreateDirectory();
+            ClearOutput(SecuritySbomFile);
             return CycloneDxCli.Generate(s => s
                 .SetPath(SecuritySolutionPath)
                 .SetOutputDirectory(SecurityArtifactsDir)
@@ -160,6 +161,7 @@ public abstract class SecurityPipelineBuild : TampBuild
         .Executes(() =>
         {
             SecurityArtifactsDir.CreateDirectory();
+            ClearOutput(SecuritySarifOpenGrepFile);
             return OpenGrepCli.Scan(s =>
             {
                 foreach (var dir in SecurityScanTargetDirectories) s.AddTarget(dir);
@@ -182,7 +184,7 @@ public abstract class SecurityPipelineBuild : TampBuild
         {
             SecurityArtifactsDir.CreateDirectory();
             SecuritySarifRoslynDir.CreateDirectory();
-            foreach (var f in SecuritySarifRoslynDir.GlobFiles("*.sarif")) f.Delete();
+            foreach (var f in SecuritySarifRoslynDir.GlobFiles("*.sarif")) ClearOutput(f);
 
             return DotNet.Build(s => s
                 .SetProject(SecuritySolutionPath)
@@ -216,11 +218,15 @@ public abstract class SecurityPipelineBuild : TampBuild
         .Executes(() =>
         {
             var logs = new List<SarifLog>();
+            ClearOutput(SecuritySarifSastFile);
+            ClearOutput(SecuritySarifRoslynFile);
 
-            if (File.Exists(SecuritySarifOpenGrepFile))
+            // A scanner that failed, or did not run in this build, has nothing to merge, whatever is on
+            // disk (#269). SecurityPush knows the result is then partial.
+            if (MayMerge(OpenGrepScan) && File.Exists(SecuritySarifOpenGrepFile))
                 logs.Add(SarifReader.LoadFromFile(SecuritySarifOpenGrepFile));
 
-            var roslynSarifs = SecuritySarifRoslynDir.GlobFiles("*.sarif").ToList();
+            var roslynSarifs = MayMerge(RoslynScan) ? SecuritySarifRoslynDir.GlobFiles("*.sarif").ToList() : [];
             foreach (var sarif in roslynSarifs)
                 logs.Add(SarifReader.LoadFromFile(sarif));
 
@@ -228,6 +234,12 @@ public abstract class SecurityPipelineBuild : TampBuild
             {
                 var roslynOnly = SarifMerge.CombineDistinct(roslynSarifs.Select(f => SarifReader.LoadFromFile(f)));
                 SarifWriter.WriteToFile(roslynOnly, SecuritySarifRoslynFile);
+            }
+
+            if (logs.Count == 0 && BuildRun.IsActive)
+            {
+                Console.WriteLine($"[security] No SAST result to merge; {SecuritySarifSastFile.Value} was not written.");
+                return;
             }
 
             var merged = SarifMerge.CombineDistinct(logs);
@@ -248,6 +260,14 @@ public abstract class SecurityPipelineBuild : TampBuild
         .Executes(() =>
         {
             SecurityArtifactsDir.CreateDirectory();
+            ClearOutput(SecuritySarifCveFile);
+
+            // A scan of a missing, partial or earlier SBOM finds nothing for the wrong reason (#269). A
+            // skipped Sbom target is different: --skip says the SBOM on disk is the one to scan.
+            if (BuildRun.OutcomeOf(nameof(Sbom)) is { Status: not TargetStatus.Skipped }
+                && ReadSbomEvidence() is { Status: SecurityEvidenceStatus.Failed or SecurityEvidenceStatus.NotRun } sbom)
+                throw new InvalidOperationException($"There is no SBOM from this build to scan: {sbom.Detail}.");
+
             var plan = OsvScannerCli.ScanSource(s => s
                 // -L/--lockfile is how osv-scanner takes an SBOM; --sbom is deprecated. The leading
                 // colon is its documented escape for a path that itself contains one.
@@ -273,6 +293,7 @@ public abstract class SecurityPipelineBuild : TampBuild
         .Executes(() =>
         {
             SecurityArtifactsDir.CreateDirectory();
+            ClearOutput(SecuritySarifTrivyFile);
             return TrivyCli.ScanFilesystem(s =>
             {
                 s.SetPath(".")
@@ -292,13 +313,26 @@ public abstract class SecurityPipelineBuild : TampBuild
         // #151 publish stage: assured, so evidence is published even when a scanner failed or a
         // policy gate is about to fail the build. Publication must never be contingent on the
         // content of the findings, or evidence arrives reliably only when there is nothing to report.
+        // It is contingent on there being a result (#269): a failed scan's empty SARIF, reimported
+        // into DefectDojo, would close every finding the last good scan reported.
         .AssuredAfterFailure()
         .Executes(async () =>
         {
             string? exportedFpf = null;
             _securityPublications.Clear();
 
-            if (!string.IsNullOrEmpty(SecurityDtUrl) && SecurityDtApiKey is not null && !string.IsNullOrEmpty(SecurityDtProjectUuid))
+            var dtConfigured = !string.IsNullOrEmpty(SecurityDtUrl) && SecurityDtApiKey is not null && !string.IsNullOrEmpty(SecurityDtProjectUuid);
+            if (dtConfigured && ReadSbomEvidence() is { IsReliable: false } noSbom)
+            {
+                Console.WriteLine($"[security] Not uploading to Dependency-Track — {noSbom}");
+                RecordSecurityPublication(new SecurityPublicationReport
+                {
+                    Sink = "dependency-track",
+                    Status = SecurityPublicationStatus.Incomplete,
+                    Detail = $"nothing uploaded, because this build has no SBOM: {noSbom.Detail}",
+                });
+            }
+            else if (!string.IsNullOrEmpty(SecurityDtUrl) && SecurityDtApiKey is not null && !string.IsNullOrEmpty(SecurityDtProjectUuid))
             {
                 Console.WriteLine($"[security] Uploading SBOM to Dependency-Track at {SecurityDtUrl} (project {SecurityDtProjectUuid})…");
                 var dtSettings = new DependencyTrackSettings { BaseUrl = new Uri(SecurityDtUrl), ApiKey = SecurityDtApiKey };
@@ -362,27 +396,48 @@ public abstract class SecurityPipelineBuild : TampBuild
                 var trivyOptions = sastOptions with { TestTitle = SecuritySecretsTestTitle };
                 var fpfOptions = sastOptions with { TestTitle = SecurityScaDtFpfTestTitle };
 
-                if (File.Exists(SecuritySarifSastFile))
+                // Expected scans with no result to send, for the receipt.
+                var missing = new List<SecurityScanReport>();
+
+                async Task Reimport(string label, AbsolutePath file, DefectDojoImportOptions options)
                 {
-                    var log = SarifReader.LoadFromFile(SecuritySarifSastFile);
-                    var r = await dd.ReimportSarifAsync(engagementId, log, sastOptions);
-                    Console.WriteLine($"[security] DD SAST SARIF reimport → test {r.TestId}");
+                    var r = await dd.ReimportSarifAsync(engagementId, SarifReader.LoadFromFile(file), options);
+                    Console.WriteLine($"[security] DD {label} SARIF reimport → test {r.TestId}");
                     imported++;
                 }
-                if (File.Exists(SecuritySarifCveFile))
+
+                // Reads the scan and says whether it has a result; an expected one without is noted.
+                bool HasResult(SecurityScanSource source)
                 {
-                    var log = SarifReader.LoadFromFile(SecuritySarifCveFile);
-                    var r = await dd.ReimportSarifAsync(engagementId, log, cveOptions);
-                    Console.WriteLine($"[security] DD CVE SARIF reimport → test {r.TestId}");
-                    imported++;
+                    var report = ReadScanEvidence(source);
+                    if (report.IsReliable) return true;
+                    if (IsExpectedScan(source))
+                    {
+                        Console.WriteLine($"[security] Not sending to DefectDojo — {report}");
+                        missing.Add(report);
+                    }
+                    return false;
                 }
-                if (File.Exists(SecuritySarifTrivyFile))
+
+                var sastParts = new[] { OpenGrepScan, RoslynScan }.Where(IsExpectedScan).ToList();
+                var sastPartsPresent = sastParts.Count(HasResult);
+                var merge = ReadScanEvidence(new("sast", SecuritySarifSastFile) { ProducedBy = nameof(SecurityScan) });
+                if (merge.IsReliable && (sastParts.Count == 0 || sastPartsPresent > 0))
                 {
-                    var log = SarifReader.LoadFromFile(SecuritySarifTrivyFile);
-                    var r = await dd.ReimportSarifAsync(engagementId, log, trivyOptions);
-                    Console.WriteLine($"[security] DD Trivy SARIF reimport → test {r.TestId}");
-                    imported++;
+                    // One scanner of the merge is missing. Send the rest, but do not let DefectDojo close
+                    // the missing scanner's findings because they are not in this report.
+                    var partial = sastPartsPresent < sastParts.Count;
+                    if (partial) Console.WriteLine("[security] SAST report is partial; sending it without closing old findings.");
+                    await Reimport("SAST", SecuritySarifSastFile, partial ? sastOptions with { CloseOldFindings = false } : sastOptions);
                 }
+                else if (merge.Status is SecurityEvidenceStatus.Failed or SecurityEvidenceStatus.Unreadable)
+                {
+                    Console.WriteLine($"[security] Not sending to DefectDojo — {merge}");
+                    missing.Add(merge);
+                }
+
+                if (HasResult(CveScan)) await Reimport("CVE", SecuritySarifCveFile, cveOptions);
+                if (HasResult(TrivyScan)) await Reimport("Trivy", SecuritySarifTrivyFile, trivyOptions);
                 if (exportedFpf is not null)
                 {
                     var r = await dd.ReimportScanAsync(DefectDojoScanType.DependencyTrackFpf, engagementId, exportedFpf, fpfOptions);
@@ -396,8 +451,13 @@ public abstract class SecurityPipelineBuild : TampBuild
                 RecordSecurityPublication(new SecurityPublicationReport
                 {
                     Sink = "defectdojo",
-                    Status = SecurityPublicationStatus.Completed,
-                    Detail = $"{imported} report(s) reimported into engagement {engagementId}",
+                    // A scan that was not run leaves nothing to publish; one that broke leaves a hole.
+                    Status = missing.Any(s => s.Status is SecurityEvidenceStatus.Failed or SecurityEvidenceStatus.Unreadable)
+                        ? SecurityPublicationStatus.Incomplete
+                        : SecurityPublicationStatus.Completed,
+                    Detail = $"{imported} report(s) reimported into engagement {engagementId}"
+                           + (missing.Count == 0 ? "" : "; no result to send for "
+                               + string.Join(", ", missing.Select(s => $"{s.Tool} ({SecurityEvidenceSummary.StatusTag(s.Status)})"))),
                 });
             }
             else
@@ -416,8 +476,8 @@ public abstract class SecurityPipelineBuild : TampBuild
     /// Read the produced SBOM + per-scanner SARIF files and emit OTel metrics via
     /// <see cref="SecurityPipelineMetrics"/>: <c>tamp.security.sbom.components_count</c>
     /// tagged by producer + component-type, and <c>tamp.security.scan.findings_count</c>
-    /// tagged by tool + severity. Files that don't exist (e.g. a scan target was skipped)
-    /// are silently no-op'd; files that fail to parse log a stderr warning.
+    /// tagged by tool + severity. A scan without a result in this build (failed, skipped, unreadable)
+    /// emits its <c>status</c> and no findings; files that fail to parse also log a stderr warning.
     /// </summary>
     /// <remarks>
     /// Override <see cref="SecurityMetricsToolTagForRoslynSarif"/> /
@@ -457,7 +517,9 @@ public abstract class SecurityPipelineBuild : TampBuild
     /// <b>An adopter who deliberately drops a scanner should remove it here</b> — that is an explicit
     /// statement that the surface is not covered, rather than a silent gap that the gate will report
     /// as missing evidence. Likewise, an adopter who adds a scanner should add it, or its findings
-    /// will never reach the metrics or the gate.
+    /// will never reach the metrics or the gate. Set <see cref="SecurityScanSource.ProducedBy"/> on it to
+    /// the target that runs the scanner; without that, a failed scan that left a readable file cannot
+    /// be told from a good one. The pipeline's own output paths do not need it.
     /// </para>
     /// <para>
     /// The merged <c>sast.sarif</c> is deliberately absent: it is derived from the OpenGrep and
@@ -466,11 +528,59 @@ public abstract class SecurityPipelineBuild : TampBuild
     /// </remarks>
     protected virtual IReadOnlyList<SecurityScanSource> SecurityExpectedScans =>
     [
-        new("opengrep", SecuritySarifOpenGrepFile),
-        new(SecurityMetricsToolTagForRoslynSarif, SecuritySarifRoslynDir, IsDirectory: true),
-        new("osvscanner", SecuritySarifCveFile),
-        new("trivy", SecuritySarifTrivyFile),
+        OpenGrepScan,
+        RoslynScan,
+        CveScan,
+        TrivyScan,
     ];
+
+    private SecurityScanSource OpenGrepScan => new("opengrep", SecuritySarifOpenGrepFile) { ProducedBy = nameof(SecurityScanOpenGrep) };
+    private SecurityScanSource RoslynScan => new(SecurityMetricsToolTagForRoslynSarif, SecuritySarifRoslynDir, IsDirectory: true) { ProducedBy = nameof(SecurityScanRoslyn) };
+    private SecurityScanSource CveScan => new("osvscanner", SecuritySarifCveFile) { ProducedBy = nameof(SecurityScanCveSbom) };
+    private SecurityScanSource TrivyScan => new("trivy", SecuritySarifTrivyFile) { ProducedBy = nameof(SecurityScanTrivy) };
+
+    /// <summary>The adopter's own entry for this output, or null when the scan is not expected.</summary>
+    private SecurityScanSource? ExpectedEntry(SecurityScanSource source) =>
+        SecurityExpectedScans.FirstOrDefault(s => s.Path.Value == source.Path.Value);
+
+    private bool IsExpectedScan(SecurityScanSource source) => ExpectedEntry(source) is not null;
+
+    /// <summary>
+    /// The target that writes a scan's output: what the adopter's entry says, else the pipeline target
+    /// that owns the path (entries written before <see cref="SecurityScanSource.ProducedBy"/> existed).
+    /// </summary>
+    private string? ProducerOf(SecurityScanSource source) =>
+        ExpectedEntry(source)?.ProducedBy
+        ?? source.ProducedBy
+        ?? new[] { OpenGrepScan, RoslynScan, CveScan, TrivyScan }.FirstOrDefault(s => s.Path.Value == source.Path.Value)?.ProducedBy;
+
+    /// <summary>One scan's evidence: its output file, but only when this build's scan produced it.</summary>
+    private SecurityScanReport ReadScanEvidence(SecurityScanSource source) =>
+        EvidenceProvenance.WhyNoResult(ProducerOf(source), source.Path, source.IsDirectory) is { } none
+            ? new SecurityScanReport { Tool = source.Tool, Status = none.Status, Path = source.Path.Value, Detail = none.Detail }
+            : SecurityPipelineMetrics.ReadScan(source);
+
+    /// <summary>The SBOM's evidence, by the same rule as <see cref="ReadScanEvidence"/>.</summary>
+    private SecuritySbomReport ReadSbomEvidence() =>
+        EvidenceProvenance.WhyNoResult(nameof(Sbom), SecuritySbomFile) is { } none
+            ? new SecuritySbomReport { Producer = SecurityMetricsProducerTagForSbom, Status = none.Status, Path = SecuritySbomFile.Value, Detail = none.Detail }
+            : SecurityPipelineMetrics.ReadBom(SecuritySbomFile, SecurityMetricsProducerTagForSbom);
+
+    private bool MayMerge(SecurityScanSource source)
+    {
+        if (EvidenceProvenance.WhyNoResult(ProducerOf(source), source.Path, source.IsDirectory) is not { } none) return true;
+        Console.WriteLine($"[security] {source.Tool} left out of the SAST merge: {none.Detail}");
+        return false;
+    }
+
+    /// <summary>
+    /// Delete a tool's output before the tool runs, so that a file found afterwards is this build's.
+    /// Does nothing outside a run: a dry run evaluates target bodies and must not delete anything.
+    /// </summary>
+    private static void ClearOutput(AbsolutePath file)
+    {
+        if (BuildRun.IsActive && File.Exists(file.Value)) File.Delete(file.Value);
+    }
 
     /// <summary>
     /// Read every expected scan plus the SBOM, and fold in the publication outcomes recorded by
@@ -479,11 +589,17 @@ public abstract class SecurityPipelineBuild : TampBuild
     /// <remarks>
     /// Both the metrics target and the gate call this. It re-reads rather than caching, so the gate's
     /// verdict never depends on whether the metrics target happened to run first.
+    /// <para>
+    /// Inside a build run a file counts only when its target succeeded in that run and the file is not
+    /// older than the run. Otherwise the entry is <see cref="SecurityEvidenceStatus.Failed"/> or
+    /// <see cref="SecurityEvidenceStatus.NotRun"/> and the file is not read. Outside a run (unit tests)
+    /// only the files are known.
+    /// </para>
     /// </remarks>
     protected SecurityEvidenceSummary ReadSecurityEvidence() => new()
     {
-        Sbom = SecurityPipelineMetrics.ReadBom(SecuritySbomFile, SecurityMetricsProducerTagForSbom),
-        Scans = [.. SecurityExpectedScans.Select(source => SecurityPipelineMetrics.ReadScan(source))],
+        Sbom = ReadSbomEvidence(),
+        Scans = [.. SecurityExpectedScans.Select(ReadScanEvidence)],
         Publications = _securityPublications,
     };
 
@@ -516,8 +632,8 @@ public abstract class SecurityPipelineBuild : TampBuild
     /// </para>
     /// <para>
     /// <b>Evidence integrity</b> — when <see cref="SecurityRequireReliableEvidence"/> is set (the
-    /// default), the gate fails if any expected scan did not run or could not be parsed, if the SBOM
-    /// is absent, unreadable or empty, or if a publication was attempted and did not land. This is
+    /// default), the gate fails if any expected scan failed, did not run or could not be parsed, if the
+    /// SBOM is absent, unreadable or empty, or if a publication was attempted and did not land. This is
     /// not a severity policy: it is the refusal to treat an unknown outcome as a good one, which is
     /// the failure direction a security control must never take.
     /// </para>
@@ -541,6 +657,9 @@ public abstract class SecurityPipelineBuild : TampBuild
             File.WriteAllText(SecurityReceiptFile.Value, evidence.ToJson());
             Console.WriteLine($"[security] receipt → {SecurityReceiptFile.Value}");
             Console.WriteLine(evidence.ToString());
+            foreach (var source in SecurityExpectedScans.Where(s => ProducerOf(s) is null))
+                Console.WriteLine($"[security] note: {source.Tool} does not say which target runs it, so a failed {source.Tool} scan "
+                    + $"that left a readable file looks like a good one. Set {nameof(SecurityScanSource.ProducedBy)} on its {nameof(SecurityExpectedScans)} entry.");
 
             var problems = evidence.ReliabilityProblems;
             if (problems.Count > 0)
@@ -586,6 +705,10 @@ public abstract class SecurityPipelineBuild : TampBuild
     /// <code>
     /// protected override void EnforceSecurityPolicy(SecurityEvidenceSummary evidence)
     /// {
+    ///     // Only needed with SecurityRequireReliableEvidence off: a scan with no result counts as 0 below.
+    ///     if (evidence.FailedScans.Count > 0)
+    ///         throw new InvalidOperationException("A security scan failed.");
+    ///
     ///     var blocking = evidence.FindingsAtOrAbove("error");
     ///     if (blocking > 0)
     ///         throw new InvalidOperationException($"{blocking} error-level finding(s) exceed policy.");
@@ -598,7 +721,7 @@ public abstract class SecurityPipelineBuild : TampBuild
 
     /// <summary>
     /// Fail <see cref="SecurityGate"/> when the evidence cannot be relied on — an expected scan that
-    /// did not run, an unreadable output, an absent or empty SBOM, or a publication that did not
+    /// failed or did not run, an unreadable output, an absent or empty SBOM, or a publication that did not
     /// land. Default <see langword="true"/>.
     /// </summary>
     /// <remarks>

@@ -1,0 +1,472 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Reflection;
+using System.Text;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+using Tamp.Sarif;
+using Tamp.Sbom;
+using Xunit;
+
+namespace Tamp.Security.Pipeline.Tests;
+
+/// <summary>
+/// #269: a scan that failed, or never ran, must not become "completed, 0 findings" because there is a
+/// readable SARIF on disk. The whole chain runs through the real executor; only the external tools (a
+/// process that exits with a chosen code after writing a chosen file) and the two servers are fakes.
+/// </summary>
+public sealed class FailedScanEvidenceTests : IDisposable
+{
+    private readonly string _root =
+        Path.Combine(Path.GetTempPath(), "tamp-sec-failed-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly FakeServer _server = new();
+
+    public void Dispose()
+    {
+        _server.Dispose();
+        try { Directory.Delete(_root, recursive: true); } catch { /* best-effort */ }
+    }
+
+    // ---- the cases of the issue -------------------------------------------------------------------
+
+    [Fact]
+    public void A_Scanner_That_Crashes_After_Writing_An_Empty_Sarif_Is_Failed_And_Not_Pushed()
+    {
+        var build = new ChainBuild(_root, _server);
+        build.Tools["SecurityScanCveSbom"] = (() => WriteSarif(build.CveFile), 127);
+
+        var result = build.Run();
+
+        AssertCveFailed(build, "SecurityScanCveSbom", "exit 127");
+        Assert.Equal(127, result.ExitCode);
+        Assert.Contains(result.ExecutionRecords, r => r is { Name: "SecurityGate", Status: TargetStatus.Failed });
+    }
+
+    [Fact]
+    public void A_Sarif_From_An_Earlier_Run_Is_Not_The_Result_Of_A_Scanner_That_Wrote_Nothing()
+    {
+        var build = new ChainBuild(_root, _server);
+        WriteOld(build.CveFile, Finding("CVE-OLD"));
+        build.Tools["SecurityScanCveSbom"] = (() => { }, 127);
+
+        build.Run();
+
+        AssertCveFailed(build, "SecurityScanCveSbom", "exit 127");
+        Assert.DoesNotContain(_server.Uploads, u => u.Contains("CVE-OLD", StringComparison.Ordinal));
+        Assert.False(File.Exists(build.CveFile.Value));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_Scan_That_Was_Skipped_Is_Not_Run_Rather_Than_Failed(bool oldSarifOnDisk)
+    {
+        var build = new ChainBuild(_root, _server);
+        if (oldSarifOnDisk) WriteOld(build.CveFile, Finding("CVE-OLD"));
+
+        build.Run("SecurityScanCveSbom");
+
+        var scan = build.ReceiptScan("osvscanner");
+        Assert.Equal("not_run", (string?)scan["status"]);
+        Assert.Null(scan["findings"]);
+        Assert.DoesNotContain("failed", build.Receipt()["reliabilityProblems"]!.ToJsonString(), StringComparison.Ordinal);
+        Assert.Equal(2, _server.Uploads.Count);                       // SAST and Trivy
+        Assert.Equal("completed", build.Publication("defectdojo"));   // nothing broke
+    }
+
+    [Fact]
+    public void A_Scan_The_Build_Does_Not_Expect_Is_Not_A_Problem()
+    {
+        var build = new ChainBuild(_root, _server) { Expected = b => [.. b.DefaultScans.Where(s => s.Tool != "osvscanner")] };
+
+        var result = build.Run("SecurityScanCveSbom");
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(3, build.Receipt()["scans"]!.AsArray().Count);
+        Assert.True((bool)build.Receipt()["reliable"]!);
+        Assert.DoesNotContain("osvscanner", build.Receipt().ToJsonString(), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(2)]
+    public void A_Scan_That_Worked_Is_Counted_And_Pushed(int findings)
+    {
+        var build = new ChainBuild(_root, _server);
+        WriteOld(build.CveFile, Finding("CVE-OLD"));
+        var results = Enumerable.Range(0, findings).Select(i => Finding($"CVE-NEW-{i}")).ToArray();
+        build.Tools["SecurityScanCveSbom"] = (() => WriteSarif(build.CveFile, results), findings > 0 ? 1 : 0);
+
+        var result = build.Run();
+
+        Assert.Equal(0, result.ExitCode);
+        var scan = build.ReceiptScan("osvscanner");
+        Assert.Equal("completed", (string?)scan["status"]);
+        Assert.Equal(findings, (int)scan["findings"]!);
+        Assert.Equal(findings + 2, (int)build.Receipt()["totalFindings"]!);      // plus one from each SAST scanner
+        var cve = Assert.Single(_server.Uploads, u => u.Contains("SCA (osv-scanner)", StringComparison.Ordinal));
+        Assert.Equal(findings, Regex.Count(cve, "CVE-NEW-"));
+        Assert.True(ClosesOldFindings(cve));
+        Assert.Equal(3, _server.Uploads.Count);
+    }
+
+    // ---- the same for every other output ----------------------------------------------------------
+
+    [Theory]
+    [InlineData("SecurityScanTrivy", "trivy", "Secrets+Misconfig")]
+    [InlineData("SecurityScanCveSbom", "osvscanner", "SCA (osv-scanner)")]
+    public void Every_Separately_Pushed_Scan_Follows_The_Rule(string target, string tool, string title)
+    {
+        var build = new ChainBuild(_root, _server);
+        var write = build.Tools[target].Write;
+        build.Tools[target] = (write, 3);
+
+        build.Run();
+
+        Assert.Equal("failed", (string?)build.ReceiptScan(tool)["status"]);
+        Assert.DoesNotContain(_server.Uploads, u => u.Contains(title, StringComparison.Ordinal));
+        Assert.Equal("incomplete", build.Publication("defectdojo"));
+    }
+
+    [Theory]
+    [InlineData("SecurityScanOpenGrep", "opengrep", "SAST-ROSLYN")]
+    [InlineData("SecurityScanRoslyn", "roslyn", "SAST-OPENGREP")]
+    public void A_Partial_Sast_Report_Is_Sent_Without_Closing_The_Missing_Scanners_Findings(string target, string tool, string survivor)
+    {
+        var build = new ChainBuild(_root, _server);
+        build.Tools[target] = (build.Tools[target].Write, 3);
+
+        build.Run();
+
+        Assert.Equal("failed", (string?)build.ReceiptScan(tool)["status"]);
+        var sast = Assert.Single(_server.Uploads, u => u.Contains("SAST (OpenGrep + Roslyn)", StringComparison.Ordinal));
+        Assert.Contains(survivor, sast, StringComparison.Ordinal);
+        Assert.Single(Regex.Matches(sast, "\"ruleId\""));
+        Assert.False(ClosesOldFindings(sast));
+        Assert.Equal("incomplete", build.Publication("defectdojo"));
+    }
+
+    [Fact]
+    public void With_Both_Sast_Scanners_Failed_There_Is_No_Merged_Report()
+    {
+        var build = new ChainBuild(_root, _server);
+        WriteOld(build.SastFile, Finding("SAST-OLD"));
+        build.Tools["SecurityScanOpenGrep"] = (() => WriteSarif(build.OpenGrepFile), 2);
+        build.Tools["SecurityScanRoslyn"] = (() => { }, 1);
+
+        build.Run();
+
+        Assert.False(File.Exists(build.SastFile.Value));
+        Assert.DoesNotContain(_server.Uploads, u => u.Contains("SAST (OpenGrep + Roslyn)", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void A_Failed_Sbom_Is_Not_Uploaded_And_Nothing_Is_Scanned_From_It()
+    {
+        var build = new ChainBuild(_root, _server, dependencyTrack: true);
+        SbomWriter.WriteToFile(Bom("old"), build.SbomFile);
+        MakeOld(build.SbomFile);
+        build.Tools["Sbom"] = (() => { }, 1);
+
+        build.Run();
+
+        Assert.Equal("failed", (string?)build.Receipt()["sbom"]!["status"]);
+        Assert.Null(build.Receipt()["sbom"]!["components"]);
+        Assert.Equal("failed", (string?)build.ReceiptScan("osvscanner")["status"]);
+        Assert.Contains("no SBOM from this build", (string?)build.ReceiptScan("osvscanner")["detail"], StringComparison.Ordinal);
+        Assert.Equal("incomplete", build.Publication("dependency-track"));
+        Assert.DoesNotContain(_server.Paths, p => p.Contains("/bom", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void When_No_Scan_Has_A_Result_The_Receipt_Has_No_Total()
+    {
+        var build = new ChainBuild(_root, _server);
+        foreach (var target in build.Tools.Keys.Where(t => t != "Sbom").ToList())
+            build.Tools[target] = (build.Tools[target].Write, 9);
+
+        build.Run();
+
+        Assert.Null(build.Receipt()["totalFindings"]);
+        Assert.Null(build.Receipt()["totalSuppressed"]);
+        Assert.Empty(_server.Uploads);
+    }
+
+    // ---- adopters: overridden targets, their own entries, their own scans ----------------------------
+
+    [Fact]
+    public void An_Entry_Written_Without_ProducedBy_Still_Finds_The_Pipelines_Own_Target()
+    {
+        var build = new ChainBuild(_root, _server) { Expected = b => [new("osvscanner", b.CveFile)] };
+        build.Tools["SecurityScanCveSbom"] = (() => WriteSarif(build.CveFile), 127);
+
+        build.Run();
+
+        AssertCveFailed(build, "SecurityScanCveSbom", "exit 127");
+    }
+
+    [Fact]
+    public void A_Scan_The_Adopter_Added_Uses_The_Target_It_Names()
+    {
+        var file = AbsolutePath.Create(Path.Combine(_root, "gitleaks.sarif"));
+        var build = new ChainBuild(_root, _server)
+        {
+            Expected = b => [.. b.DefaultScans, new("gitleaks", file) { ProducedBy = "ScanGitleaks" }],
+        };
+        build.Extra["ScanGitleaks"] = () => { WriteSarif(file); throw new InvalidOperationException("gitleaks crashed"); };
+
+        build.Run();
+
+        Assert.Equal("failed", (string?)build.ReceiptScan("gitleaks")["status"]);
+        Assert.Contains("gitleaks crashed", (string?)build.ReceiptScan("gitleaks")["detail"], StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(true, "not_run")]
+    [InlineData(false, "completed")]
+    public void Without_A_Named_Target_An_Old_File_Is_Still_Not_This_Builds_Result(bool old, string status)
+    {
+        var file = AbsolutePath.Create(Path.Combine(_root, "gitleaks.sarif"));
+        var build = new ChainBuild(_root, _server) { Expected = b => [.. b.DefaultScans, new("gitleaks", file)] };
+        WriteOld(file);
+        build.Extra["ScanGitleaks"] = () => { if (!old) WriteSarif(file); };
+
+        build.Run();
+
+        Assert.Equal(status, (string?)build.ReceiptScan("gitleaks")["status"]);
+    }
+
+    [Fact]
+    public void One_Old_File_In_A_Sarif_Directory_Makes_The_Scan_Not_Run()
+    {
+        var dir = AbsolutePath.Create(Path.Combine(_root, "custom"));
+        var build = new ChainBuild(_root, _server)
+        {
+            Expected = b => [.. b.DefaultScans, new("custom", dir, IsDirectory: true) { ProducedBy = "ScanCustom" }],
+        };
+        WriteOld(dir / "a.sarif");
+        build.Extra["ScanCustom"] = () => WriteSarif(dir / "b.sarif");
+
+        build.Run();
+
+        var scan = build.ReceiptScan("custom");
+        Assert.Equal("not_run", (string?)scan["status"]);
+        Assert.Contains("1 of 2", (string?)scan["detail"], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_Policy_Can_Tell_A_Failed_Scan_From_Zero_Findings()
+    {
+        var build = new ChainBuild(_root, _server) { RequireReliable = false };
+        build.Tools["SecurityScanCveSbom"] = (() => WriteSarif(build.CveFile), 127);
+
+        build.Run();
+
+        var evidence = build.PolicySaw!;
+        Assert.Equal("osvscanner", Assert.Single(evidence.FailedScans).Tool);
+        Assert.Equal("trivy", Assert.Single(evidence.Scans, s => s.IsClean).Tool);
+        Assert.Contains("osvscanner: FAILED — no result", evidence.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_Dry_Run_Deletes_Nothing()
+    {
+        var build = new ChainBuild(_root, _server);
+        WriteOld(build.CveFile);
+        WriteOld(build.RoslynDir / "p.sarif");
+
+        build.Run(ExecutionMode.DryRun);
+
+        Assert.True(File.Exists(build.CveFile.Value));
+        Assert.True(File.Exists((build.RoslynDir / "p.sarif").Value));
+    }
+
+    // ---- helpers ------------------------------------------------------------------------------------
+
+    private void AssertCveFailed(ChainBuild build, params string[] detail)
+    {
+        var scan = build.ReceiptScan("osvscanner");
+        Assert.Equal("failed", (string?)scan["status"]);
+        Assert.False((bool)scan["reliable"]!);
+        Assert.Null(scan["findings"]);
+        foreach (var part in detail) Assert.Contains(part, (string?)scan["detail"], StringComparison.Ordinal);
+        Assert.False((bool)build.Receipt()["reliable"]!);
+        Assert.DoesNotContain(_server.Uploads, u => u.Contains("SCA (osv-scanner)", StringComparison.Ordinal));
+    }
+
+    private static bool ClosesOldFindings(string upload) =>
+        Regex.Match(upload, @"close_old_findings\W+(true|false)").Groups[1].Value == "true";
+
+    private static SarifResult Finding(string rule) =>
+        new() { RuleId = rule, Level = SarifLevel.Warning, Message = new SarifMessage { Text = "finding" } };
+
+    private static CycloneDxBom Bom(string component) =>
+        new() { Components = [new CycloneDxComponent { Name = component, Type = "library" }] };
+
+    private static void WriteSarif(AbsolutePath path, params SarifResult[] results)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path.Value)!);
+        SarifWriter.WriteToFile(new SarifLog { Runs = [new SarifRun { Tool = new(), Results = results }] }, path);
+    }
+
+    private static void WriteOld(AbsolutePath path, params SarifResult[] results)
+    {
+        WriteSarif(path, results);
+        MakeOld(path);
+    }
+
+    private static void MakeOld(AbsolutePath path)
+    {
+        var yesterday = DateTime.UtcNow.AddDays(-1);
+        File.SetCreationTimeUtc(path.Value, yesterday);
+        File.SetLastWriteTimeUtc(path.Value, yesterday);
+    }
+
+    private sealed class ChainBuild : SecurityPipelineBuild
+    {
+        private readonly AbsolutePath _dir;
+
+        public ChainBuild(string root, FakeServer server, bool dependencyTrack = false)
+        {
+            _dir = AbsolutePath.Create(root);
+            Directory.CreateDirectory(root);
+            Inject(nameof(SecurityDdUrl), server.Url);
+            Inject(nameof(SecurityDdToken), new Secret("dd", "dd-token"));
+            Inject(nameof(SecurityDdEngagementId), 7);
+            if (dependencyTrack)
+            {
+                Inject(nameof(SecurityDtUrl), server.Url);
+                Inject(nameof(SecurityDtApiKey), new Secret("dt", "dt-key"));
+                Inject(nameof(SecurityDtProjectUuid), Guid.NewGuid().ToString());
+            }
+            Tools = new()
+            {
+                ["Sbom"] = (() => SbomWriter.WriteToFile(Bom("pkg"), SbomFile), 0),
+                ["SecurityScanOpenGrep"] = (() => WriteSarif(OpenGrepFile, Finding("SAST-OPENGREP")), 0),
+                ["SecurityScanRoslyn"] = (() => WriteSarif(RoslynDir / "p.net10.0.sarif", Finding("SAST-ROSLYN")), 0),
+                ["SecurityScanCveSbom"] = (() => WriteSarif(CveFile), 0),
+                ["SecurityScanTrivy"] = (() => WriteSarif(TrivyFile), 0),
+            };
+        }
+
+        private void Inject(string field, object value) =>
+            typeof(SecurityPipelineBuild).GetField(field, BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(this, value);
+
+        /// <summary>What each external tool writes, and its exit code.</summary>
+        public Dictionary<string, (Action Write, int ExitCode)> Tools { get; }
+
+        /// <summary>Targets the adopter added; they run before the gate.</summary>
+        public Dictionary<string, Action> Extra { get; } = [];
+
+        public Func<ChainBuild, IReadOnlyList<SecurityScanSource>>? Expected { get; init; }
+        public bool RequireReliable { get; init; } = true;
+        public SecurityEvidenceSummary? PolicySaw { get; private set; }
+
+        protected override string SecurityProductName => "Chain";
+        protected override string SecuritySolutionPath => "Chain.slnx";
+        protected override string[] SbomDependencies => [];
+        protected override AbsolutePath SecurityArtifactsDir => _dir;
+        protected override bool SecurityRequireReliableEvidence => RequireReliable;
+        protected override IReadOnlyList<SecurityScanSource> SecurityExpectedScans => Expected?.Invoke(this) ?? DefaultScans;
+        protected override void EnforceSecurityPolicy(SecurityEvidenceSummary evidence) => PolicySaw = evidence;
+
+        public IReadOnlyList<SecurityScanSource> DefaultScans => base.SecurityExpectedScans;
+        public AbsolutePath SbomFile => SecuritySbomFile;
+        public AbsolutePath OpenGrepFile => SecuritySarifOpenGrepFile;
+        public AbsolutePath RoslynDir => SecuritySarifRoslynDir;
+        public AbsolutePath SastFile => SecuritySarifSastFile;
+        public AbsolutePath CveFile => SecuritySarifCveFile;
+        public AbsolutePath TrivyFile => SecuritySarifTrivyFile;
+
+        public JsonNode Receipt() => JsonNode.Parse(File.ReadAllText(SecurityReceiptFile.Value))!;
+        public JsonNode ReceiptScan(string tool) => Receipt()["scans"]!.AsArray().Single(s => (string?)s!["tool"] == tool)!;
+        public string? Publication(string sink) =>
+            (string?)Receipt()["publications"]!.AsArray().Single(p => (string?)p!["sink"] == sink)!["status"];
+
+        public ExecutionResult Run(params string[] skip) => Run(ExecutionMode.Run, skip);
+
+        public ExecutionResult Run(ExecutionMode mode, params string[] skip)
+        {
+            var specs = new Dictionary<string, TargetSpec>();
+            foreach (var (name, target) in new (string, Target)[]
+            {
+                (nameof(Sbom), Sbom), (nameof(SecurityScanOpenGrep), SecurityScanOpenGrep),
+                (nameof(SecurityScanRoslyn), SecurityScanRoslyn), (nameof(SecurityScan), SecurityScan),
+                (nameof(SecurityScanCveSbom), SecurityScanCveSbom), (nameof(SecurityScanTrivy), SecurityScanTrivy),
+                (nameof(SecurityCollect), SecurityCollect), (nameof(SecurityMetrics), SecurityMetrics),
+                (nameof(SecurityPush), SecurityPush), (nameof(SecurityGate), SecurityGate), (nameof(Security), Security),
+            })
+            {
+                var definition = new RecordingDef();
+                target(definition);
+                specs[name] = new TargetSpec
+                {
+                    Name = name,
+                    Dependencies = [.. definition.RecordedDependencies, .. Extra.Keys.Where(_ => name == nameof(SecurityMetrics))],
+                    AssuredAfterFailure = definition.RecordedAssuredAfterFailure,
+                    // A dry run evaluates plan factories only, never the bodies that are plain code.
+                    PlanFactories = mode == ExecutionMode.Run || Tools.ContainsKey(name)
+                        ? [() => [.. definition.RunExecutes().Select(plan => Fake(name, plan, mode))]]
+                        : [],
+                };
+            }
+            foreach (var (name, body) in Extra)
+                specs[name] = new TargetSpec { Name = name, AssuredAfterFailure = true, Actions = [body], PlanFactories = [] };
+
+            return new Executor(new TargetGraph(specs), mode, output: TextWriter.Null, skippedByUser: skip.ToHashSet())
+                .Run(nameof(Security));
+        }
+
+        private CommandPlan Fake(string target, CommandPlan plan, ExecutionMode mode)
+        {
+            var (write, exitCode) = Tools[target];
+            if (mode == ExecutionMode.Run) write();
+            return OperatingSystem.IsWindows()
+                ? plan with { Executable = "cmd.exe", Arguments = ["/c", $"exit {exitCode}"] }
+                : plan with { Executable = "/bin/sh", Arguments = ["-c", $"exit {exitCode}"] };
+        }
+    }
+
+    /// <summary>Stands in for DefectDojo and Dependency-Track: records what it is sent.</summary>
+    private sealed class FakeServer : IDisposable
+    {
+        private readonly HttpListener _listener = new();
+
+        public FakeServer()
+        {
+            using (var probe = new TcpListener(IPAddress.Loopback, 0))
+            {
+                probe.Start();
+                Url = $"http://127.0.0.1:{((IPEndPoint)probe.LocalEndpoint).Port}/";
+            }
+            _listener.Prefixes.Add(Url);
+            _listener.Start();
+            _ = Task.Run(Serve);
+        }
+
+        public string Url { get; }
+        public List<string> Paths { get; } = [];
+        public List<string> Uploads { get; } = [];
+
+        private async Task Serve()
+        {
+            try
+            {
+                while (true)
+                {
+                    var context = await _listener.GetContextAsync();
+                    using var reader = new StreamReader(context.Request.InputStream);
+                    var body = await reader.ReadToEndAsync();
+                    Paths.Add(context.Request.Url!.AbsolutePath);
+                    if (context.Request.Url.AbsolutePath.Contains("import-scan", StringComparison.Ordinal)) Uploads.Add(body);
+                    context.Response.ContentType = "application/json";
+                    context.Response.OutputStream.Write(Encoding.UTF8.GetBytes("""{"test_id":1}"""));
+                    context.Response.Close();
+                }
+            }
+            catch (Exception ex) when (ex is HttpListenerException or ObjectDisposedException) { /* disposed */ }
+        }
+
+        public void Dispose() => _listener.Close();
+    }
+}

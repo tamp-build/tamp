@@ -11,8 +11,9 @@ namespace Tamp.Security.Pipeline;
 public enum SecurityEvidenceStatus
 {
     /// <summary>
-    /// No output file. The scanner never ran, was skipped, or died before writing anything. There is
-    /// no result — in particular this is <b>not</b> zero findings.
+    /// The scan did not happen in this build: its target was skipped or not part of the build, or it
+    /// left no output, or the output on disk is older than the build. There is no result — in
+    /// particular this is <b>not</b> zero findings.
     /// </summary>
     NotRun,
 
@@ -27,6 +28,12 @@ public enum SecurityEvidenceStatus
     /// a count of zero genuinely means it looked and found nothing.
     /// </summary>
     Completed,
+
+    /// <summary>
+    /// The scan's target ran in this build and did not succeed. Whatever it left on disk is not a
+    /// result, even when it parses: a scanner that crashed can still write a valid, empty SARIF.
+    /// </summary>
+    Failed,
 }
 
 /// <summary>
@@ -44,7 +51,20 @@ public enum SecurityEvidenceStatus
 /// True when the tool writes several SARIFs into a directory rather than one file — the Roslyn leg
 /// emits one per (project, TFM). The whole directory is then one scan for status purposes.
 /// </param>
-public sealed record SecurityScanSource(string Tool, AbsolutePath Path, bool IsDirectory = false);
+public sealed record SecurityScanSource(string Tool, AbsolutePath Path, bool IsDirectory = false)
+{
+    /// <summary>
+    /// Name of the target that writes <see cref="Path"/>, for example
+    /// <c>nameof(SecurityScanTrivy)</c>. The output counts as a result only if that target succeeded
+    /// in the same build.
+    /// </summary>
+    /// <remarks>
+    /// Null is fine for the pipeline's own output paths, whose targets are known. <b>Set it for a scan
+    /// you added.</b> Without it only the age of the file is checked, so a scanner that failed after
+    /// writing a partial or empty SARIF is still read as completed.
+    /// </remarks>
+    public string? ProducedBy { get; init; }
+}
 
 /// <summary>One scanner's result, with its reliability attached rather than implied by a count.</summary>
 public sealed record SecurityScanReport
@@ -110,6 +130,7 @@ public sealed record SecurityScanReport
     public override string ToString() => Status switch
     {
         SecurityEvidenceStatus.NotRun => $"{Tool}: NOT RUN — no result ({Detail ?? Path})",
+        SecurityEvidenceStatus.Failed => $"{Tool}: FAILED — no result ({Detail ?? Path})",
         SecurityEvidenceStatus.Unreadable => $"{Tool}: UNREADABLE — no result ({Detail ?? Path})",
         _ when Findings == 0 => $"{Tool}: clean (ran, 0 findings{(Suppressed > 0 ? $", {Suppressed} suppressed" : "")})",
         _ => $"{Tool}: {Findings} finding(s) ("
@@ -155,6 +176,7 @@ public sealed record SecuritySbomReport
     public override string ToString() => Status switch
     {
         SecurityEvidenceStatus.NotRun => $"sbom({Producer}): NOT RUN — no SBOM ({Detail ?? Path})",
+        SecurityEvidenceStatus.Failed => $"sbom({Producer}): FAILED — no SBOM ({Detail ?? Path})",
         SecurityEvidenceStatus.Unreadable => $"sbom({Producer}): UNREADABLE — no SBOM ({Detail ?? Path})",
         _ when Components == 0 => $"sbom({Producer}): EMPTY — parsed, 0 components, so anything scanned from it is vacuously clean",
         _ => $"sbom({Producer}): {Components} component(s)",
@@ -175,7 +197,8 @@ public enum SecurityPublicationStatus
 
     /// <summary>
     /// Attempted but did not finish — an upload accepted whose asynchronous analysis never settled, a
-    /// partial import. The evidence may or may not be there, so the result cannot be relied on.
+    /// partial import, or a report withheld because the scan behind it failed. The evidence may or
+    /// may not be there, so the result cannot be relied on.
     /// </summary>
     Incomplete,
 
@@ -223,15 +246,24 @@ public sealed record SecurityEvidenceSummary
     public IReadOnlyList<SecurityPublicationReport> Publications { get; init; } = [];
 
     /// <summary>
-    /// Scans whose result cannot be believed — never run, or unreadable. A non-empty list means the
-    /// build has no information about those surfaces, which is not the same as having good news.
+    /// Scans whose result cannot be believed — failed, never run, or unreadable. A non-empty list means
+    /// the build has no information about those surfaces, which is not the same as having good news.
     /// </summary>
     public IReadOnlyList<SecurityScanReport> UnreliableScans => [.. Scans.Where(s => !s.IsReliable)];
+
+    /// <summary>
+    /// Scans whose target ran and did not succeed: the part of <see cref="UnreliableScans"/> that broke,
+    /// as opposed to not having been run.
+    /// </summary>
+    public IReadOnlyList<SecurityScanReport> FailedScans => [.. Scans.Where(s => s.Status == SecurityEvidenceStatus.Failed)];
 
     /// <summary>Publication legs that were attempted and did not land.</summary>
     public IReadOnlyList<SecurityPublicationReport> UnreliablePublications => [.. Publications.Where(p => !p.IsReliable)];
 
-    /// <summary>Findings across every reliable scan.</summary>
+    /// <summary>
+    /// Findings across every reliable scan. Zero also when no scan produced a result, so check
+    /// <see cref="UnreliableScans"/> before reading it as good news.
+    /// </summary>
     public int TotalFindings => Scans.Where(s => s.IsReliable).Sum(s => s.Findings);
 
     /// <summary>Suppressed results across every reliable scan. Not part of <see cref="TotalFindings"/>.</summary>
@@ -327,6 +359,9 @@ public sealed record SecurityEvidenceSummary
         // throws without one. The implicit string -> JsonNode conversion builds a primitive value.
         foreach (var problem in ReliabilityProblems) problems.Add((JsonNode)problem);
 
+        // No scan produced a result, so there is no total either: 0 here would read as "found nothing".
+        var measured = Scans.Count == 0 || Scans.Any(s => s.IsReliable);
+
         var receipt = new JsonObject
         {
             ["schema"] = "tamp.security.receipt/1",
@@ -334,8 +369,8 @@ public sealed record SecurityEvidenceSummary
             ["sbom"] = sbom,
             ["scans"] = scans,
             ["publications"] = publications,
-            ["totalFindings"] = TotalFindings,
-            ["totalSuppressed"] = TotalSuppressed,
+            ["totalFindings"] = measured ? TotalFindings : null,
+            ["totalSuppressed"] = measured ? TotalSuppressed : null,
             ["reliable"] = ReliabilityProblems.Count == 0,
             ["reliabilityProblems"] = problems,
         };
@@ -349,6 +384,7 @@ public sealed record SecurityEvidenceSummary
         SecurityEvidenceStatus.NotRun => "not_run",
         SecurityEvidenceStatus.Unreadable => "unreadable",
         SecurityEvidenceStatus.Completed => "completed",
+        SecurityEvidenceStatus.Failed => "failed",
         _ => "unknown",
     };
 
