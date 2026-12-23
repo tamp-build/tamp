@@ -74,6 +74,10 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
 
   An absolute path **outside** the root is still not recorded, but no longer in silence: the target succeeds with a warning on the console and a `diagnostic.emitted` event (`tamp.produces.outside_root`), and `--from` says why it fails. If you see the warning, write the file under the root or remove the declaration.
 
+- **Chained `Executes` now run in the order they are written** ([#280](https://github.com/tamp-build/tamp/issues/280)), as the documentation always said. In a target that mixed code with returned commands, all the code ran first: `.Executes(() => ReportGenerator.Run(…)).Executes(() => Zip(report))` zipped before there was a report. Now each body finishes, including the commands it returns, before the next one starts. The same goes for `OnFailureOf` handlers.
+
+  **You are affected if a target has two or more `Executes`, and one that returns a command, or is async, comes before one that does not.** Check that such a target does not rely on the old order: code that prepares something for the command must now be written above it. Code below a command also no longer runs when the command fails, unless the target is `FailureMode.Continue`. Targets with one `Executes`, or whose bodies are all of one kind, behave as before.
+
 - **`--dry-run` lists the `Requires` conditions that are not met** ([#283](https://github.com/tamp-build/tamp/issues/283)), all of them at once and only for targets that would run. It used to say nothing about them, or to stop with an exception when a command was built from the missing value; now it shows the rest of the plan and exits `0`. `--dry-run` therefore evaluates your `Requires` conditions, as it already did `OnlyWhen`.
 
   **A run has not changed**: `Requires` is still checked when its target is reached, so a missing parameter can still fail the build after earlier targets have run. The documentation now says so, and shows how to [make a requirement fail first](https://github.com/tamp-build/tamp/wiki/Build-Script-Authoring#when-requirements-are-checked).

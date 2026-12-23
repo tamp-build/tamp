@@ -219,7 +219,20 @@ Three overloads of `Executes`:
 .Executes(() => new[] { DotNet.Restore(), DotNet.Build(...) })   // sequence of plans
 ```
 
-Multiple `Executes` calls accumulate; they run in declaration order.
+Multiple `Executes` calls accumulate; they run in declaration order. Code and commands can be mixed: the commands a body returns finish before the next body starts.
+
+```csharp
+Target Coverage => _ => _
+    .DependsOn(nameof(Test))
+    .Executes(() => ReportGenerator.Run(...))                 // 1. returned, so Tamp runs it here
+    .Executes(() => ZipReport(Artifacts / "coverage"));       // 2. code: the report exists
+```
+
+- A command that fails stops the target: the bodies after it do not run. Under `FailureMode.Continue` they do run, and the target still fails.
+- Within one body, the code runs first and then the commands it returns. A command that has to finish in the middle of a body is run there, with `ProcessRunner.Run(plan)`; `--dry-run` cannot show it.
+- `--dry-run` shows the commands that bodies return, and does not run code bodies.
+
+> Before the release that fixed [#280](https://github.com/tamp-build/tamp/issues/280), all code bodies of a target ran before any returned command.
 
 ## Default and Ci shortcuts
 

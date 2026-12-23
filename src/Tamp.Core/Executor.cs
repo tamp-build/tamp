@@ -833,27 +833,12 @@ public sealed class Executor
 
             try
             {
-                foreach (var action in spec.Actions)
-                    action();
-
-                // Async-action bridge (TAM-181): await Task-returning lambdas at the target
-                // boundary. .GetAwaiter().GetResult() rather than .Wait() so the caller sees
-                // the original exception type, not AggregateException.
-                foreach (var asyncAction in spec.AsyncActions)
-                    asyncAction().GetAwaiter().GetResult();
-
                 var exit = 0;
 
-                // Resolve async plan factories first (await once, then dispatch like sync).
-                // Splicing into the sync loop preserves the existing FailureMode / exit-code
-                // behavior; the only difference is the .GetAwaiter().GetResult() boundary.
-                var allFactories = spec.PlanFactories.Concat(
-                    spec.AsyncPlanFactories.Select<Func<Task<IEnumerable<CommandPlan>>>, Func<IEnumerable<CommandPlan>>>(
-                        af => () => af().GetAwaiter().GetResult()));
-
-                foreach (var factory in allFactories)
+                // #280: bodies run in declaration order, each one's commands before the next body starts.
+                foreach (var body in spec.BodiesInOrder())
                 {
-                    foreach (var plan in factory())
+                    foreach (var plan in body())
                     {
                         // #20 capability gate at dispatch. A plan is side-effectful if it
                         // stamps SideEffectful or declares Secrets (secret reveal). Blocked
@@ -1193,14 +1178,9 @@ public sealed class Executor
                         continue;
                     }
                     _log.WriteRaw($"==> {sub.Name} (failure handler for {failedTargetName})");
-                    foreach (var action in sub.Actions) action();
-                    foreach (var asyncAction in sub.AsyncActions) asyncAction().GetAwaiter().GetResult();
-                    var subAllFactories = sub.PlanFactories.Concat(
-                        sub.AsyncPlanFactories.Select<Func<Task<IEnumerable<CommandPlan>>>, Func<IEnumerable<CommandPlan>>>(
-                            af => () => af().GetAwaiter().GetResult()));
-                    foreach (var factory in subAllFactories)
+                    foreach (var body in sub.BodiesInOrder())
                     {
-                        foreach (var plan in factory())
+                        foreach (var plan in body())
                         {
                             _redactionTable.RegisterAll(plan);
                             var subExit = ProcessRunner.Execute(plan, _redactedOutput, _redactedOutput);
