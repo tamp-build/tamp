@@ -70,6 +70,14 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
 
   A cycle that runs through a `Triggers` edge is now reported when the build starts, as one through `TriggeredBy` already was. A build that says both `A.DependsOn(B)` and `A.Triggers(B)` used to run `B` then `A`; it now fails with `Cycle detected in target graph`, because `B` cannot run both before and after `A`. Drop one of the two.
 
+- **`Produces` with an absolute path under the repository root now records the output** ([#280](https://github.com/tamp-build/tamp/issues/280)). `.Produces(ArtifactsDirectory / "*.zip")`, the usual form in a build migrated from NUKE, matched nothing: `target.finished` had empty `outputs`, no `artifact.produced` was sent, and `--from` failed because the artifact was "missing" although it was on disk. It now means the same as the root-relative glob, and `--list --format json` lists it as one. Relative globs are not affected.
+
+  An absolute path **outside** the root is still not recorded, but no longer in silence: the target succeeds with a warning on the console and a `diagnostic.emitted` event (`tamp.produces.outside_root`), and `--from` says why it fails. If you see the warning, write the file under the root or remove the declaration.
+
+- **`--dry-run` lists the `Requires` conditions that are not met** ([#283](https://github.com/tamp-build/tamp/issues/283)), all of them at once and only for targets that would run. It used to say nothing about them, or to stop with an exception when a command was built from the missing value; now it shows the rest of the plan and exits `0`. `--dry-run` therefore evaluates your `Requires` conditions, as it already did `OnlyWhen`.
+
+  **A run has not changed**: `Requires` is still checked when its target is reached, so a missing parameter can still fail the build after earlier targets have run. The documentation now says so, and shows how to [make a requirement fail first](https://github.com/tamp-build/tamp/wiki/Build-Script-Authoring#when-requirements-are-checked).
+
 ### Added
 
 - **Docs: an agent playbook for finishing a NUKE migration, and a second dogfood** ([#200](https://github.com/tamp-build/tamp/issues/200), [#201](https://github.com/tamp-build/tamp/issues/201), part of [#58](https://github.com/tamp-build/tamp/issues/58)). The [playbook](docs/nuke-migration/agent-playbook.md) is what to do after `tamp migrate nuke`: what to record from NUKE first, the order to resolve markers in, what to run, and when to stop and ask. The [write-up](docs/nuke-migration/dogfood-ntfycator.md) follows a `Nuke.Components` build to green and says what is missing before the preview label can come off.

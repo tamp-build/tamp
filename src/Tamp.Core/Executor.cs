@@ -166,7 +166,7 @@ public sealed class Executor
     /// <summary>Emit a success target.finished with synthesized Outputs (from Produces globs) + InputsHash, plus one artifact.produced per output.</summary>
     private void EmitTargetSuccess(TargetSpec spec, string targetSpanId, TimeSpan elapsed)
     {
-        var outputs = SynthesizeOutputs(spec);
+        var outputs = SynthesizeOutputs(spec, targetSpanId);
         if (outputs is { Count: > 0 })
             foreach (var a in outputs)
                 Emit(BuildEventTypes.ArtifactProduced, spec.Name, NewSpanId(), targetSpanId,
@@ -281,7 +281,12 @@ public sealed class Executor
         var missing = new List<string>();
         foreach (var glob in spec.ProducedGlobs)
         {
-            try { if (TampBuild.RootDirectory.GlobFiles(glob).Count == 0) missing.Add(glob); }
+            try
+            {
+                var root = TampBuild.RootDirectory;
+                if (GlobProduced(glob, root).Count == 0)
+                    missing.Add(ProducedPath.IsOutside(glob, root) ? $"{glob} (outside the repository root, where Tamp does not look)" : glob);
+            }
             catch { missing.Add(glob); }
         }
         return missing;
@@ -294,14 +299,35 @@ public sealed class Executor
         try { return spec.InputHashProducer(); } catch { return null; }
     }
 
+    /// <summary>The files a Produces pattern matches. An absolute pattern under the root is read as root-relative (#280).</summary>
+    private static IReadOnlyList<AbsolutePath> GlobProduced(string glob, AbsolutePath root)
+        => root.GlobFiles(ProducedPath.Normalize(glob, root));
+
+    /// <summary>
+    /// #280: an output outside the repository root is not recorded, because outputs are identified by their
+    /// root-relative path. Say so on the console and the stream; the target itself succeeded.
+    /// </summary>
+    private void WarnProducesOutsideRoot(TargetSpec spec, string targetSpanId, string glob)
+    {
+        var message = $"Produces(\"{glob}\") is outside the repository root, so no output was recorded for it. "
+            + "Tamp records outputs by their path relative to the root: write the file under the root, or remove the declaration.";
+        _log.Warn($"{spec.Name}: {message}");
+        Emit(BuildEventTypes.DiagnosticEmitted, spec.Name, NewSpanId(), targetSpanId,
+            new DiagnosticEmittedPayload { RuleId = "tamp.produces.outside_root", Level = "warning", Message = message });
+    }
+
     /// <summary>Glob the target's Produces patterns (relative to the worktree), hashing each file. Null when the target declares none.</summary>
-    private static IReadOnlyList<ArtifactInfo>? SynthesizeOutputs(TargetSpec spec)
+    private IReadOnlyList<ArtifactInfo>? SynthesizeOutputs(TargetSpec spec, string targetSpanId)
     {
         if (spec.ProducedGlobs.Count == 0) return null;
+        var root = TampBuild.RootDirectory;
         var infos = new List<ArtifactInfo>();
         foreach (var glob in spec.ProducedGlobs)
         {
-            foreach (var file in TampBuild.RootDirectory.GlobFiles(glob))
+            var files = GlobProduced(glob, root);
+            if (files.Count == 0 && ProducedPath.IsOutside(glob, root))
+                WarnProducesOutsideRoot(spec, targetSpanId, glob);
+            foreach (var file in files)
             {
                 if (!file.FileExists()) continue;
                 string? hash = null;
@@ -514,6 +540,7 @@ public sealed class Executor
         _log.WriteRaw("[DRY RUN] No commands will execute.");
         _log.WriteRaw();
         var planCount = 0;
+        var unmet = new List<string>();
         foreach (var spec in order)
         {
             if (IsSkippedByUser(spec, rootSet, out var userSkipReason))
@@ -528,15 +555,34 @@ public sealed class Executor
                 _log.WriteRaw();
                 continue;
             }
-            foreach (var factory in spec.PlanFactories)
+            // #283: report unmet requirements, never fail on them. A target outside a --from slice won't run, so its
+            // requirements don't apply.
+            var unmetHere = _runOnly is null || _runOnly.Contains(spec.Name) ? EnumerateUnmetRequirements(spec).ToList() : [];
+            unmet.AddRange(unmetHere.Select(r => $"{spec.Name}: {r}"));
+            try
             {
-                foreach (var plan in factory())
+                foreach (var factory in spec.PlanFactories)
                 {
-                    _redactionTable.RegisterAll(plan);
-                    ProcessRunner.Print(plan, spec.Name, sourceModule: null, _redactedOutput);
-                    planCount++;
+                    foreach (var plan in factory())
+                    {
+                        _redactionTable.RegisterAll(plan);
+                        ProcessRunner.Print(plan, spec.Name, sourceModule: null, _redactedOutput);
+                        planCount++;
+                    }
                 }
             }
+            catch (Exception ex) when (unmetHere.Count > 0)
+            {
+                // A run would have stopped at the requirement and never built this command from the missing value.
+                _log.WriteRaw($"[not shown] {spec.Name} — a command could not be built while a requirement is unmet ({ex.GetType().Name}: {ex.Message})");
+                _log.WriteRaw();
+            }
+        }
+        if (unmet.Count > 0)
+        {
+            _log.WriteRaw($"Unmet requirements ({unmet.Count}). A run fails on reaching one of these targets, unless an earlier target satisfies it first:");
+            foreach (var line in unmet)
+                _log.WriteRaw($"  {line}");
         }
         _log.Flush();
         return new ExecutionResult { Mode = Mode, ExitCode = 0, TargetsTraversed = order.Count, CommandPlansPrinted = planCount };
@@ -1111,16 +1157,19 @@ public sealed class Executor
     }
 
     /// <summary>Returns the failed expression text when a Requires precondition fails; null when all hold.</summary>
-    private static string? CheckRequirementsFailed(TargetSpec spec)
+    private static string? CheckRequirementsFailed(TargetSpec spec) => EnumerateUnmetRequirements(spec).FirstOrDefault();
+
+    /// <summary>The Requires preconditions that don't hold right now, evaluated one at a time as they are enumerated.</summary>
+    private static IEnumerable<string> EnumerateUnmetRequirements(TargetSpec spec)
     {
         foreach (var c in spec.Requirements)
         {
             bool result;
+            string? error = null;
             try { result = c.Predicate(); }
-            catch (Exception ex) { return $"{c.ExpressionText} threw {ex.GetType().Name}: {ex.Message}"; }
-            if (!result) return c.ExpressionText;
+            catch (Exception ex) { result = false; error = $" threw {ex.GetType().Name}: {ex.Message}"; }
+            if (!result) yield return c.ExpressionText + error;
         }
-        return null;
     }
 
     private IEnumerable<string> DispatchFailureHandlers(string failedTargetName)

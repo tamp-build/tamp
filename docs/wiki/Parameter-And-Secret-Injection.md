@@ -93,8 +93,9 @@ Secret RegistryPassword;
 
 ### Secret resolution order
 
-Resolution happens in **two phases**, which is what lets a missing secret fail
-preflight with a useful message instead of mid-build.
+Resolution happens in **two phases**. A secret that is still missing after both fails the build
+when a target that `.Requires(...)` it is reached, not before the build starts
+([when requirements are checked](Build-Script-Authoring#when-requirements-are-checked)).
 
 **Bind (eager, once at startup):**
 
@@ -155,7 +156,7 @@ Secret DeployKey;
 
 `AllowInteractivePrompt = false` is the one to reach for on anything that has to come from CI: the
 prompt only fires on an interactive TTY, but setting it false makes the intent explicit and turns a
-missing value into a preflight failure that names the secret.
+missing value into a failed `Requires` that names the secret.
 
 ### Passing secrets to wrappers
 

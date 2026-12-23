@@ -183,6 +183,11 @@ public interface ITargetDefinition
     /// <c>Requires</c> aborts the build with the captured expression text,
     /// rather than silently skipping. Multiple calls accumulate.
     /// </summary>
+    /// <remarks>
+    /// Evaluated when the build reaches this target, after the targets before it have run: a value one of them sets
+    /// counts, and a missing parameter is reported only at that point. <c>--dry-run</c> lists every requirement in the
+    /// plan that is unmet at the start, without failing.
+    /// </remarks>
     ITargetDefinition Requires(
         Func<bool> condition,
         [CallerArgumentExpression(nameof(condition))] string expressionText = "");
@@ -240,6 +245,12 @@ public interface ITargetDefinition
     /// <b>fail-closes <c>--from</c></b> — so declare only what the target produces unconditionally,
     /// and put conditional outputs on the target that actually emits them.
     /// </summary>
+    /// <remarks>
+    /// An absolute path under the root (<c>ArtifactsDirectory / "*.nupkg"</c>) is accepted and means the same as the
+    /// root-relative glob; it is listed and recorded root-relative. For an absolute path <b>outside</b> the root nothing
+    /// is recorded: the target still succeeds, and the build prints a warning and emits a <c>diagnostic.emitted</c>
+    /// with rule id <c>tamp.produces.outside_root</c>.
+    /// </remarks>
     ITargetDefinition Produces(string globPattern);
     ITargetDefinition RunMode(RunMode mode);
 
@@ -665,7 +676,7 @@ internal sealed class TargetDefinition : ITargetDefinition
 
     public ITargetDefinition Produces(string globPattern)
     {
-        _producedGlobs.Add(globPattern);
+        _producedGlobs.Add(ProducedPath.NormalizeForCatalog(globPattern));
         return this;
     }
 

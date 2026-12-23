@@ -133,6 +133,32 @@ Cycles across `DependsOn ∪ After ∪ Before ∪ TriggeredBy` are detected at c
 
 Use `OnlyWhen` for "this target is irrelevant in this context" (e.g., `Push` only on `main`); use `Requires` for "this target can't run without X" (e.g., `Deploy` requires credentials set).
 
+#### When requirements are checked
+
+`Requires` is evaluated **when the build reaches the target**, after everything before it has run. So a value that an earlier target sets counts, and a missing parameter is not noticed until then: `tamp Publish` without its API key restores, compiles, tests and packs, and then fails. (NUKE checks every requirement before it runs anything.)
+
+To see what is missing before you start, use `--dry-run`. It ends with every unmet requirement of the targets that would run, and does not fail on them:
+
+```
+Unmet requirements (1). A run fails on reaching one of these targets, unless an earlier target satisfies it first:
+  Publish: () => NuGetApiKey != null
+```
+
+To make the build itself stop at once, put the requirement on a target that runs first:
+
+```csharp
+Target CheckPublishInputs => _ => _
+    .Internal()
+    .Before(nameof(Restore))
+    .Requires(() => NuGetApiKey != null);
+
+Target Publish => _ => _
+    .DependsOn(nameof(CheckPublishInputs), nameof(Pack))
+    .Executes(() => /* push */);
+```
+
+`--plan` prints requirements without evaluating them.
+
 ### Failure handling
 
 | Method | Purpose |
@@ -180,7 +206,7 @@ Built-in resource kinds: `Resource.BuildCache.Dotnet`, `Resource.BuildCache.Yarn
 |---|---|
 | `Idempotent()` | Same inputs → same result; safe to skip if cached. |
 | `InputHash(Func<string>)` | Hash function over inputs (file globs, env vars, parameters). |
-| `Produces(globPattern)` | Declarative outputs. |
+| `Produces(globPattern)` | Declarative outputs: a glob relative to `RootDirectory`, or an absolute path under it (`Artifacts / "*.nupkg"`). Nothing is recorded for an absolute path outside the root; the build warns. |
 | `RunMode(RunMode)` | `Always` (default), `WhenInputsChanged`, or `Manual`. |
 
 ### The work
@@ -266,7 +292,7 @@ Targets share dependencies — e.g., if both `Test` and `Pack` depend on `Compil
 ## Dry-run and plan modes
 
 ```bash
-tamp Pack --dry-run    # print every CommandPlan that would run
+tamp Pack --dry-run    # print every CommandPlan that would run, and any unmet Requires
 tamp Pack --plan       # render the target dependency graph
 tamp --list            # list top-level targets (or all if none marked)
 tamp --list-tree       # list targets with their dependencies

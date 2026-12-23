@@ -20,8 +20,8 @@ namespace Tamp;
 ///         field and registers the value for redaction.</item>
 ///   <item><b>EnsureRequired (lazy)</b> — called by the executor just
 ///         before a target that <c>.Requires(...)</c> the secret runs.
-///         If still unset, prompts (TTY) or fails preflight with a
-///         clear message naming the missing secret.</item>
+///         If still unset, prompts (TTY); a secret that stays unset
+///         fails that target's <c>Requires</c>.</item>
 /// </list>
 /// </para>
 /// <para>
