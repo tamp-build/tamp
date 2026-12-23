@@ -98,21 +98,69 @@ findings exist.** Evidence then arrives reliably when there is nothing to report
 there is. Every stage from `SecurityCollect` onward is declared `AssuredAfterFailure()`, so failing
 the gate costs no evidence, and one scanner crashing does not suppress the others' output.
 
-### Three outcomes per scanner, not two
+What is published does depend on there being a result: see
+[A failed scan is not a clean one](#a-failed-scan-is-not-a-clean-one).
+
+### Outcomes per scanner
 
 | State | Meaning | How it is reported |
 | --- | --- | --- |
 | **Completed clean** | the scanner ran and found nothing — a positive result | `status{status="completed"}`, no findings points, `IsClean` true |
 | **Completed with findings** | the scanner ran and found something; policy decides whether that blocks | `status{status="completed"}` plus `findings_count` points |
-| **Not run / unreadable** | no reliable result exists | `status{status="not_run"}` or `"unreadable"`, **no** findings points |
+| **Failed** | the scan's target ran in this build and did not succeed; whatever it left on disk is not read | `status{status="failed"}`, **no** findings points |
+| **Not run / unreadable** | the scan was skipped or left no output from this build, or the output does not parse | `status{status="not_run"}` or `"unreadable"`, **no** findings points |
 
 Before this, a missing SARIF emitted nothing at all and `findings_count` reported the same
 observation — zero — for "this scanner ran and found nothing" and "this scanner never ran". The absent
 case is the one that should raise an alarm, so it is now the one that is loudest.
 
 `tamp.security.scan.status` and `tamp.security.sbom.status` are what carry it. **Alert on
-`status="not_run"`**: `findings_count` alone cannot distinguish a clean build from an absent scan,
+`status="failed"` and `status="not_run"`**: `findings_count` alone cannot distinguish a clean build from an absent scan,
 because a clean scan emits no findings point either.
+
+### A failed scan is not a clean one
+
+A file on disk does not prove that a scan worked. osv-scanner without network exits `127` and still
+writes a valid, empty SARIF; a scanner that never starts leaves the file of the previous build. So an
+output counts as a result only when **the target that writes it succeeded in this build** and the file
+is not older than the build. Each scan target also deletes its old output before it starts.
+
+| What happened | Receipt and report | DefectDojo | `SecurityGate` |
+| --- | --- | --- | --- |
+| scan crashed and wrote an empty SARIF | `failed`, `findings: null` | not sent | fails |
+| scan crashed and wrote nothing, old SARIF present | `failed`, `findings: null`; the old file is deleted | not sent | fails |
+| scan's target skipped (`--skip`, `OnlyWhen`) | `not_run`, `findings: null` | not sent | fails, as evidence is missing |
+| scan removed from `SecurityExpectedScans` | not listed | nothing expected | not affected |
+| scan ran clean | `completed`, `findings: 0` | sent | passes |
+| scan ran with findings | `completed`, the count | sent | your policy decides |
+
+Not sending matters: a reimport closes the findings that are missing from the new report, so an empty
+report from a crashed scan would mark every open finding as mitigated. If only one of OpenGrep and
+Roslyn has a result, the merged SAST report is sent with "close old findings" off. When a report is
+withheld because its scan failed, the `defectdojo` publication is `incomplete` and names the scan.
+
+The SBOM follows the same rule. If `Sbom` fails, nothing is uploaded to Dependency-Track and
+`SecurityScanCveSbom` fails too, rather than scanning an SBOM from an earlier build.
+
+**One build, one run.** Results do not carry over between `tamp` invocations. `tamp SecurityGate
+--skip-deps`, or `--from SecurityPush`, reports every scan as `not_run` even if an earlier step of the
+same CI job ran it. Run the chain in one invocation.
+
+**If you added a scan**, name the target that runs it:
+
+```csharp
+protected override IReadOnlyList<SecurityScanSource> SecurityExpectedScans =>
+[
+    .. base.SecurityExpectedScans,
+    new("gitleaks", GitleaksSarif) { ProducedBy = nameof(ScanGitleaks) },
+];
+```
+
+Without `ProducedBy` only the age of the file is checked, so a scan that fails after writing a readable
+file still counts as completed; `SecurityGate` prints a note about it. The pipeline's own outputs do not
+need it. If the file really comes from outside the build, copy it into place in a target, give the copy a
+current modification time (`File.SetLastWriteTimeUtc`; a copy keeps the old one), and name that
+target.
 
 ### Writing a policy
 
@@ -122,9 +170,14 @@ so in the policy. osv-scanner reports every vulnerability at SARIF level `warnin
 score, so `FindingsAtOrAbove("error")` does not see them; count that scan's findings instead:
 
 ```csharp
-var cves = evidence.Scans.Single(s => s.Tool == "osvscanner").Findings;
-if (cves > 0) throw new InvalidOperationException($"{cves} known vulnerabilities.");
+var osv = evidence.Scans.Single(s => s.Tool == "osvscanner");
+if (!osv.IsReliable) throw new InvalidOperationException($"No CVE scan: {osv.Detail}");
+if (osv.Findings > 0) throw new InvalidOperationException($"{osv.Findings} known vulnerabilities.");
 ```
+
+`Findings` is `0` for a scan with no result, which is why the status is checked first. By default the
+gate has already failed before your policy runs in that case; the check matters if you turn
+`SecurityRequireReliableEvidence` off. `evidence.FailedScans` lists the scans that broke.
 
 Thresholds belong to the adopter, so there are none built in. Override `EnforceSecurityPolicy` and
 throw:
@@ -154,8 +207,8 @@ Two rules decide what those counts contain:
 
 ### Evidence integrity is enforced; severity is not
 
-`SecurityGate` fails by default when the evidence cannot be relied on — an expected scan that did not
-run, an unreadable output, an absent or empty SBOM, or a publication that was attempted and did not
+`SecurityGate` fails by default when the evidence cannot be relied on — an expected scan that failed
+or did not run, an unreadable output, an absent or empty SBOM, or a publication that was attempted and did not
 land. That is not a severity policy; it is the refusal to treat an unknown outcome as a good one.
 
 > **This is the one change that can fail a build that used to pass.** A scanner that is not installed
@@ -182,16 +235,17 @@ evidence matters most is the run where something went wrong.
   "schema": "tamp.security.receipt/1",
   "scans": [
     { "tool": "opengrep", "status": "completed", "findings": 3, "suppressed": 1, "reliable": true },
-    { "tool": "trivy",    "status": "not_run",   "findings": null, "reliable": false,
-      "detail": "no SARIF at this path: the scan was skipped, or the tool died before writing" }
+    { "tool": "osvscanner", "status": "failed",  "findings": null, "reliable": false,
+      "detail": "target SecurityScanCveSbom failed (exit 127); the output on disk was not read" }
   ],
+  "totalFindings": 3,
   "reliable": false,
-  "reliabilityProblems": ["trivy: not_run — no SARIF at this path: …"]
+  "reliabilityProblems": ["osvscanner: failed — target SecurityScanCveSbom failed (exit 127); …"]
 }
 ```
 
 `findings` is `null`, not `0`, for a scan with no result — a reader cannot mistake "no result" for
-"found nothing". Publish the receipt: a green publishing job is weak evidence that a consumer accepted
+"found nothing". `totalFindings` adds up the scans that have a result, and is `null` when none has. Publish the receipt: a green publishing job is weak evidence that a consumer accepted
 anything, because most report ingestion is asynchronous. The receipt is what gives a *missing* report
 a single meaning.
 
