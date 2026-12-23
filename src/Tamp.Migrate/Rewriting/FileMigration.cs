@@ -11,7 +11,7 @@ namespace Tamp.Migrate.Rewriting;
 /// node) and markers (keyed by the statement / member / using they sit above); <see cref="Apply"/> runs them
 /// in one rewrite, then rebuilds the usings.
 /// </summary>
-internal sealed class FileMigration
+internal sealed partial class FileMigration
 {
     // Static BCL receivers whose methods share names with NUKE's path helpers (File.Copy, Directory.Move).
     // A syntactic rewrite can't see types, so a path rule never fires on these.
@@ -88,6 +88,7 @@ internal sealed class FileMigration
                 case FieldDeclarationSyntax f: ConfigurationMember(f, f.Declaration.Type); break;
             }
         }
+        AnalyseComponents();
     }
 
     // ---------------------------------------------------------------- matchers
@@ -102,6 +103,7 @@ internal sealed class FileMigration
                 ConfigurationClass(b, rule);
                 continue;
             }
+            if (rule.RewriteKind == "handler") continue; // the components handlers: AnalyseComponents
             if (rule.RewriteKind == "rename")
                 Edit(b.Type, n => SyntaxFactory.IdentifierName(rule.RewriteTo!).WithTriviaFrom(n));
             Site(b, rule, Outcome.Applied, null);
@@ -265,6 +267,7 @@ internal sealed class FileMigration
     {
         if (g.Parent is InvocationExpressionSyntax inv && inv.Expression == g) return;
         if (g.Parent is MemberAccessExpressionSyntax ma && ma.Name == g) return;
+        if (IsComponentHookType(g)) return; // a component's settings hook: components.members says what to do
         foreach (var rule in Rules("identifier").Where(r => r.Names.Contains(g.Identifier.Text)))
             Resolve(g, rule, rewritten: false);
     }
@@ -685,6 +688,7 @@ internal sealed class FileMigration
         var insertAt = -1;
         UsingDirectiveSyntax? first = null;   // the first Nuke using: the Tamp usings go where it is
         var firstDropped = false;
+        ComponentUsings(add);
 
         for (var i = 0; i < usings.Count; i++)
         {
@@ -741,7 +745,8 @@ internal sealed class FileMigration
                     .WithLeadingTrivia(u.GetLeadingTrivia());
                 add.Add("Tamp");
                 Packages.Add("Tamp.Components");
-                result.Add(MarkUsing(renamed, original, componentsRule.Id, Outcome.Assisted, componentsRule.Marker!));
+                result.Add(MarkUsing(renamed, original, componentsRule.Id, Outcome.Assisted, BodiesVersion(componentsRule.Marker!)));
+                if (name == componentsRule.Namespace && ComponentBodiesUsing(renamed, inScope) is { } bodies) result.Add(bodies);
                 continue;
             }
 

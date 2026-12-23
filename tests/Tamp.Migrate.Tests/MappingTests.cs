@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Text.RegularExpressions;
 using Tamp.Components;
+using Tamp.Components.NetCli.V10;
 using Tamp.NetCli.V10;
 using Xunit;
 using YamlDotNet.Serialization;
@@ -30,13 +31,14 @@ public sealed class MappingTests
         ["invocation"] = ["names"],
         ["identifier"] = ["names"],
         ["member"] = ["names"],
+        ["component_member"] = [],
         ["using"] = ["namespace"],
         ["entrypoint"] = [],
         ["field_invocation"] = ["attributes"],
         ["file"] = ["globs"],
     };
 
-    private static readonly Assembly[] InTree = [typeof(TampBuild).Assembly, typeof(DotNet).Assembly, typeof(ICompile).Assembly];
+    private static readonly Assembly[] InTree = [typeof(TampBuild).Assembly, typeof(DotNet).Assembly, typeof(ICompile).Assembly, typeof(IDotNetCompile).Assembly];
 
     private static readonly Lazy<Dictionary<string, object>> Mapping = new(() =>
         new DeserializerBuilder().Build().Deserialize<Dictionary<string, object>>(

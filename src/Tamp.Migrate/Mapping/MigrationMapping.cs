@@ -79,6 +79,9 @@ public sealed class MigrationMapping
     /// <summary>NUKE namespaces whose types the rules cover, mapped to the Tamp namespace that replaces them.</summary>
     public required IReadOnlyDictionary<string, string> Namespaces { get; init; }
 
+    /// <summary>The <c>Nuke.Components</c> interfaces and what a migrated build implements instead.</summary>
+    public ComponentMapping Components { get; init; } = ComponentMapping.Empty;
+
     public MappingRule Rule(string id) => Rules.FirstOrDefault(r => r.Id == id)
         ?? throw new InvalidOperationException($"mapping.yaml has no rule '{id}'.");
 
@@ -113,6 +116,7 @@ public sealed class MigrationMapping
             Namespaces = root.TryGetValue("namespaces", out var ns)
                 ? Map(ns).ToDictionary(kv => (string)kv.Key, kv => (string)kv.Value, StringComparer.Ordinal)
                 : new Dictionary<string, string>(),
+            Components = root.TryGetValue("components", out var components) ? ComponentMapping.Parse(Map(components)) : ComponentMapping.Empty,
         };
     }
 

@@ -27,7 +27,7 @@ The single source of truth for converting a NUKE `Build.cs` to Tamp ([ADR 0021](
 | `build.sh` / `build.cmd` / `.nuke/` | `tamp.sh` / `tamp.cmd` (from `tamp init`) | assisted | Regenerate the bootstrap via `dotnet tamp init`; don't port NUKE's. |
 | `class Configuration : Enumeration` (Debug/Release, from `nuke :setup`) | Tamp's built-in `Configuration` | assisted | The template class is removed (and its file, if that leaves it empty); each `Configuration` member is marked, because Tamp's is an enum: write `Configuration.ToString()` where it was used as a string. Any other `Enumeration` is marked: use an enum or a string. |
 | `protected override void OnBuildInitialized()` and the other `OnBuild*` / `OnTarget*` hooks | — | manual | `TampBuild` has no lifecycle hooks: move the code into a target that runs first, or the constructor. |
-| `Configure<DotNetPackSettings> X => _ => _...` | — | manual | Inline the setters into the `DotNet.X(s => ...)` call. |
+| `Configure<DotNetPackSettings> X => _ => _...` | — | manual | Inline the setters into the `DotNet.X(s => ...)` call. A component's settings hook (`CompileSettings`, `PackSettings`, …) is §6.3 instead. |
 | `build/_build.csproj` (`Nuke.Common`, `PackageDownload`) | the same project, referencing `Tamp.Core` + the wrappers used | assisted | `tamp migrate nuke` rewrites it in place. A `PackageDownload` tool becomes a `[NuGetPackage("<id>", Version = "<v>")] Tool` field. |
 | `[UnsetVisualStudioEnvironmentVariables]` and other build-attributes | (drop) | manual | No Tamp equivalent; usually unnecessary. |
 | `[GitHubActions(...)]` / `[AzurePipelines(...)]` / other CI-generation attributes | — | manual | Tamp doesn't generate CI configuration. Keep the existing pipeline file, point it at `./tamp.sh`, and delete the attribute. |
@@ -96,12 +96,66 @@ Tamp has no logger for build code: it captures each target's console output (and
 
 ## 6. Components (per [ADR 0020](../adr/0020-tamp-components.md))
 
-| NUKE | Tamp | Tier | Notes |
-|------|------|------|-------|
-| `class Build : NukeBuild, ICompile, ITest, IPack` | `class Build : TampBuild, ICompile, ITest, IPack` | assisted | `Tamp.Components` (shipped in 1.17) has `IHazSolution`, `IHazConfiguration`, `IHazArtifacts`, `IRestore`, `ICompile`, `ITest`, `IPack`; check each overridden or configured member. |
-| `Nuke.Components.IHazSolution` etc. | `Tamp.Components.IHazSolution` etc. | assisted | Same `IHaz*` mental model; the build satisfies the abstract property. |
-| component target override (reimplement member) | declare the same-named `Target` on the class | assisted | Tamp uses class-precedence override (analyzer-guarded). |
-| `IPublish`, `IReportCoverage`, `ISignPackages`, `IHazGitVersion`, `IHazGitRepository`, `IHazChangelog`, … | — | manual | Not in `Tamp.Components`; write the targets out on the build class. |
+`Tamp.Components` keeps NUKE's interface names but not NUKE's surface. Three differences decide every row below; the `components` section of [`mapping.yaml`](mapping.yaml) carries them per interface, and `tests/Tamp.Migrate.Tests` checks that section against the real interfaces by reflection.
+
+1. **The `dotnet` bodies are separate interfaces.** NUKE's `IRestore` / `ICompile` / `ITest` / `IPack` run `dotnet`. Tamp's interfaces of the same name are abstract shapes: a target and a `*Plan()` the build must supply. The bodies are `IDotNetRestore` / `IDotNetCompile` / `IDotNetTest` / `IDotNetPack` in `Tamp.Components.NetCli.V{N}`.
+2. **The `IHaz*` members are abstract.** NUKE defaults `Solution`, `Configuration` and `ArtifactsDirectory` on the interface; in Tamp the build class declares them (ADR 0020, decision 2).
+3. **There are no settings hooks.** Tamp's shapes declare the target and the plan, nothing else. `CompileSettings`, `TestProjects`, `PackagesDirectory` and the rest have no Tamp member; the customisation point is the `*Plan()` itself, or the whole target.
+
+### 6.1 Interfaces
+
+| NUKE | Tamp | Tier | Rule | Notes |
+|------|------|------|------|-------|
+| `using Nuke.Components;` | `using Tamp.Components;` and, when a body interface is implemented, `using Tamp.Components.NetCli.V{N};` | assisted | `components.interfaces` | Packages `Tamp.Components` and `Tamp.Components.NetCli.V{N}` are added to the build project. `{N}` follows `--package-major` (default 10); the bodies ship for 10 and 11, so any other major gets the nearest one and the marker says so. |
+| `IRestore` in a base list | `IDotNetRestore` | assisted | `components.dotnet-bodies` | Runs `dotnet restore` on the solution. |
+| `ICompile` in a base list | `IDotNetCompile` | assisted | `components.dotnet-bodies` | Runs `dotnet build` on the solution with the configuration and `--no-restore`. NUKE's also ran `dotnet publish` per `PublishConfigurations`; Tamp's doesn't. |
+| `ITest` in a base list | `IDotNetTest` (plus `IHazArtifacts`, see below) | assisted | `components.dotnet-bodies` | Runs `dotnet test` **once, on the solution**, with `--no-build`, `--blame-crash`, a trx logger and the XPlat Code Coverage collector, into `artifacts/test-results` under the root directory. NUKE's ran it once per `TestProjects` entry. |
+| `IPack` in a base list | `IDotNetPack` | assisted | `components.dotnet-bodies` | Runs `dotnet pack` on the solution with `--no-build`, into `ArtifactsDirectory` (NUKE's wrote to `ArtifactsDirectory / "packages"`), with `Version` from `PACKAGE_VERSION` when set. |
+| `IHazSolution`, `IHazConfiguration`, `IHazArtifacts` | the same names | assisted | `components.haz-members` | The members are abstract: §6.2. |
+| `IPublish`, `IReportCoverage`, `IReportIssues`, `IReportDuplicates`, `ISignPackages`, `IHazGitVersion`, `IHazGitRepository`, `IHazChangelog`, … | — | manual | `components.unshipped` | Not in `Tamp.Components`; write the targets out on the build class. |
+
+Only base-list entries are renamed. An explicit implementation (`Target IPack.Pack`), a cast (`((IPack)this).Pack`) and `From<IPack>().Pack` keep `IPack`: in Tamp that is the shape that declares the member.
+
+The class keeps implementing what it implemented in NUKE. Where NUKE's inheritance brought in a shipped interface that Tamp's doesn't, it is added to the base list and the marker says why: NUKE's `ITest` inherits `IHazArtifacts` and Tamp's doesn't, so `ITest` alone becomes `IDotNetTest, IHazArtifacts`; a build that lists only `IPublish` (`IPublish : IPack, ITest` in NUKE) keeps `IDotNetTest, IDotNetPack`.
+
+### 6.2 Members the build must declare
+
+When the build implements one of these, directly or through another component, and has no such member, the declaration is generated under an assisted `components.haz-members` marker that says it reproduces NUKE's default. A build that already declares the member (a public property of that type, or an explicit implementation) is left alone.
+
+| Member | NUKE's default | Generated |
+|--------|----------------|-----------|
+| `IHazSolution.Solution` | the injected solution | `[Solution] public Solution Solution { get; private set; } = null!;` |
+| `IHazConfiguration.Configuration` | a parameter: `Debug` locally, `Release` on a server | `[Parameter] public Configuration Configuration { get; private set; } = IsLocalBuild ? Configuration.Debug : Configuration.Release;` |
+| `IHazArtifacts.ArtifactsDirectory` | `RootDirectory / "artifacts"` | `public AbsolutePath ArtifactsDirectory => RootDirectory / "artifacts";` |
+
+A build that has the member in a form that can't implement the interface (the `nuke :setup` shape: `[Solution] readonly Solution Solution;`, a private property) gets an explicit implementation that forwards to it, `Solution IHazSolution.Solution => Solution;`, and the marker asks you to confirm: NUKE's components read the interface's default, not the build's member. A member of that name with another type is marked `manual` and nothing is generated.
+
+With those three members a plain `class Build : NukeBuild, ICompile, ITest, IPack { }` compiles after migration.
+
+### 6.3 Members Tamp's interfaces don't have
+
+Marked `manual`, rule `components.members`, at the member: where the build declares one (explicitly as `T I.X`, or as a public `X` on a class that implements `I`) and where it reads one (`From<I>().X`, `((I)this).X`, `(this as I).X`). The marker names the NUKE member, says what Tamp's interface declares, and says where the customisation goes.
+
+| NUKE member | Where it goes in Tamp |
+|-------------|-----------------------|
+| `IRestore`: `RestoreSettings`, `RestoreSettingsBase`, `IgnoreFailedSources` | Implement `CommandPlan IRestore.RestorePlan()` on the build class and return `DotNet.Restore(s => ...)`. |
+| `ICompile`: `CompileSettings`, `CompileSettingsBase` | Implement `CommandPlan ICompile.CompilePlan()` and return `DotNet.Build(s => ...)`. |
+| `ICompile`: `PublishSettings`, `PublishSettingsBase`, `PublishConfigurations`, `PublishDegreeOfParallelism` | Nowhere on the component: Tamp's `Compile` doesn't publish. Add a target that depends on `Compile` and returns `DotNet.Publish(s => ...)` plans. |
+| `ITest`: `TestSettings`, `TestSettingsBase`, `TestProjectSettings`, `TestProjectSettingsBase` | Implement `CommandPlan ITest.TestPlan()` and return `DotNet.Test(s => ...)`. |
+| `ITest`: `TestProjects`, `TestDegreeOfParallelism` | `TestPlan()` returns one plan. For one project, implement it; for several, declare `[OverridesComponent] public Target Test` and return a plan per project. |
+| `ITest`: `TestResultDirectory` | Not a member: `IDotNetTest` writes to `artifacts/test-results` under the root directory. Read that path, or set another in `TestPlan()`. |
+| `ITest`: `ReportTestResults`, `ReportTestCount` | Nowhere: Tamp has no CI test-result publishing or build summary. |
+| `IPack`: `PackSettings`, `PackSettingsBase` | Implement `CommandPlan IPack.PackPlan()` and return `DotNet.Pack(s => ...)`. |
+| `IPack`: `PackagesDirectory` | Not a member: `IDotNetPack` writes to `ArtifactsDirectory`. Read that, or set the output in `PackPlan()`. |
+| `IPublish`: `PushSettings`, `PackagePushSettings`; `IReportCoverage`: `ReportGeneratorSettings`, `CodecovSettings`; `IReportIssues`: `InspectCodeSettings` | The component isn't shipped: write its target on the build class and put the settings in that target's call. |
+
+Implementing a `*Plan()` on the build class replaces the `IDotNet*` plan whole, so the marker lists what that plan sets and has to be restated. A `Configure<T>` that is one of these hooks gets this advice and not the `boilerplate.configure-delegate` one (§1): there is no `DotNet.X(...)` call in the build to inline it into.
+
+### 6.4 Target overrides
+
+| NUKE | Tamp | Tier | Rule | Notes |
+|------|------|------|------|-------|
+| `Target IPack.Pack => _ => _ ...` (a component's target reimplemented) | `[OverridesComponent] public Target Pack => _ => _ ...` | assisted | `components.target-override` | Tamp uses class-precedence override: a `Target` of the same name on the build class replaces the component's, dependencies included. `[OverridesComponent]` records that it is deliberate (analyzer TAMP007 warns without it). A public `Target Pack` on a class that implements `IPack` gets the attribute. |
 
 ## 7. Tool tasks — DotNet (the template for every tool family)
 
@@ -273,7 +327,7 @@ The sections above are what Tamp *has*. This section is the honest inverse: **NU
 
 | NUKE feature | Tamp status | Migration guidance |
 |--------------|-------------|--------------------|
-| `Nuke.Components` (interface-mixin targets) | **covered** — `Tamp.Components` (ADR 0020, 1.17) | The core components map near-1:1 (§6); the others are written out. |
+| `Nuke.Components` (interface-mixin targets) | **partly covered** — `Tamp.Components` + `Tamp.Components.NetCli.V{N}` (ADR 0020, 1.17) | The four core targets and the three `IHaz*` contracts map (§6.1, §6.2). NUKE's settings hooks have no Tamp member and are marked (§6.3); the other components are written out. |
 | CI-configuration generation (`[GitHubActions]` etc.) | none | Keep the existing pipeline file and point it at `./tamp.sh` (§1). |
 | `[Partition]` / partitioned parallelism | **no equivalent** | `manual` — run serially, or shard outside Tamp. The single biggest hard gap. |
 | `[GitRepository]` injection | **covered** — `[GitRepository]` (`Branch`, `Commit`, `RemoteUrl`) | NUKE's richer members (`Tags`, `IsOnMainOrMasterBranch()`) aren't there; read them with `git` (§2). |
