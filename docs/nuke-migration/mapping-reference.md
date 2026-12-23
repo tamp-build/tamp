@@ -22,8 +22,8 @@ The single source of truth for converting a NUKE `Build.cs` to Tamp ([ADR 0021](
 | NUKE | Tamp | Tier | Notes |
 |------|------|------|-------|
 | `class Build : NukeBuild` | `class Build : TampBuild` | auto | |
-| `public static int Main() => Execute<Build>(x => x.Default);` | `public static int Main(string[] args) => Execute<Build>(args);` | auto | NUKE picks the default target via the `Execute` arg; Tamp designates it with `.Default()` on the target (see §4). |
-| `using Nuke.Common;` / `Nuke.Common.*` | `using Tamp;` (+ per-tool `using Tamp.NetCli.V10;` etc.) | assisted | Drop `Nuke.Common.*`; add the Tamp namespaces for the wrappers actually used. |
+| `public static int Main() => Execute<Build>(x => x.Default);` | `public static int Main(string[] args) => Execute<Build>(args);` | auto | NUKE picks the default target via the `Execute` arg; Tamp designates it with `.Default()` on the target (see §4). `Main` is rewritten whether or not that target can be found: when it is inherited from a component (`x => ((ICompile)x).Compile`), or NUKE named several, one marker says where `.Default()` still has to go. |
+| `using Nuke.Common;` / `Nuke.Common.*` | `using Tamp;` (+ per-tool `using Tamp.NetCli.V10;` etc.) | assisted | Drop `Nuke.Common.*`; add the Tamp namespaces for the wrappers actually used. `Nuke.Common.Git` maps to `Tamp` (`GitRepository` lives there). |
 | `build.sh` / `build.cmd` / `.nuke/` | `tamp.sh` / `tamp.cmd` (from `tamp init`) | assisted | Regenerate the bootstrap via `dotnet tamp init`; don't port NUKE's. |
 | `class Configuration : Enumeration` (Debug/Release, from `nuke :setup`) | Tamp's built-in `Configuration` | assisted | The template class is removed (and its file, if that leaves it empty); each `Configuration` member is marked, because Tamp's is an enum: write `Configuration.ToString()` where it was used as a string. Any other `Enumeration` is marked: use an enum or a string. |
 | `protected override void OnBuildInitialized()` and the other `OnBuild*` / `OnTarget*` hooks | — | manual | `TampBuild` has no lifecycle hooks: move the code into a target that runs first, or the constructor. |
@@ -31,6 +31,8 @@ The single source of truth for converting a NUKE `Build.cs` to Tamp ([ADR 0021](
 | `build/_build.csproj` (`Nuke.Common`, `PackageDownload`) | the same project, referencing `Tamp.Core` + the wrappers used | assisted | `tamp migrate nuke` rewrites it in place. A `PackageDownload` tool becomes a `[NuGetPackage("<id>", Version = "<v>")] Tool` field. |
 | `[UnsetVisualStudioEnvironmentVariables]` and other build-attributes | (drop) | manual | No Tamp equivalent; usually unnecessary. |
 | `[GitHubActions(...)]` / `[AzurePipelines(...)]` / other CI-generation attributes | — | manual | Tamp doesn't generate CI configuration. Keep the existing pipeline file, point it at `./tamp.sh`, and delete the attribute. |
+| `ReportSummary(_ => _.AddPair("Packages", count))` | — | manual | `TampBuild` has no `ReportSummary`. Write the values to the console, or drop the call. |
+| `InvokedTargets` / `SucceededTargets` / `FailedTargets` / `SkippedTargets` / `ScheduledTargets` / `RunningTargets` / `AbortedTargets` / `FinishedTargets` | — | manual | `TampBuild` doesn't expose which targets were invoked or how they ended. Decide from a `[Parameter]` or an `OnlyWhen` condition, or move the conditional work into its own target. |
 
 ## 2. Injection attributes
 
@@ -44,6 +46,8 @@ The single source of truth for converting a NUKE `Build.cs` to Tamp ([ADR 0021](
 | `[GitVersion] readonly GitVersion GitVersion;` | `Tamp.GitVersion.V6` wrapper | assisted | Add `Tamp.GitVersion.V6`; call its wrapper rather than an injected field. |
 | `[GitRepository] readonly GitRepository Repo;` | `[GitRepository] readonly GitRepository Repo;` | assisted | Tamp's has `Branch`, `Commit`, `RemoteUrl`, `IsDetachedHead`; NUKE's `Tags`, `IsOnMainOrMasterBranch()`, `GetGitHubOwner()` aren't there (read them with git). |
 | `Solution.AllProjects` | `Solution.Projects` | auto | Every project, solution folders included. |
+| `Solution.GetAllProjects("*.Tests")` | `Solution.Projects.Where(p => p.Name.EndsWith(".Tests"))` | manual | Tamp's `Solution` has `Projects` and `GetProject(name)`, no wildcard lookup: filter `Projects` by `Name`. |
+| `Project` (the type, e.g. `IEnumerable<Project>`) | `SolutionProject` | assisted | Renamed where the name is a type, in a file that imports `Nuke.Common.ProjectModel`. `SolutionProject` has `Name`, `Path` (the project file) and `SolutionFolderPath`; NUKE's `Directory` is `Path.Parent`, and `GetProperty()`, `GetTargetFrameworks()` and the rest of the MSBuild model aren't there. |
 | `IsLocalBuild` / `IsServerBuild` | `IsLocalBuild` / `IsServerBuild` | auto | Both exist on `TampBuild`. |
 | `Host is GitHubActions` / `GitHubActions.Instance` | `CiHost.Detect()` | assisted | Returns the detected CI host, or null for a local build. |
 
@@ -59,6 +63,7 @@ NUKE 8 names (`AbsolutePath` extension methods). Tamp's are instance methods on 
 | `path.CreateDirectory()` | `path.CreateDirectory()` | auto | |
 | `path.CreateOrCleanDirectory()` | `path.DeleteDirectory().CreateDirectory()` | auto | `DeleteDirectory` is a no-op when the directory doesn't exist. |
 | `path.DeleteDirectory()` / `DeleteFile()` | `path.DeleteDirectory()` / `DeleteFile()` | auto | |
+| `paths.DeleteDirectories()` / `paths.DeleteFiles()` (on a collection) | `foreach (var p in paths) p.DeleteDirectory();` | manual | Tamp deletes one path at a time; there is no collection form. |
 | `path.TouchFile()` | `path.Touch()` | auto | |
 | `path.ReadAllText()` / `WriteAllText(...)` (and the `Lines` / `Bytes` variants) | the same | auto | |
 | `path.Copy(target, policy)` / `Move(target, policy)` | `path.CopyTo(target, overwrite)` / `MoveTo(target, overwrite)` | assisted | NUKE's `ExistsPolicy` becomes a `bool overwrite` (default false). |
@@ -72,6 +77,8 @@ NUKE 8 names (`AbsolutePath` extension methods). Tamp's are instance methods on 
 | `.DependsOn(Bar)` | `.DependsOn(Bar)` | auto | Both take target refs (and `params`). |
 | `.Before(X)` / `.After(X)` | `.Before(X)` / `.After(X)` | auto | |
 | `.Triggers(X)` / `.TriggeredBy(X)` | `.Triggers(X)` / `.TriggeredBy(X)` | auto | |
+| `.DependsOn<ICompile>(x => x.Compile)` (and `.Before<T>` / `.After<T>` / `.Triggers<T>` / `.TriggeredBy<T>`) | `.DependsOn(nameof(ICompile.Compile))` | auto | Tamp's five methods take targets or names and none is generic, so a generic form is never kept as written. The bare form (`.Before<IRestore>()`, NUKE's shorthand for the one target `IRestore` declares), arguments that aren't `x => x.Target`, and a `T` that `Tamp.Components` doesn't ship are **marked** and left as written. |
+| `.Inherit<ICompile>()` / `.Inherit(X)` | — | manual | Tamp has no `Inherit`: a target declared on the build class replaces a component's target of the same name outright. Restate what the inherited target did. |
 | default target (via `Execute<Build>(x => x.Default)`) | `.Default()` on the target | auto | Move the designation onto the target. |
 | `.Executes(() => { … })` | `.Executes(() => { … })` | auto | Body carries over; NUKE-API calls inside still need mapping. |
 | `.Description("...")` | `.Description("...")` | auto | |
@@ -83,6 +90,7 @@ NUKE 8 names (`AbsolutePath` extension methods). Tamp's are instance methods on 
 | `.AssuredAfterFailure()` | `.AssuredAfterFailure()` | auto | |
 | `.ProceedAfterFailure()` | `.FailureMode(FailureMode.Continue)` | assisted | ⚠ Tamp's `Continue` runs remaining work but still **fails the build** (#4) — matches "proceed but report", not "swallow". |
 | `[Partition]` / partitioned parallelism | — | manual | **No Tamp equivalent.** Flag; run serially or redesign. |
+| `Partition.GetCurrent(projects)` (the member may be declared by a component: NUKE's `ITest`) | — | manual | Same: no Tamp equivalent, and Tamp's `ITest` declares no `Partition` member. |
 | `.WhenSkipped(...)` / `.DependentFor(...)` / `.TryDependsOn(...)` / `.TryBefore(...)` / `.TryAfter(...)` / `.TryTriggers(...)` | — | manual | Restate with `DependsOn` / `Before` / `After` / `TriggeredBy`. |
 
 ## 5. Logging
@@ -177,6 +185,15 @@ Implementing a `*Plan()` on the build class replaces the `IDotNet*` plan whole, 
 - **A build 1.19 – 1.21 migrated is upgraded once, as if it were still NUKE's.** The pass that recognises the old marker can't tell a build nobody touched from one whose owner finished it by hand and left that marker in place. In the second case it may add `IHazArtifacts` to a class that lists `ITest`, and mark a public member named like a hook; both arrive under markers, and neither comes back once resolved, because the old marker is replaced.
 - **`global using Nuke.Components;` loses `global`**, as every using the migrator writes does (`global using Nuke.Common;` becomes `using Tamp;`). The file itself compiles; the other files of the build no longer see the namespaces. That is a limit of the usings rewrite, not of the components mapping, and it is not flagged.
 - **The members of `INukeBuild` are not in reach inside an interface.** NUKE's `IHaz*` interfaces inherit `INukeBuild`, so `RootDirectory` can be read by its bare name inside an interface of the build's own; Tamp's don't, and that read is not marked by these rules.
+
+### 6.6 `INukeBuild`
+
+NUKE's components all inherit `INukeBuild`; Tamp's share no base interface, so the name has nothing to become.
+
+| NUKE | Tamp | Tier | Rule | Notes |
+|------|------|------|------|-------|
+| `T From<T>() where T : INukeBuild => (T)(object)this;` | `T From<T>() => (T)(object)this;` | auto | `components.nuke-build-constraint` | Tamp's components share no base interface, so the constraint is dropped (with several constraints, only `INukeBuild`). |
+| `INukeBuild` anywhere else (`interface IMyComponent : INukeBuild`, `(INukeBuild)this`) | — | manual | `components.nuke-build` | Remove it; a component that needs something from the build declares it as an abstract member the build class provides (the `IHaz*` pattern). |
 
 ## 7. Tool tasks — DotNet (the template for every tool family)
 

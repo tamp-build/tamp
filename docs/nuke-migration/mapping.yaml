@@ -18,7 +18,13 @@
 #               base_type  {names}               a base-list entry, e.g. `: NukeBuild`
 #               attribute  {names}               an attribute on a member or class
 #               invocation {names, receiver?}    a call `X.Name(...)` / `Name(...)`; receiver = simple name of X
+#               generic_invocation {names}       a call with type arguments, `X.Name<T>(...)`: a different NUKE overload.
+#                                                An `invocation` rule never applies to one as auto; with no rule
+#                                                of this kind the call is marked.
 #               identifier {names}               a non-invoked name (property, type)
+#               type       {names, namespace?}   a name where only a type can be (`IEnumerable<Name>`, `Name x`, a
+#                                                cast); namespace = only in a file that imports this NUKE namespace
+#               type_constraint {names}          a `where T : Name` constraint
 #               member     {names}               a member access `x.Name` (not invoked), or a member declared with that name
 #               using      {namespace}           a using directive for this namespace or a child of it
 #               entrypoint {}                    `Main() => Execute<T>(x => x.Target)`
@@ -98,6 +104,7 @@ handlers:
   component-bodies: "In a base list, NUKE's IRestore / ICompile / ITest / IPack become `components.interfaces.<I>.to` (the IDotNet* bodies), with the bodies package and its using. Shipped interfaces the class implemented only through NUKE's inheritance (ITest's IHazArtifacts, an unshipped IPublish's IPack and ITest) are added to the base list."
   component-contracts: "For each `supply` member of an interface the class implements, directly or through another component: generate the declaration when the class has no such member; forward to the build's own member when it has one that can't implement the interface (a field, or not public); mark it when its type differs. A public property of the right type is left alone."
   component-target-override: "`Target I.X => ...` on a build class, where X is the component's target, becomes `[OverridesComponent] public Target X => ...`; a public `Target X` gets the attribute. A body that calls Inherit is left as written under a manual marker: Tamp has no Inherit, and the override would replace what Inherit kept."
+  component-target: "`.DependsOn<I>(x => x.Target)` -> `.DependsOn(nameof(I.Target))`, likewise Before / After / Triggers / TriggeredBy. The bare `.Before<I>()`, arguments that aren't `x => x.Target`, and an `I` with no Tamp counterpart are marked and left as written."
 
 namespaces:
   Nuke.Common: Tamp
@@ -105,6 +112,7 @@ namespaces:
   Nuke.Common.ProjectModel: Tamp
   Nuke.Common.Tooling: Tamp
   Nuke.Common.Execution: Tamp
+  Nuke.Common.Git: Tamp
 
 rules:
   # ---- boilerplate ----
@@ -185,6 +193,20 @@ rules:
     tamp: null
     match: { kind: attribute, names: [UnsetVisualStudioEnvironmentVariables, ShutdownDotNetAfterServerBuild, DotNetVerbosityMapping] }
     marker: "No Tamp equivalent; usually unnecessary. Delete it, or port what it did into a target."
+  - id: boilerplate.report-summary
+    category: boilerplate
+    tier: manual
+    nuke: "ReportSummary(_ => _.AddPair(\"Packages\", count))"
+    tamp: null
+    match: { kind: invocation, names: [ReportSummary] }
+    marker: "TampBuild has no ReportSummary. Write the values to the console (Tamp captures each target's output), or drop the call."
+  - id: boilerplate.target-lists
+    category: boilerplate
+    tier: manual
+    nuke: "InvokedTargets / SucceededTargets / FailedTargets / SkippedTargets / ScheduledTargets / RunningTargets / AbortedTargets / FinishedTargets"
+    tamp: null
+    match: { kind: identifier, names: [InvokedTargets, SkippedTargets, ScheduledTargets, RunningTargets, AbortedTargets, FailedTargets, SucceededTargets, FinishedTargets] }
+    marker: "TampBuild doesn't expose which targets were invoked or how they ended. Decide from a [Parameter] or an OnlyWhen condition instead, or move the conditional work into its own target."
 
   # ---- injection ----
   - id: injection.parameter
@@ -253,6 +275,23 @@ rules:
     match: { kind: member, names: [AllProjects] }
     rewrite: { kind: rename, to: Projects }
     verify: [Tamp.Solution.Projects]
+  - id: injection.solution-get-all-projects
+    category: injection
+    tier: manual
+    nuke: "Solution.GetAllProjects(\"*.Tests\")"
+    tamp: "Solution.Projects.Where(p => p.Name.EndsWith(\".Tests\"))"
+    match: { kind: invocation, names: [GetAllProjects] }
+    marker: "Tamp's Solution has Projects and GetProject(name), no wildcard lookup. Filter Projects by Name, e.g. Solution.Projects.Where(p => p.Name.EndsWith(\".Tests\"))."
+    verify: [Tamp.Solution.Projects, Tamp.Solution.GetProject, Tamp.SolutionProject.Name]
+  - id: injection.project
+    category: injection
+    tier: assisted
+    nuke: "Project (Nuke.Common.ProjectModel), e.g. IEnumerable<Project>"
+    tamp: "SolutionProject"
+    match: { kind: type, names: [Project], namespace: Nuke.Common.ProjectModel }
+    rewrite: { kind: rename, to: SolutionProject }
+    marker: "Tamp's SolutionProject has Name, Path (the project file) and SolutionFolderPath. NUKE's Directory is Path.Parent; GetProperty(), GetTargetFrameworks() and the rest of the MSBuild model aren't there (read the project file)."
+    verify: [Tamp.SolutionProject.Name, Tamp.SolutionProject.Path, Tamp.SolutionProject.SolutionFolderPath, Tamp.AbsolutePath.Parent]
   - id: injection.is-local-build
     category: injection
     tier: auto
@@ -326,6 +365,14 @@ rules:
     tamp: "path.DeleteDirectory() / path.DeleteFile()"
     match: { kind: invocation, names: [DeleteDirectory, DeleteFile] }
     rewrite: { kind: keep }
+    verify: [Tamp.AbsolutePath.DeleteDirectory, Tamp.AbsolutePath.DeleteFile]
+  - id: paths.delete-many
+    category: paths
+    tier: manual
+    nuke: "paths.DeleteDirectories() / paths.DeleteFiles() (on a collection of paths)"
+    tamp: "foreach (var p in paths) p.DeleteDirectory(); (or p.DeleteFile())"
+    match: { kind: invocation, names: [DeleteDirectories, DeleteFiles] }
+    marker: "Tamp deletes one path at a time; there is no DeleteDirectories() / DeleteFiles() on a collection. Loop: foreach (var p in paths) p.DeleteDirectory(); (or p.DeleteFile())."
     verify: [Tamp.AbsolutePath.DeleteDirectory, Tamp.AbsolutePath.DeleteFile]
   - id: paths.touch
     category: paths
@@ -404,6 +451,22 @@ rules:
     match: { kind: invocation, names: [Triggers, TriggeredBy] }
     rewrite: { kind: keep }
     verify: [Tamp.ITargetDefinition.Triggers, Tamp.ITargetDefinition.TriggeredBy]
+  - id: target_dsl.component-target
+    category: target_dsl
+    tier: auto
+    nuke: ".DependsOn<ICompile>(x => x.Compile) / .Before<T>(x => x.X) / .After<T>(x => x.X) / .Triggers<T>(x => x.X) / .TriggeredBy<T>(x => x.X)"
+    tamp: ".DependsOn(nameof(ICompile.Compile)) (and the same for Before / After / Triggers / TriggeredBy)"
+    match: { kind: generic_invocation, names: [DependsOn, Before, After, Triggers, TriggeredBy] }
+    rewrite: { kind: handler, name: component-target }
+    note: "Tamp's five methods take targets or names; none is generic, so the generic form is never kept as written. The bare form (.Before<IRestore>(), NUKE's shorthand for the one target IRestore declares) can't be named syntactically and is marked."
+    verify: [Tamp.ITargetDefinition.DependsOn, Tamp.ITargetDefinition.Before, Tamp.ITargetDefinition.After, Tamp.ITargetDefinition.Triggers, Tamp.ITargetDefinition.TriggeredBy]
+  - id: target_dsl.inherit
+    category: target_dsl
+    tier: manual
+    nuke: ".Inherit<ICompile>() / .Inherit<ICompile>(x => x.Compile) / .Inherit(X) / .Inherit()"
+    tamp: null
+    match: { kind: invocation, names: [Inherit] }
+    marker: "Tamp has no Inherit. A target declared on the build class replaces a component's target of the same name outright (class-precedence override); it doesn't extend it. Restate here what the inherited target did."
   - id: target_dsl.executes
     category: target_dsl
     tier: auto
@@ -495,6 +558,13 @@ rules:
     tamp: null
     match: { kind: invocation, names: [Partition] }
     marker: "No Tamp equivalent for partitioned parallelism. Run serially, or shard outside Tamp."
+  - id: target_dsl.partition-use
+    category: target_dsl
+    tier: manual
+    nuke: "Partition.GetCurrent(projects) (the [Partition] member itself may be declared by a component: NUKE's ITest)"
+    tamp: null
+    match: { kind: identifier, names: [Partition] }
+    marker: "No Tamp equivalent for partitioned parallelism, and Tamp's ITest declares no Partition member. Run serially, or shard outside Tamp."
   - id: target_dsl.unmapped
     category: target_dsl
     tier: manual
@@ -563,6 +633,21 @@ rules:
     tamp: null
     match: { kind: identifier, names: [IPublish, IReportCoverage, IReportTestCount, IReportIssues, ISignPackages, IHazGitVersion, IHazGitRepository, IHazChangelog, IHazNerdbankGitVersioning, IHazTwitterCredentials, IReportDuplicates, IHazReports, ICreateGitHubRelease, IGlobalTool] }
     marker: "Tamp.Components doesn't ship this component. Write its targets out on the build class."
+  - id: components.nuke-build-constraint
+    category: components
+    tier: auto
+    nuke: "T From<T>() where T : INukeBuild => (T)(object)this;"
+    tamp: "T From<T>() => (T)(object)this;"
+    match: { kind: type_constraint, names: [INukeBuild] }
+    rewrite: { kind: remove }
+    note: "Tamp's components share no base interface, so the constraint has nothing to be renamed to. With several constraints only INukeBuild goes."
+  - id: components.nuke-build
+    category: components
+    tier: manual
+    nuke: "interface IMyComponent : INukeBuild / (INukeBuild)this"
+    tamp: null
+    match: { kind: identifier, names: [INukeBuild] }
+    marker: "Tamp has no INukeBuild: its components share no base interface. Remove it here; a component that needs something from the build declares it as an abstract member the build class provides (the IHaz* pattern)."
 
 components:
   package: Tamp.Components

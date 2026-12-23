@@ -13,7 +13,7 @@ namespace Tamp.Migrate.Tests;
 /// case per <c>assisted</c> / <c>manual</c> row, the coverage report, idempotence, and the DotNet-family output
 /// compiled against the in-tree Tamp.Core and Tamp.NetCli.V10. Source strings only: no SDK, no processes.
 /// </summary>
-public sealed class MigratorTests
+public sealed partial class MigratorTests
 {
     private static readonly MigrationMapping Mapping = MigrationMapping.LoadEmbedded();
 
@@ -54,6 +54,8 @@ public sealed class MigratorTests
         { "target_dsl.produces", "    Target B => _ => _.Produces(RootDirectory / \"*.nupkg\");\n", "    Target B => _ => _.Produces(RootDirectory / \"*.nupkg\");\n" },
         { "injection.solution-all-projects", "    int N(Solution s) => s.AllProjects.Count;\n", "    int N(Solution s) => s.Projects.Count;\n" },
         { "target_dsl.assured-after-failure", "    Target B => _ => _.AssuredAfterFailure();\n", "    Target B => _ => _.AssuredAfterFailure();\n" },
+        { "target_dsl.component-target", "    Target B => _ => _.DependsOn<IFoo>(x => x.A);\n", "    Target B => _ => _.DependsOn(nameof(IFoo.A));\n" },
+        { "components.nuke-build-constraint", "    T From<T>() where T : INukeBuild => (T)(object)this;\n", "    T From<T>() => (T)(object)this;\n" },
     };
 
     [Theory]
@@ -202,6 +204,14 @@ public sealed class MigratorTests
         { "components.unshipped", "    interface IX : IPublish { }\n" },
         { "boilerplate.lifecycle-hooks", "    protected override void OnBuildInitialized() { }\n" },
         { "boilerplate.configure-delegate", "    Configure<DotNetPackSettings> PackSettings => _ => _;\n" },
+        { "boilerplate.report-summary", "    void R() => ReportSummary(_ => _.AddPair(\"Packages\", \"1\"));\n" },
+        { "boilerplate.target-lists", "    bool Packing => InvokedTargets.Contains(Pack);\n" },
+        { "injection.solution-get-all-projects", "    object Tests(Solution s) => s.GetAllProjects(\"*.Tests\");\n" },
+        { "injection.project", "    string Name(Project p) => p.Name;\n" },
+        { "paths.delete-many", "    void D(AbsolutePath d) => d.GlobDirectories(\"**/bin\").DeleteDirectories();\n" },
+        { "target_dsl.inherit", "    Target B => _ => _.Inherit<IFoo>();\n" },
+        { "target_dsl.partition-use", "    object Mine(object[] all) => Partition.GetCurrent(all);\n" },
+        { "components.nuke-build", "    interface IX : INukeBuild { }\n" },
     };
 
     [Theory]
@@ -209,7 +219,9 @@ public sealed class MigratorTests
     public void Non_Auto_Row_Leaves_A_Marker(string ruleId, string input)
     {
         var rule = Mapping.Rule(ruleId);
-        var (output, report) = Run(NukeHeader + input + "}\n");
+        // A `type` rule scoped to a NUKE namespace needs the file to import it (the using maps to Tamp and goes).
+        var imports = rule is { MatchKind: "type", Namespace: { } ns } ? $"using {ns};\n" : "";
+        var (output, report) = Run(imports + NukeHeader + input + "}\n");
 
         Assert.Contains($"// {NukeMigrator.MarkerPrefix}({ruleId}): {rule.Marker}", output, StringComparison.Ordinal);
         var site = Assert.Single(report.Sites, s => s.RuleId == ruleId);
@@ -396,6 +408,8 @@ public sealed class MigratorTests
         var (output, report) = Run(NukeHeader + "    public static int Main() => Execute<Build>(x => x.Nope);\n}\n");
         Assert.Contains("TAMP-MIGRATE(boilerplate.entrypoint-default): Default target 'Nope' wasn't found", output, StringComparison.Ordinal);
         Assert.Contains(report.Sites, s => s.RuleId == "boilerplate.entrypoint-default" && s.Outcome == Outcome.Manual);
+        // Main itself never depends on finding the target (#218).
+        Assert.Contains("    public static int Main(string[] args) => Execute<Build>(args);\n", output, StringComparison.Ordinal);
     }
 
     // ------------------------------------------------------------------ usings inside a namespace (#211)

@@ -66,6 +66,22 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
 
   [`docs/nuke-migration/mapping-reference.md`](docs/nuke-migration/mapping-reference.md) §6 is rewritten to match: it no longer calls the components mapping near-1:1.
 
+- **`tamp migrate nuke` no longer records a generic `DependsOn<T>` / `Before<T>` / `After<T>` / `Triggers<T>` / `TriggeredBy<T>` as applied** ([#215](https://github.com/tamp-build/tamp/issues/215)). The rules that keep `.Before(X)` as written matched on the method name alone, so `.Before<IRestore>()` and `.DependsOn<ICompile>(x => x.Compile)` were counted as applied and left as they were. Tamp's five methods take targets or names and none is generic, so those lines did not compile (CS0308), under a report that said they were done. `.DependsOn<ICompile>(x => x.Compile)` is now rewritten to `.DependsOn(nameof(ICompile.Compile))` (new auto rule `target_dsl.component-target`, the same for the other four); the name resolves to the class's own target when it overrides the component's. The bare form (`.Before<IRestore>()`, NUKE's shorthand for the one target `IRestore` declares), arguments that are not `x => x.Target`, and a component `Tamp.Components` does not ship are marked and left as written. More generally, no auto rule applies to a call with type arguments any more: `Name<T>(...)` is marked unless a `generic_invocation` rule covers it. `.Inherit(...)`, in every form, is marked by the new manual rule `target_dsl.inherit`.
+
+- **`tamp migrate nuke` now handles `INukeBuild`** ([#216](https://github.com/tamp-build/tamp/issues/216)). `where T : INukeBuild`, as on the `From<T>()` helper every `Nuke.Components` build declares, loses the constraint (`components.nuke-build-constraint`, auto; with several constraints only `INukeBuild` goes). Every other use of `INukeBuild` is marked (`components.nuke-build`, manual). Both were unflagged CS0246 errors before.
+
+- **`tamp migrate nuke` marks seven constructs it used to pass in silence** ([#217](https://github.com/tamp-build/tamp/issues/217)). Each was checked against `Tamp.Core`, and only one has a counterpart to rewrite to:
+  - `paths.DeleteDirectories()` / `DeleteFiles()` on a collection: marked (`paths.delete-many`); Tamp deletes one path at a time.
+  - `ReportSummary(...)`: marked (`boilerplate.report-summary`).
+  - `Partition` used without being declared, as when NUKE's `ITest` declares it: marked (`target_dsl.partition-use`). A declared `[Partition]` member still gets its one marker.
+  - `Project`, the type: renamed to `SolutionProject` and marked (`injection.project`, assisted), only where the name is a type and the file imports `Nuke.Common.ProjectModel`. `Solution.GetAllProjects(glob)`: marked (`injection.solution-get-all-projects`); Tamp's `Solution` has no wildcard lookup.
+  - `InvokedTargets`, `SucceededTargets` and the six other target lists of `NukeBuild`: marked (`boilerplate.target-lists`).
+  - `using Nuke.Common.Git;` now maps to `Tamp`, where `GitRepository` lives, instead of being marked as unmapped.
+
+- **`tamp migrate nuke` always rewrites `Main`** ([#218](https://github.com/tamp-build/tamp/issues/218)). When the default target could not be found on the build class, most often because it is inherited from a component (`Execute<Build>(x => ((ICompile)x).Compile)`), the whole entry point was left as NUKE wrote it under one marker, although the signature and the `Execute` call do not depend on the target. `Main` now becomes `Main(string[] args) => Execute<Build>(args)` in every case, and the one marker that remains is about `.Default()` alone: it names the component and the target to depend on. The same holds when NUKE named several default targets, and when the lambda is not `x => x.Target`, which used to leave `Main` untouched with no marker at all.
+
+  The mapping schema gains three `match` kinds for these rules: `generic_invocation`, `type` and `type_constraint`.
+
 ### Documentation
 
 - The README and the ROADMAP are current again: `Tamp.Core` 1.21.2, the ROADMAP's "open on this line" no longer lists four issues closed in December, and the README's diagnostics paragraph no longer says the ADR-0018 telemetry feeds the retired `tamp-beacon`.

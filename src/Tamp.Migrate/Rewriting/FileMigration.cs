@@ -30,6 +30,12 @@ internal sealed partial class FileMigration
     private readonly Dictionary<SyntaxNode, List<(int Position, string Line)>> _markers = [];
     private readonly string _eol;
 
+    // Every namespace this file imports, wherever the using sits: a `type` rule can be scoped to one.
+    private readonly HashSet<string> _imports;
+
+    // `where` clauses a `type_constraint` rule removed whole.
+    private readonly HashSet<TypeParameterConstraintClauseSyntax> _removedClauses = [];
+
     // Tool families this file calls (by using static or qualified class), and the ones with a call left as-is.
     private readonly HashSet<ToolFamily> _familiesUsed = [];
     private readonly HashSet<ToolFamily> _familiesLeft = [];
@@ -44,6 +50,8 @@ internal sealed partial class FileMigration
         _sites = sites;
         var text = tree.GetText().ToString();
         _eol = text.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
+        _imports = tree.GetRoot().DescendantNodes().OfType<UsingDirectiveSyntax>()
+            .Select(u => u.Name?.ToString()).OfType<string>().ToHashSet(StringComparer.Ordinal);
     }
 
     public SyntaxTree Tree { get; }
@@ -51,8 +59,8 @@ internal sealed partial class FileMigration
     /// <summary>The Tamp packages this file's converted code needs (tool wrappers, Tamp.Components).</summary>
     public HashSet<string> Packages { get; } = new(StringComparer.Ordinal);
 
-    /// <summary><c>Main</c> methods that call NUKE's <c>Execute&lt;T&gt;(x =&gt; x.Target)</c>, with the target names.</summary>
-    public List<(MethodDeclarationSyntax Main, List<string> Defaults)> EntryPoints { get; } = [];
+    /// <summary><c>Main</c> methods that call NUKE's <c>Execute&lt;T&gt;(x =&gt; x.Target)</c>, with the default targets named.</summary>
+    public List<(MethodDeclarationSyntax Main, List<DefaultTarget> Defaults)> EntryPoints { get; } = [];
 
     private CompilationUnitSyntax Root => (CompilationUnitSyntax)Tree.GetRoot();
 
@@ -80,12 +88,13 @@ internal sealed partial class FileMigration
                 case SimpleBaseTypeSyntax b: BaseType(b); break;
                 case AttributeSyntax a: Attribute(a); break;
                 case InvocationExpressionSyntax i: Invocation(i, staticFamilies); break;
-                case IdentifierNameSyntax id: Identifier(id); SettingsType(id, families); break;
+                case IdentifierNameSyntax id: Identifier(id); TypeUse(id); SettingsType(id, families); break;
                 case GenericNameSyntax g: GenericIdentifier(g); break;
                 case MemberAccessExpressionSyntax ma: Member(ma); break;
                 case MethodDeclarationSyntax m: Method(m); MemberDeclaration(m, m.Identifier.Text); break;
                 case PropertyDeclarationSyntax p: MemberDeclaration(p, p.Identifier.Text); ConfigurationMember(p, p.Type); break;
                 case FieldDeclarationSyntax f: ConfigurationMember(f, f.Declaration.Type); break;
+                case TypeConstraintSyntax c: TypeConstraint(c); break;
             }
         }
         AnalyseComponents();
@@ -188,10 +197,32 @@ internal sealed partial class FileMigration
             return;
         }
 
+        // `Name<T>(..)`: a NUKE overload with type arguments (`Before<IRestore>()`). Its own rules first.
+        var typeArguments = Syntax.InvokedTypeArguments(inv);
+        if (typeArguments is not null)
+        {
+            var generic = Rules("generic_invocation").Where(r => r.Names.Contains(name)).ToList();
+            foreach (var rule in generic)
+            {
+                if (rule.Handler == "component-target") ComponentTarget(inv, rule, name, typeArguments);
+                else Resolve(inv, rule, rewritten: false);
+            }
+            if (generic.Count > 0) return;
+        }
+
         foreach (var rule in Rules("invocation").Where(r => r.Names.Contains(name)))
         {
             if (rule.Receiver is not null && rule.Receiver != receiverTail) continue;
             if (rule.Receiver is null && receiverName is not null && BclReceivers.Contains(receiverName)) continue;
+
+            // An auto rule speaks for the call it names, which has no type arguments. `Name<T>(..)` is another
+            // overload that Tamp's method of the same name may not have, so it is never applied by name.
+            if (typeArguments is not null && rule.Tier == Tier.Auto)
+            {
+                Mark(inv, rule.Id, Outcome.Manual,
+                    $"{name}{typeArguments} has type arguments; {rule.Id} covers the call without them, and no rule covers this form. Port it by hand.");
+                continue;
+            }
 
             switch (rule.RewriteKind)
             {
@@ -234,6 +265,13 @@ internal sealed partial class FileMigration
         if (id.Parent is QualifiedNameSyntax || id.FirstAncestorOrSelf<UsingDirectiveSyntax>() is not null) return;
         if (id.Parent is AttributeSyntax) return;
         if (id.Parent is SimpleBaseTypeSyntax && Rules("base_type").Any(r => r.Names.Contains(id.Identifier.Text))) return;
+        if (id.Parent is TypeConstraintSyntax && Rules("type_constraint").Any(r => r.Names.Contains(id.Identifier.Text))) return;
+        // `[Partition(2)] readonly Partition P;`: the attribute's rule already speaks for the declaration.
+        if (id.Parent is VariableDeclarationSyntax or PropertyDeclarationSyntax
+            && id.FirstAncestorOrSelf<MemberDeclarationSyntax>() is { } declared
+            && declared.AttributeLists.SelectMany(l => l.Attributes).Any(a => Syntax.AttributeName(a) == id.Identifier.Text)
+            && Rules("attribute").Any(r => r.Names.Contains(id.Identifier.Text)))
+            return;
 
         foreach (var rule in Rules("identifier").Where(r => r.Names.Contains(id.Identifier.Text)))
         {
@@ -254,6 +292,111 @@ internal sealed partial class FileMigration
                 Edit(ma, n => ((MemberAccessExpressionSyntax)n).WithName(SyntaxFactory.IdentifierName(rule.RewriteTo!).WithTriviaFrom(((MemberAccessExpressionSyntax)n).Name)));
             Resolve(ma, rule, rewritten: rule.RewriteKind is "keep" or "rename");
         }
+    }
+
+    // `IEnumerable<Project>`, `Project p`, `(Project)x`: a name where only a type can be. A local, field or
+    // property that happens to have the name is not one, so a rename here can't reach it.
+    private void TypeUse(IdentifierNameSyntax id)
+    {
+        if (id.Parent is QualifiedNameSyntax || id.FirstAncestorOrSelf<UsingDirectiveSyntax>() is not null) return;
+        if (!SyntaxFacts.IsInTypeOnlyContext(id)) return;
+        foreach (var rule in Rules("type").Where(r => r.Names.Contains(id.Identifier.Text)))
+        {
+            if (rule.Namespace is { } ns && !_imports.Contains(ns)) continue;
+            if (rule.RewriteKind == "rename")
+                Edit(id, n => SyntaxFactory.IdentifierName(rule.RewriteTo!).WithTriviaFrom(n));
+            Resolve(id, rule, rewritten: rule.RewriteKind is "keep" or "rename");
+        }
+    }
+
+    // `where T : INukeBuild`.
+    private void TypeConstraint(TypeConstraintSyntax constraint)
+    {
+        var name = constraint.Type switch { QualifiedNameSyntax q => q.Right.Identifier.Text, SimpleNameSyntax s => s.Identifier.Text, _ => null };
+        if (name is null || constraint.Parent is not TypeParameterConstraintClauseSyntax clause) return;
+        foreach (var rule in Rules("type_constraint").Where(r => r.Names.Contains(name)))
+        {
+            if (rule.RewriteKind == "remove") RemoveConstraint(clause, constraint);
+            Resolve(constraint, rule, rewritten: rule.RewriteKind == "remove");
+        }
+    }
+
+    private void RemoveConstraint(TypeParameterConstraintClauseSyntax clause, TypeConstraintSyntax constraint)
+    {
+        if (clause.Constraints.Count > 1)
+        {
+            // `where T : class, INukeBuild` -> `where T : class`
+            var index = clause.Constraints.IndexOf(constraint);
+            Edit(clause, n =>
+            {
+                var c = (TypeParameterConstraintClauseSyntax)n;
+                return c.WithConstraints(c.Constraints.RemoveAt(index)).WithTrailingTrivia(c.GetTrailingTrivia());
+            });
+            return;
+        }
+
+        // The only constraint: the clause goes. Where it ended its line (`class C<T> where T : X`, above the
+        // brace), the token in front of it takes the line break; that is the one in front of any clause
+        // removed just before this one.
+        Edit(clause, _ => null);
+        _removedClauses.Add(clause);
+        var before = clause.GetFirstToken().GetPreviousToken();
+        while (before.Parent?.FirstAncestorOrSelf<TypeParameterConstraintClauseSyntax>() is { } earlier && _removedClauses.Contains(earlier))
+            before = earlier.GetFirstToken().GetPreviousToken();
+        if (before.Parent is { } node
+            && node.GetLastToken() == before
+            && clause.GetTrailingTrivia().Any(SyntaxKind.EndOfLineTrivia)
+            && !before.TrailingTrivia.Any(SyntaxKind.EndOfLineTrivia))
+            Edit(node, n => n.WithTrailingTrivia(clause.GetTrailingTrivia()));
+    }
+
+    // `.DependsOn<ICompile>(x => x.Compile)`, `.Before<IRestore>()`: NUKE's reference to a target that another
+    // type declares, which is how a components build names an inherited target. Tamp's DependsOn / Before /
+    // After / Triggers / TriggeredBy take targets or names and none is generic, so the lambda form becomes
+    // the name and every other form is marked. A generic form is never kept as written.
+    private void ComponentTarget(InvocationExpressionSyntax inv, MappingRule rule, string name, TypeArgumentListSyntax typeArguments)
+    {
+        // One simple type name: `nameof(Qualified.Name.Target)` would keep a NUKE namespace, and applied means it compiles.
+        var type = typeArguments.Arguments is [IdentifierNameSyntax simple] ? simple.Identifier.Text : null;
+        var arguments = inv.ArgumentList.Arguments;
+        var targets = arguments.Select(a => Syntax.LambdaMember(a.Expression)).ToList();
+
+        string? why =
+            type is null
+                ? $"{name}{typeArguments} isn't a form the mapping reads. Tamp's {name} takes targets or names and has no generic form: write .{name}(nameof(<Component>.<Target>))."
+            : arguments.Count == 0
+                ? $"NUKE's {name}<{type}>() is shorthand for the one target {type} declares. Tamp's {name} takes targets or names and has no generic form: write .{name}(nameof({type}.<Target>)) with that target's name."
+            : targets.Any(t => t is null)
+                ? $"{name}<{type}>(...) names its targets in a way the rewrite can't read (it expects `x => x.Target`). Tamp's {name} has no generic form: write .{name}(nameof({type}.<Target>))."
+            : Rules("identifier").FirstOrDefault(r => r.Tier == Tier.Manual && r.Names.Contains(type)) is { } unmapped
+                ? $"{name}<{type}>(...) names a target of {type}, which has no Tamp counterpart ({unmapped.Id}). Tamp's {name} has no generic form: once that target is on the build class, write .{name}({targets[0]})."
+            : null;
+        if (why is not null)
+        {
+            Mark(inv, rule.Id, Outcome.Manual, why);
+            return;
+        }
+
+        Edit(inv, n =>
+        {
+            var visited = (InvocationExpressionSyntax)n;
+            var generic = visited.Expression switch
+            {
+                MemberAccessExpressionSyntax { Name: GenericNameSyntax g } => g,
+                GenericNameSyntax g => g,
+                _ => null,
+            };
+            if (generic is null) return n;
+            // The type as it is after the rewrite: a rule may have renamed it.
+            var component = generic.TypeArgumentList.Arguments[0].WithoutTrivia().ToString();
+            var plain = SyntaxFactory.IdentifierName(generic.Identifier.WithoutTrivia()).WithTriviaFrom(generic);
+            ExpressionSyntax callee = visited.Expression is MemberAccessExpressionSyntax ma ? ma.WithName(plain) : plain;
+            var names = visited.ArgumentList.Arguments.Select((a, i) =>
+                a.WithExpression(SyntaxFactory.ParseExpression($"nameof({component}.{targets[i]})").WithTriviaFrom(a.Expression)));
+            return visited.WithExpression(callee).WithArgumentList(visited.ArgumentList.WithArguments(
+                SyntaxFactory.SeparatedList(names, visited.ArgumentList.Arguments.GetSeparators())));
+        });
+        Site(inv, rule, Outcome.Applied, null);
     }
 
     // A member declared with a rule's name: NUKE's `protected override void OnBuildInitialized()`.
@@ -302,14 +445,11 @@ internal sealed partial class FileMigration
             ?? (m.Body?.Statements is [ReturnStatementSyntax { Expression: InvocationExpressionSyntax r }] ? r : null);
         if (call?.Expression is not GenericNameSyntax { Identifier.Text: "Execute" }) return;
         var args = call.ArgumentList.Arguments;
-        if (args.Any(a => a.Expression is not SimpleLambdaExpressionSyntax)) return; // already Tamp: Execute<T>(args)
+        if (args.Any(a => a.Expression is not LambdaExpressionSyntax)) return; // already Tamp: Execute<T>(args)
         if (args.Count == 0 && m.ParameterList.Parameters.Count > 0) return;
-        var defaults = args
-            .Select(a => (SimpleLambdaExpressionSyntax)a.Expression)
-            .Select(l => l.ExpressionBody is MemberAccessExpressionSyntax body ? body.Name.Identifier.Text : null)
-            .ToList();
-        if (defaults.Any(d => d is null)) return;
-        EntryPoints.Add((m, defaults.Select(d => d!).ToList()));
+        // NUKE's Main is recognised by its lambdas, not by whether each can be read: one that can't
+        // (`x => Pick(x)`) still leaves a Main that has to be rewritten, with its target unnamed.
+        EntryPoints.Add((m, args.Select(a => DefaultTarget.Read((LambdaExpressionSyntax)a.Expression)).ToList()));
     }
 
     // ---------------------------------------------------------------- handlers
