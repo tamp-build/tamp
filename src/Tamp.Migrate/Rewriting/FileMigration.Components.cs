@@ -935,10 +935,15 @@ internal static class ComponentSyntax
                         return (declared.Type, true);
                     break;
                 case BlockSyntax block:
-                    foreach (var statement in block.Statements.TakeWhile(s => s.SpanStart < from.SpanStart).OfType<LocalDeclarationStatementSyntax>())
-                        foreach (var v in statement.Declaration.Variables.Where(v => v.Identifier.Text == name))
-                            return (statement.Declaration.Type.IsVar ? v.Initializer is { } init ? TypedAs(init.Value) : null : statement.Declaration.Type, true);
+                {
+                    var before = from.SpanStart;
+                    var found = block.Statements.TakeWhile(s => s.SpanStart < before).OfType<LocalDeclarationStatementSyntax>()
+                        .SelectMany(s => s.Declaration.Variables.Select(v => (s.Declaration, Variable: v)))
+                        .FirstOrDefault(x => x.Variable.Identifier.Text == name);
+                    if (found.Variable is not null)
+                        return (found.Declaration.Type.IsVar ? found.Variable.Initializer is { } init ? TypedAs(init.Value) : null : found.Declaration.Type, true);
                     break;
+                }
                 case SimpleLambdaExpressionSyntax lambda when lambda.Parameter.Identifier.Text == name:
                     return (lambda.Parameter.Type ?? LambdaSubject(lambda), true);
                 case ParenthesizedLambdaExpressionSyntax lambda when lambda.ParameterList.Parameters.FirstOrDefault(p => p.Identifier.Text == name) is { } parameter:

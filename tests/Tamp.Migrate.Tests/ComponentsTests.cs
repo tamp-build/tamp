@@ -501,12 +501,26 @@ public sealed partial class ComponentsTests
         Assert.DoesNotContain("boilerplate.configure-delegate", twice, StringComparison.Ordinal);
     }
 
+    // The rules of the components handlers, and the identifier rule for what Tamp doesn't ship. Other rules may
+    // share the category (INukeBuild has its own); they are not this mapping's to exercise.
+    private static readonly string[] ComponentRules = Mapping.Rules
+        .Where(r => r.Category == "components" && (r.Handler is not null || r.MatchKind == "component_member" || r.Id == "components.unshipped"))
+        .Select(r => r.Id).ToArray();
+
+    [Fact]
+    public void The_Components_Rules_Are_The_Six_The_Reference_Names()
+    {
+        Assert.Equal(
+            ["components.dotnet-bodies", "components.haz-members", "components.interfaces", "components.members", "components.target-override", "components.unshipped"],
+            ComponentRules.Order());
+    }
+
     [Fact]
     public void Every_Components_Rule_Fires_On_The_Corpus()
     {
         var (_, report) = Run(Corpus);
         var fired = report.Sites.Select(s => s.RuleId).ToHashSet();
-        Assert.Empty(Mapping.Rules.Where(r => r.Category == "components").Select(r => r.Id).Except(fired));
+        Assert.Empty(ComponentRules.Except(fired));
     }
 
     [Fact]
@@ -660,7 +674,7 @@ public sealed partial class ComponentsTests
             foreach (var hook in i.Hooks.Keys) Assert.Contains($"`{hook}`", reference, StringComparison.Ordinal);
         }
         Assert.Contains("Tamp.Components.NetCli.V{N}", reference, StringComparison.Ordinal);
-        foreach (var id in Mapping.Rules.Where(r => r.Category == "components").Select(r => r.Id))
+        foreach (var id in ComponentRules)
             Assert.Contains($"`{id}`", reference, StringComparison.Ordinal);
     }
 
