@@ -50,6 +50,74 @@ public sealed class MigrateForwarderTests
         Assert.DoesNotContain(referenced, name => name!.StartsWith("Microsoft.CodeAnalysis", StringComparison.Ordinal));
     }
 
+    /// <summary>
+    /// #199: the VerifyReport and TargetGraph contracts are linked in for `tamp mcp`, and they are Tamp.Migrate's
+    /// own types (same namespace, one source file each), not copies that could drift.
+    /// </summary>
+    [Fact]
+    public void The_Report_Contracts_Are_Linked_In_Not_Referenced()
+    {
+        var cli = typeof(MigrateForwarder).Assembly;
+        Assert.Same(cli, typeof(Tamp.Migrate.Verify.VerifyReport).Assembly);
+        Assert.Same(cli, typeof(Tamp.Migrate.Report.NukeTargetGraph).Assembly);
+        Assert.Same(cli, typeof(Tamp.Migrate.Report.GraphParity).Assembly);
+    }
+
+    // ------------------------------------------------------------------ the captured run behind `tamp mcp` (#199)
+
+    // The host this test run is on: <dotnet root>/shared/Microsoft.NETCore.App/<version>/ is the runtime's directory.
+    private static string Dotnet
+    {
+        get
+        {
+            var root = Path.GetFullPath(Path.Combine(System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory(), "..", "..", ".."));
+            var host = Path.Combine(root, OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet");
+            return File.Exists(host) ? host : "dotnet";
+        }
+    }
+
+    [Fact]
+    public void A_Captured_Run_Returns_What_The_Process_Printed_And_Its_Exit_Code()
+    {
+        // `dotnet --version`: no build, no network. What it prints is returned, not written to this process's output.
+        var run = MigrateForwarder.CaptureProcess(Dotnet, ["--version"], TimeSpan.FromMinutes(5));
+
+        Assert.Equal(0, run.ExitCode);
+        Assert.False(run.TimedOut);
+        Assert.Null(run.StartFailure);
+        Assert.Matches(@"^\d+\.\d+\.\d+", run.Stdout.Trim());
+    }
+
+    [Fact]
+    public void A_Captured_Run_That_Fails_Returns_Its_Exit_Code_And_What_It_Said()
+    {
+        var run = MigrateForwarder.CaptureProcess(Dotnet, ["no-such-file-to-execute.dll"], TimeSpan.FromMinutes(5));
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.True(MigrateForwarder.DispatchFailed(run.ExitCode));
+        Assert.False(run.TimedOut);
+        Assert.Contains("no-such-file-to-execute.dll", run.Stdout + run.Stderr, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_Captured_Run_Past_Its_Time_Limit_Is_Stopped_And_Says_So()
+    {
+        // No time at all: the process is stopped before it can finish, and the call still returns.
+        var run = MigrateForwarder.CaptureProcess(Dotnet, ["--info"], TimeSpan.Zero);
+
+        Assert.True(run.TimedOut);
+        Assert.Null(run.StartFailure);
+    }
+
+    [Fact]
+    public void A_Captured_Run_That_Cannot_Start_Says_Why_Instead_Of_Throwing()
+    {
+        var run = MigrateForwarder.CaptureProcess(Path.Combine(Path.GetTempPath(), "no-such-dotnet-" + Guid.NewGuid().ToString("N")), ["--version"], TimeSpan.FromMinutes(5));
+
+        Assert.NotNull(run.StartFailure);
+        Assert.False(run.TimedOut);
+    }
+
     [Fact]
     public void The_Version_Is_A_Package_Version_Without_Build_Metadata()
     {

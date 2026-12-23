@@ -10,8 +10,9 @@ namespace Tamp.Cli.Mcp;
 /// The <c>tamp mcp</c> server (#22): exposes the build graph to an agent over MCP (stdio).
 /// Read tools (<c>list_targets</c> / <c>describe_target</c> / <c>plan</c> / <c>get_result</c> /
 /// <c>get_log</c>) need no elevation; <c>run_target</c> drives the build under agent enforcement
-/// (default-deny side effects, #20) unless elevated. All logic lives in <see cref="TampMcpTools"/>;
-/// this is the transport wiring.
+/// (default-deny side effects, #20) unless elevated. The migration loop's two read tools (#199),
+/// <c>compile_diagnostics</c> and <c>migration_status</c>, are in <see cref="MigrationTools"/>. All logic lives in
+/// <see cref="TampMcpTools"/> and <see cref="MigrationTools"/>; this is the transport wiring.
 /// </summary>
 internal static class TampMcpServer
 {
@@ -24,6 +25,9 @@ internal static class TampMcpServer
 
         builder.Services.AddSingleton<IBuildInvoker>(new BuildProjectInvoker(buildProject));
         builder.Services.AddSingleton<TampMcpTools>();
+        builder.Services.AddSingleton(MigrationWorkspace.For(buildProject));
+        builder.Services.AddSingleton<IMigrateInvoker, ForwardingMigrateInvoker>();
+        builder.Services.AddSingleton<MigrationTools>();
         builder.Services.AddSingleton<TampMcpToolset>();
         builder.Services
             .AddMcpServer()
@@ -35,12 +39,18 @@ internal static class TampMcpServer
     }
 }
 
-/// <summary>MCP tool surface (#22) — thin delegation to <see cref="TampMcpTools"/>.</summary>
+/// <summary>MCP tool surface (#22, #199) — thin delegation to <see cref="TampMcpTools"/> and <see cref="MigrationTools"/>.</summary>
 [McpServerToolType]
 internal sealed class TampMcpToolset
 {
     private readonly TampMcpTools _tools;
-    public TampMcpToolset(TampMcpTools tools) => _tools = tools;
+    private readonly MigrationTools _migration;
+
+    public TampMcpToolset(TampMcpTools tools, MigrationTools migration)
+    {
+        _tools = tools;
+        _migration = migration;
+    }
 
     [McpServerTool(Name = "list_targets"), Description("List the build's targets with their dependencies, produced artifacts, and capability tier (JSON).")]
     public string ListTargets() => _tools.ListTargets();
@@ -62,4 +72,43 @@ internal sealed class TampMcpToolset
 
     [McpServerTool(Name = "get_log"), Description("The per-target log from the last run_target: tool invocations and, on failure, the captured output tail (JSON).")]
     public string GetLog([Description("The target name.")] string target) => _tools.GetLog(target);
+
+    internal const string CompileDiagnosticsDescription =
+        "NUKE-to-Tamp migration loop: compile the build project as it stands and return its compiler errors, each tied to the "
+        + "// TAMP-MIGRATE(rule-id) marker that accounts for it, or to none. Read-only for your source: it runs "
+        + "`tamp migrate nuke --dry-run --verify`, which changes no source file but does write tamp-migration.json and "
+        + "tamp-migration.md at the repository root and the build project's bin/ and obj/, restores the build's packages, and "
+        + "fetches the Tamp.Migrate tool (.NET 10 SDK). Returns JSON: status (clean | flagged: every error has a marker | "
+        + "unflagged: at least one has none | incomplete: the compiler stopped early and the list is partial, not a pass | "
+        + "not-compiled: the build never reached the compiler and nothing was counted, not a pass), project, complete, errors, "
+        + "underMarker, atDeclaration, unflagged, diagnostics[] {file (repository-relative), line, column, endLine, endColumn "
+        + "(1-based, end exclusive), id, message, flaggedBy {via: marker | declaration | build-project, ruleId, file, line} or null "
+        + "when no marker accounts for it}, returned, truncated, unflaggedOnly. Also notVerified (why, when incomplete or "
+        + "not-compiled), buildErrors[] (not-compiled), and generatedSources with generatedSourcesIncluded when the build uses "
+        + "source generators (false: the counts are an upper bound). Unflagged errors are listed first.";
+
+    internal const string MigrationStatusDescription =
+        "NUKE-to-Tamp migration loop: where the migration stands, from tamp-migration.json plus the source as it is now. Changes "
+        + "no source file; to read Tamp's graph it builds the build project (bin/, obj/), as list_targets does; a project that still references Nuke.* is not run. Returns JSON: "
+        + "report {path, exists, writtenAt, olderThan: a build file changed since it was written}; markers {count, byRule[] "
+        + "{ruleId, count}, items[] {file, line, ruleId, text}, truncated}: the // TAMP-MIGRATE(rule-id) comments still in the "
+        + "build's source; verify {status, unflagged, errors, takenAt, stale, note}: the last compile_diagnostics / --verify "
+        + "result in the report, status \"none\" when there is none; parity {status: match | different | unavailable, reason, "
+        + "nukeTargets, tampTargets, differences[] {target, kind: missing-in-tamp | extra-in-tamp | edges, edges[] {edge: "
+        + "dependsOn | after | triggers, missingInTamp[], extraInTamp[]}}, caveats[]}: the NUKE target graph recorded at "
+        + "migration time against Tamp's current graph. Edges are compared in one direction each, so A.Before(B) equals "
+        + "B.After(A), A.TriggeredBy(B) equals B.Triggers(A), and A.DependentFor(B) equals B.DependsOn(A). The migration is done "
+        + "when markers.count is 0, compile_diagnostics is clean and parity is match.";
+
+    [McpServerTool(Name = "compile_diagnostics"), Description(CompileDiagnosticsDescription)]
+    public string CompileDiagnostics(
+        [Description("Return only the errors no marker accounts for. The counts still cover every error. Default false.")] bool unflaggedOnly = false,
+        [Description("The most errors to return (default 50); the rest are counted and `truncated` is true.")] int maxDiagnostics = MigrationTools.DefaultMaxDiagnostics,
+        [Description("How long the compile may take, in seconds (default 300). Past it the build is stopped and the result is not-compiled.")] int timeoutSeconds = MigrationTools.DefaultTimeoutSeconds)
+        => _migration.CompileDiagnostics(unflaggedOnly, maxDiagnostics, timeoutSeconds);
+
+    [McpServerTool(Name = "migration_status"), Description(MigrationStatusDescription)]
+    public string MigrationStatus(
+        [Description("The most markers to list (default 100); all of them are counted and `truncated` says when some are not listed.")] int maxMarkers = MigrationTools.DefaultMaxMarkers)
+        => _migration.MigrationStatus(maxMarkers);
 }

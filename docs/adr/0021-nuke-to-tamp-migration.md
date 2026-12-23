@@ -93,11 +93,19 @@ The Phase 1 open questions are settled, and Phase 2 has a design ([plan on #58](
 - **The same check re-runs on a migrated build.** `--dry-run --verify` rewrites nothing and compiles the build as it stands, reading the markers that are in the source now. That is the loop step for an agent or CI, and the `verify` section is the machine-readable result the `compile_diagnostics` tool of item 4 reads. `Tamp.Cli` gets there through the forwarder and a linked, Roslyn-free contract file; it still references neither `Tamp.Migrate` nor Roslyn.
 - **Tests start one real build.** The compile sits behind `IBuildCompiler`. The corpus cases (clean, flagged only, unflagged) run the whole command with an in-process Roslyn compile of what it wrote; attribution is tested from canned diagnostics, the log reader from canned SARIF, and the probe by running the embedded assembly as a generator. One test runs the real `dotnet build` path, on a project that references no package and so needs no network: through a symbolic link, with a source generator, a repository-set `CustomAfterMicrosoftCommonTargets` and an `ErrorLog` in `Directory.Build.targets`.
 
+**The MCP tools, as built ([#199](https://github.com/tamp-build/tamp/issues/199)).** Their JSON is documented in [agent-first.md](../agent-first.md#the-nuke-migration-loop).
+
+- **`compile_diagnostics` attributes nothing itself.** It runs `tamp migrate nuke --dry-run --verify` through the forwarder, with all output captured, and reads the `verify` section. Exit codes `4` and `5` are results. A run that never produced a result is `not-compiled` with the reason, and whatever an earlier run left in the report is not passed off as this one's.
+- **The NUKE graph is a `nukeGraph` section of `tamp-migration.json`**, read from the syntax before the rewrite. It holds each target's edges as written. What the syntax does not name (`.DependsOn<IPack>()`, `.Inherit<T>()`, targets a component package brings in) is recorded as not read, and the diff returns it as a caveat. A later run on the migrated build has no NUKE source to read, so it carries the recorded graph forward.
+- **Parity compares what edges mean, not where they are written.** Each edge is put in one direction first: `A.Before(B)` is `B.After(A)`, `A.TriggeredBy(B)` is `B.Triggers(A)`, `A.DependentFor(B)` is `B.DependsOn(A)`.
+- **`migration_status` never starts a NUKE build.** NUKE ignores arguments it does not know and runs its default target, so while the build project references `Nuke.*` parity is `unavailable`.
+- **Known limits.** Markers are found by scanning text, so one in a disabled `#if` region counts here and not in `--verify`. "Stale" compares file times, which a fresh `git clone` resets.
+
 **Delivery, each step useful on its own:**
 
 1. Decisions and data: this section, `mapping.yaml` 0.2 and its tests.
 2. `Tamp.Migrate --dry-run`: inventory and report.
 3. The `auto`-tier rewrite.
 4. Tool calls and project generation, plus `--verify` (which followed separately, in [#198](https://github.com/tamp-build/tamp/issues/198)).
-5. The agent path: two MCP tools and the [playbook](../nuke-migration/agent-playbook.md).
+5. The agent path: two MCP tools (`compile_diagnostics` and `migration_status`, built in [#199](https://github.com/tamp-build/tamp/issues/199); see "The MCP tools, as built" above) and the [playbook](../nuke-migration/agent-playbook.md).
 6. Dogfood: a real public NUKE build migrated to green and written up. Two so far: [NSwag](../nuke-migration/dogfood-nswag.md), rewritten and measured, and [NtfyCator](../nuke-migration/dogfood-ntfycator.md), a `Nuke.Components` build taken to green.

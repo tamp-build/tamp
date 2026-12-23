@@ -130,6 +130,7 @@ public sealed class NukeMigrator
             ChangedFiles = changed.Concat(generated.Select(g => g.Path)).ToList(),
             Sites = ordered,
             CarriedMarkers = carried.OrderBy(c => c.File, StringComparer.Ordinal).ThenBy(c => c.Line).ThenBy(c => c.RuleId, StringComparer.Ordinal).ToList(),
+            NukeGraph = TargetGraphExtractor.Extract(trees),
         }) { Deleted = deleted, Warnings = warnings };
     }
 

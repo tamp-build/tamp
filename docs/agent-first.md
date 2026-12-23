@@ -220,6 +220,8 @@ instead of screen-scraping the CLI:
 | `run_target` | run a target **under agent capability enforcement** (see below) |
 | `get_result` | the typed result of the last run (status, outputs, inputsHash, remedy) |
 | `get_log` | the addressable per-target log from the last run |
+| `compile_diagnostics` | NUKE migration: the build's compiler errors, each with the `TAMP-MIGRATE` marker that accounts for it, or none |
+| `migration_status` | NUKE migration: markers left, the last verify result, and the NUKE graph against Tamp's |
 
 Read tools need no elevation; `run_target` executes under default-deny side-effect
 enforcement unless explicitly elevated.
@@ -230,6 +232,79 @@ your build's own graph. You do **not** run the build exe with an `mcp` argument
 (`dotnet run --project build -- mcp` is not the server — the build exe hosts targets, not the MCP
 protocol; doing so errors with a pointer here). This keeps the MCP SDK out of `Tamp.Core` and off
 every satellite.
+
+### The NUKE migration loop
+
+Two read tools let an agent finish what [`tamp migrate nuke`](adr/0021-nuke-to-tamp-migration.md) left marked: resolve
+a marker, call `compile_diagnostics`, call `migration_status`, repeat. The migration is done when no marker is left,
+the compile is `clean` and parity is `match`. Neither tool changes a source file.
+
+**`compile_diagnostics`** runs `tamp migrate nuke --dry-run --verify`. That writes `tamp-migration.json` and
+`tamp-migration.md` at the repository root and the build's `bin/` and `obj/`, restores the build's packages, and fetches
+the `Tamp.Migrate` tool (.NET 10 SDK). Arguments: `unflaggedOnly` (default `false`), `maxDiagnostics` (default 50),
+`timeoutSeconds` (default 300).
+
+```json
+{
+  "status": "unflagged",
+  "project": "build/Build.csproj",
+  "complete": true,
+  "errors": 2, "underMarker": 1, "atDeclaration": 0, "unflagged": 1,
+  "diagnostics": [
+    { "file": "build/Build.cs", "line": 40, "column": 13, "endLine": 40, "endColumn": 31, "id": "CS0103",
+      "message": "The name 'SharedBuildHelpers' does not exist in the current context", "flaggedBy": null },
+    { "file": "build/Build.cs", "line": 20, "column": 9, "endLine": 20, "endColumn": 12, "id": "CS0103",
+      "message": "The name 'Log' does not exist in the current context",
+      "flaggedBy": { "via": "marker", "ruleId": "logging.serilog", "file": "build/Build.cs", "line": 19 } }
+  ],
+  "returned": 2, "truncated": false, "unflaggedOnly": false
+}
+```
+
+| `status` | Meaning |
+|---|---|
+| `clean` | it compiles |
+| `flagged` | every error has a marker that accounts for it |
+| `unflagged` | at least one error has none |
+| `incomplete` | the compiler stopped early and the list is partial: **not a pass** |
+| `not-compiled` | the build never reached the compiler (or ran out of time), so nothing was counted: **not a pass** |
+
+The counts always cover every error; `unflaggedOnly` and `maxDiagnostics` bound the list only, and unflagged errors come
+first. `via` is `marker`, `declaration` or `build-project`. These fields appear only when they apply: `notVerified` (why,
+for the last two statuses), `buildErrors` (for `not-compiled`), and `generatedSources` with `generatedSourcesIncluded`
+for a build that uses source generators (`false` means the counts are an upper bound).
+
+**`migration_status`** reads the source and the report. To get Tamp's current graph it builds and lists the build
+project, as `list_targets` does; a project that still references `Nuke.*` is not run. Argument: `maxMarkers`
+(default 100).
+
+```json
+{
+  "report": { "path": "tamp-migration.json", "exists": true, "writtenAt": "2026-12-23T10:00:00Z", "olderThan": "build/Build.cs" },
+  "markers": {
+    "count": 1,
+    "byRule": [ { "ruleId": "logging.serilog", "count": 1 } ],
+    "items": [ { "file": "build/Build.cs", "line": 19, "ruleId": "logging.serilog", "text": "…" } ],
+    "truncated": false
+  },
+  "verify": { "status": "unflagged", "unflagged": 1, "errors": 2, "takenAt": "2026-12-23T10:00:00Z", "stale": true, "note": "…" },
+  "parity": {
+    "status": "different", "nukeTargets": 4, "tampTargets": 4,
+    "differences": [
+      { "target": "Pack", "kind": "edges", "edges": [ { "edge": "dependsOn", "missingInTamp": ["Sign"], "extraInTamp": [] } ] }
+    ],
+    "caveats": []
+  }
+}
+```
+
+- `report.olderThan` names a build file changed since the report was written; `verify.stale` is then `true`.
+  `verify.status` is `none` when there is no verify result.
+- `parity.status` is `match`, `different` or `unavailable` (with a `reason`). It compares the NUKE graph recorded in
+  the report at migration time with Tamp's graph now. A difference's `kind` is `missing-in-tamp`, `extra-in-tamp` or
+  `edges`; an edge is `dependsOn`, `after` or `triggers`. Restating an edge on its other end is not a difference:
+  `A.Before(B)` is `B.After(A)`.
+- `parity.caveats` says what could not be read from the NUKE source, such as targets a component package brought in.
 
 ## Capability tiers — correct-by-default
 

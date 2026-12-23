@@ -1,0 +1,765 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Tamp.Cli.Mcp;
+using Tamp.Migrate;
+using Tamp.Migrate.Verify;
+using Xunit;
+
+namespace Tamp.Cli.Tests;
+
+/// <summary>
+/// The two migration tools of <c>tamp mcp</c> (tamp-build/tamp#199), <c>compile_diagnostics</c> and
+/// <c>migration_status</c>, with fakes where a process would start: <see cref="IMigrateInvoker"/> for
+/// <c>tamp migrate nuke --dry-run --verify</c> and <see cref="IBuildInvoker"/> for the build project. No
+/// <c>dotnet build</c>, no network.
+/// <para>
+/// The builds are the migrate corpus (<c>tests/corpus/migrate</c>): the migrated source, the report the
+/// migration wrote and the catalog the migrated build prints. Tamp.Cli cannot produce those (it references
+/// neither Tamp.Migrate nor Roslyn); <c>MigrateCorpusTests</c> in Tamp.Migrate.Tests produces them again on
+/// every run and fails when the checked-in copies differ.
+/// </para>
+/// </summary>
+public sealed class McpMigrationToolsTests : IDisposable
+{
+    private readonly string _root = Directory.CreateTempSubdirectory("tamp-mcp-migration-").FullName;
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_root, recursive: true); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* the OS temp directory */ }
+    }
+
+    // ================================================================== migration_status: graph parity
+
+    [Fact]
+    public void Parity_Is_Empty_For_A_Corpus_Build_Whose_Graph_Converted_Exactly()
+    {
+        var build = Corpus("exact");
+        var tools = Tools(build);
+
+        var status = Parse(tools.MigrationStatus());
+
+        var parity = status.GetProperty("parity");
+        Assert.Equal("match", parity.GetProperty("status").GetString());
+        Assert.Empty(parity.GetProperty("differences").EnumerateArray());
+        Assert.Empty(parity.GetProperty("caveats").EnumerateArray());
+        Assert.Equal((7, 7), (parity.GetProperty("nukeTargets").GetInt32(), parity.GetProperty("tampTargets").GetInt32()));
+        Assert.False(parity.TryGetProperty("reason", out _));
+        // Tamp's graph is the catalog list_targets returns.
+        Assert.Equal(["--list", "--all", "--format", "json"], Assert.Single(build.Calls));
+    }
+
+    [Fact]
+    public void Parity_Names_The_Target_For_A_Corpus_Build_Whose_Graph_Did_Not()
+    {
+        var tools = Tools(Corpus("drifted"));
+
+        var parity = Parse(tools.MigrationStatus()).GetProperty("parity");
+
+        Assert.Equal("different", parity.GetProperty("status").GetString());
+        var difference = Assert.Single(parity.GetProperty("differences").EnumerateArray());
+        // NUKE's Sign.DependentFor(Pack) is Pack depending on Sign, and the migrated build's Pack does not.
+        Assert.Equal("Pack", difference.GetProperty("target").GetString());
+        Assert.Equal("edges", difference.GetProperty("kind").GetString());
+        var edge = Assert.Single(difference.GetProperty("edges").EnumerateArray());
+        Assert.Equal("dependsOn", edge.GetProperty("edge").GetString());
+        Assert.Equal(["Sign"], edge.GetProperty("missingInTamp").EnumerateArray().Select(e => e.GetString()));
+        Assert.Empty(edge.GetProperty("extraInTamp").EnumerateArray());
+        Assert.Equal((4, 4), (parity.GetProperty("nukeTargets").GetInt32(), parity.GetProperty("tampTargets").GetInt32()));
+    }
+
+    [Fact]
+    public void A_Missing_And_An_Extra_Target_Are_Named_Without_An_Edge_List()
+    {
+        var build = Corpus("exact");
+        // The same catalog with Report renamed: NUKE's Report is gone, Summary is new, and Test triggers the new one.
+        build.Catalog = build.Catalog.Replace("\"Report\"", "\"Summary\"", StringComparison.Ordinal);
+
+        var parity = Parse(Tools(build).MigrationStatus()).GetProperty("parity");
+
+        Assert.Equal("different", parity.GetProperty("status").GetString());
+        Assert.Equal(
+            ["Report: missing-in-tamp", "Summary: extra-in-tamp", "Test: edges"],
+            parity.GetProperty("differences").EnumerateArray().Select(d => $"{d.GetProperty("target").GetString()}: {d.GetProperty("kind").GetString()}"));
+        Assert.False(parity.GetProperty("differences")[0].TryGetProperty("edges", out _));
+        var triggers = Assert.Single(parity.GetProperty("differences")[2].GetProperty("edges").EnumerateArray());
+        Assert.Equal("triggers", triggers.GetProperty("edge").GetString());
+        Assert.Equal(["Report"], triggers.GetProperty("missingInTamp").EnumerateArray().Select(e => e.GetString()));
+        Assert.Equal(["Summary"], triggers.GetProperty("extraInTamp").EnumerateArray().Select(e => e.GetString()));
+    }
+
+    [Fact]
+    public void Nothing_The_Build_Printed_Around_Its_Catalog_Is_Passed_On()
+    {
+        var build = Corpus("exact");
+        build.Catalog = "::add-mask::hunter2-the-secret\nwarning: restoring\n" + build.Catalog + "\nBuild succeeded.\n";
+        build.Stderr = "::add-mask::another-secret\n";
+
+        var text = Tools(build).MigrationStatus();
+
+        Assert.Equal("match", Parse(text).GetProperty("parity").GetProperty("status").GetString());
+        Assert.DoesNotContain("hunter2", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("another-secret", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("add-mask", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("Build succeeded", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_Build_That_Does_Not_List_Its_Targets_Yet_Makes_Parity_Unavailable_Not_Different()
+    {
+        var build = Corpus("drifted");
+        build.Exit = 1;
+        build.Catalog = "";
+        build.Stderr = "Build.cs(12,9): error CS0103: The name 'DotNetToolRestore' does not exist\n::add-mask::s3cr3t\n";
+
+        var text = Tools(build).MigrationStatus();
+
+        var parity = Parse(text).GetProperty("parity");
+        Assert.Equal("unavailable", parity.GetProperty("status").GetString());
+        Assert.Contains("exit code 1", parity.GetProperty("reason").GetString(), StringComparison.Ordinal);
+        Assert.Contains("compile_diagnostics", parity.GetProperty("reason").GetString(), StringComparison.Ordinal);
+        Assert.Empty(parity.GetProperty("differences").EnumerateArray());
+        Assert.Equal(4, parity.GetProperty("nukeTargets").GetInt32());
+        Assert.False(parity.TryGetProperty("tampTargets", out _));
+        // The compiler errors are compile_diagnostics' to report, attributed; the build's raw output is not returned.
+        Assert.DoesNotContain("s3cr3t", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("CS0103", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Without_A_Report_There_Is_No_Nuke_Graph_To_Compare_And_The_Build_Is_Not_Run()
+    {
+        var build = Corpus("exact");
+        File.Delete(Path.Combine(_root, "tamp-migration.json"));
+
+        var status = Parse(Tools(build).MigrationStatus());
+
+        Assert.False(status.GetProperty("report").GetProperty("exists").GetBoolean());
+        Assert.False(status.GetProperty("report").TryGetProperty("writtenAt", out _));
+        Assert.Equal("unavailable", status.GetProperty("parity").GetProperty("status").GetString());
+        Assert.Contains("no tamp-migration.json", status.GetProperty("parity").GetProperty("reason").GetString(), StringComparison.Ordinal);
+        Assert.Equal("none", status.GetProperty("verify").GetProperty("status").GetString());
+        Assert.Empty(build.Calls);
+        // The markers are in the source, not in the report: they are still counted.
+        Assert.Equal(2, status.GetProperty("markers").GetProperty("count").GetInt32());
+    }
+
+    /// <summary>
+    /// <c>tamp mcp</c> locates a NUKE <c>_build.csproj</c> too, and a <c>--dry-run</c> records its graph. NUKE runs its
+    /// default target when it is given arguments it does not know, so a read tool must not start it.
+    /// </summary>
+    [Fact]
+    public void A_Build_That_Is_Still_Nukes_Is_Never_Run()
+    {
+        var build = Corpus("exact");
+        var project = Path.Combine(_root, "build", "_build.csproj");
+        File.WriteAllText(project, File.ReadAllText(project).Replace("\"Tamp.Core\"", "\"Nuke.Common\"", StringComparison.Ordinal));
+
+        var parity = Parse(Tools(build).MigrationStatus()).GetProperty("parity");
+
+        Assert.Empty(build.Calls);
+        Assert.Equal("unavailable", parity.GetProperty("status").GetString());
+        Assert.Contains("still references Nuke.*", parity.GetProperty("reason").GetString(), StringComparison.Ordinal);
+        Assert.Equal(7, parity.GetProperty("nukeTargets").GetInt32());
+    }
+
+    [Theory]
+    [InlineData("""{"mappingVersion":"0.2","sites":[]}""")] // a report from a Tamp.Migrate that recorded no graph
+    [InlineData("not a report at all")]
+    public void A_Report_Without_A_Nuke_Graph_Says_So_Instead_Of_Reporting_A_Match(string report)
+    {
+        var build = Corpus("exact");
+        File.WriteAllText(Path.Combine(_root, "tamp-migration.json"), report);
+
+        var parity = Parse(Tools(build).MigrationStatus()).GetProperty("parity");
+
+        Assert.Equal("unavailable", parity.GetProperty("status").GetString());
+        Assert.Contains("records no NUKE target graph", parity.GetProperty("reason").GetString(), StringComparison.Ordinal);
+        Assert.Empty(build.Calls);
+    }
+
+    // ================================================================== migration_status: markers
+
+    [Fact]
+    public void Markers_Are_Read_From_The_Source_As_It_Is_Now()
+    {
+        var tools = Tools(Corpus("exact"));
+
+        var markers = Parse(tools.MigrationStatus()).GetProperty("markers");
+
+        Assert.Equal(2, markers.GetProperty("count").GetInt32());
+        Assert.False(markers.GetProperty("truncated").GetBoolean());
+        Assert.Collection(markers.GetProperty("items").EnumerateArray(),
+            m =>
+            {
+                Assert.Equal(("build/Build.cs", 11, "injection.secret"), (m.GetProperty("file").GetString(), m.GetProperty("line").GetInt32(), m.GetProperty("ruleId").GetString()));
+                Assert.StartsWith("The field is now a Secret", m.GetProperty("text").GetString(), StringComparison.Ordinal);
+            },
+            m =>
+            {
+                Assert.Equal(("build/_build.csproj", 8, "boilerplate.build-project"), (m.GetProperty("file").GetString(), m.GetProperty("line").GetInt32(), m.GetProperty("ruleId").GetString()));
+                // An XML comment in the project: its closing is not part of the text.
+                Assert.Equal("Review the rewritten build project.", m.GetProperty("text").GetString());
+            });
+
+        // The agent resolves the one in the source: it is gone from the next answer, whatever the report still lists.
+        var path = Path.Combine(_root, "build", "Build.cs");
+        File.WriteAllLines(path, File.ReadAllLines(path).Where(l => !l.Contains("TAMP-MIGRATE(", StringComparison.Ordinal)));
+        Assert.Contains("\"injection.secret\"", File.ReadAllText(Path.Combine(_root, "tamp-migration.json")), StringComparison.Ordinal);
+
+        var after = Parse(tools.MigrationStatus()).GetProperty("markers");
+        Assert.Equal(1, after.GetProperty("count").GetInt32());
+        Assert.Equal("boilerplate.build-project", Assert.Single(after.GetProperty("byRule").EnumerateArray()).GetProperty("ruleId").GetString());
+    }
+
+    [Fact]
+    public void Markers_Are_Counted_By_Rule_And_The_List_Can_Be_Bounded()
+    {
+        Corpus("exact");
+        var build = Path.Combine(_root, "build");
+        File.WriteAllText(Path.Combine(build, "Build.Extra.cs"), """
+            partial class Extra
+            {
+                // TAMP-MIGRATE(logging.serilog): Serilog isn't referenced any more.
+                void A() { }
+                    // TAMP-MIGRATE(logging.serilog): Serilog isn't referenced any more.
+                void B() { } // TAMP-MIGRATE(logging.serilog)
+                // TAMP-MIGRATE(target_dsl.unmapped):No direct Tamp equivalent.
+                string NotAMarker = "TAMP-MIGRATE(in.a.string): not a comment";
+                // TAMP-MIGRATE(not an id): the id has no spaces
+                // TAMP-MIGRATE(: no id at all
+            }
+            """);
+        // Build output is not source.
+        Directory.CreateDirectory(Path.Combine(build, "obj"));
+        File.WriteAllText(Path.Combine(build, "obj", "Generated.cs"), "// TAMP-MIGRATE(in.obj): generated\n");
+        Directory.CreateDirectory(Path.Combine(build, "bin", "Debug"));
+        File.WriteAllText(Path.Combine(build, "bin", "Debug", "Copied.cs"), "// TAMP-MIGRATE(in.bin): copied\n");
+        File.WriteAllText(Path.Combine(build, "notes.md"), "// TAMP-MIGRATE(in.notes): not a build file\n");
+
+        var markers = Parse(Tools(new FakeBuild()).MigrationStatus(maxMarkers: 3)).GetProperty("markers");
+
+        // Every marker is counted, whatever the list is cut to.
+        Assert.Equal(6, markers.GetProperty("count").GetInt32());
+        Assert.Equal(
+            ["logging.serilog=3", "boilerplate.build-project=1", "injection.secret=1", "target_dsl.unmapped=1"],
+            markers.GetProperty("byRule").EnumerateArray().Select(r => $"{r.GetProperty("ruleId").GetString()}={r.GetProperty("count").GetInt32()}"));
+        Assert.True(markers.GetProperty("truncated").GetBoolean());
+        Assert.Equal(
+            ["build/Build.Extra.cs:3", "build/Build.Extra.cs:5", "build/Build.Extra.cs:6"],
+            markers.GetProperty("items").EnumerateArray().Select(m => $"{m.GetProperty("file").GetString()}:{m.GetProperty("line").GetInt32()}"));
+        Assert.Equal("", markers.GetProperty("items")[2].GetProperty("text").GetString());
+
+        var all = Parse(Tools(new FakeBuild()).MigrationStatus()).GetProperty("markers");
+        Assert.False(all.GetProperty("truncated").GetBoolean());
+        Assert.Equal("No direct Tamp equivalent.", all.GetProperty("items").EnumerateArray().Single(m => m.GetProperty("ruleId").GetString() == "target_dsl.unmapped").GetProperty("text").GetString());
+    }
+
+    // ================================================================== migration_status: the last verify result
+
+    private static readonly DateTime Earlier = new(2026, 12, 1, 9, 0, 0, DateTimeKind.Utc);
+    private static readonly DateTime ReportTime = new(2026, 12, 1, 10, 30, 15, DateTimeKind.Utc);
+    private static readonly DateTime Later = new(2026, 12, 1, 11, 0, 0, DateTimeKind.Utc);
+
+    [Fact]
+    public void The_Last_Verify_Result_Is_Reported_With_When_It_Was_Taken()
+    {
+        var build = Corpus("exact");
+        WriteReport(VerifyJson(TwoFlaggedOneUnflagged()), ReportTime);
+        SetBuildFileTimes(Earlier);
+
+        var status = Parse(Tools(build).MigrationStatus());
+
+        var verify = status.GetProperty("verify");
+        Assert.Equal("unflagged", verify.GetProperty("status").GetString());
+        Assert.Equal((1, 3), (verify.GetProperty("unflagged").GetInt32(), verify.GetProperty("errors").GetInt32()));
+        Assert.Equal("2026-12-01T10:30:15Z", verify.GetProperty("takenAt").GetString());
+        Assert.False(verify.GetProperty("stale").GetBoolean());
+        Assert.False(verify.TryGetProperty("note", out _));
+        Assert.Equal("2026-12-01T10:30:15Z", status.GetProperty("report").GetProperty("writtenAt").GetString());
+        Assert.True(status.GetProperty("report").GetProperty("exists").GetBoolean());
+        Assert.False(status.GetProperty("report").TryGetProperty("olderThan", out _));
+    }
+
+    [Fact]
+    public void A_Result_Older_Than_The_Newest_Build_File_Is_Said_To_Be_Stale()
+    {
+        var build = Corpus("exact");
+        WriteReport(VerifyJson(TwoFlaggedOneUnflagged()), ReportTime);
+        SetBuildFileTimes(Earlier);
+        File.SetLastWriteTimeUtc(Path.Combine(_root, "build", "Build.cs"), Later); // the agent edited it after the last check
+
+        var status = Parse(Tools(build).MigrationStatus());
+
+        var verify = status.GetProperty("verify");
+        Assert.True(verify.GetProperty("stale").GetBoolean());
+        Assert.Equal(1, verify.GetProperty("unflagged").GetInt32()); // still reported, as what it is
+        Assert.Contains("build/Build.cs changed after this result was taken", verify.GetProperty("note").GetString(), StringComparison.Ordinal);
+        Assert.Contains("compile_diagnostics", verify.GetProperty("note").GetString(), StringComparison.Ordinal);
+        Assert.Equal("build/Build.cs", status.GetProperty("report").GetProperty("olderThan").GetString());
+    }
+
+    [Fact]
+    public void A_Report_With_No_Verify_Result_Says_There_Is_None()
+    {
+        var verify = Parse(Tools(Corpus("exact")).MigrationStatus()).GetProperty("verify");
+
+        Assert.Equal("none", verify.GetProperty("status").GetString());
+        Assert.Contains("no verify result", verify.GetProperty("note").GetString(), StringComparison.Ordinal);
+        Assert.False(verify.TryGetProperty("unflagged", out _));
+        Assert.False(verify.TryGetProperty("takenAt", out _));
+    }
+
+    [Fact]
+    public void A_Result_That_Could_Not_Verify_Is_Not_Read_As_Zero_Unflagged()
+    {
+        var build = Corpus("exact");
+        WriteReport(VerifyJson(VerifyReport.NotCompiled("build/_build.csproj", ["NU1102: Unable to find package Tamp.Core"])), ReportTime);
+        SetBuildFileTimes(Earlier);
+
+        var verify = Parse(Tools(build).MigrationStatus()).GetProperty("verify");
+
+        Assert.Equal("not-compiled", verify.GetProperty("status").GetString());
+        Assert.Equal(0, verify.GetProperty("unflagged").GetInt32());
+        Assert.Contains("the unflagged count is not a result", verify.GetProperty("note").GetString(), StringComparison.Ordinal);
+    }
+
+    // ================================================================== compile_diagnostics
+
+    [Fact]
+    public void It_Runs_The_Dry_Run_Verify_Of_Tamp_Migrate_On_This_Repository()
+    {
+        Corpus("exact");
+        var migrate = new FakeMigrate(this, VerifyReport.Compiled("build/_build.csproj", []));
+
+        var result = Parse(Tools(new FakeBuild(), migrate).CompileDiagnostics());
+
+        // --dry-run: the tool compiles the build as it stands and rewrites no source file.
+        Assert.Equal(
+            ["nuke", "--dry-run", "--verify", "--verify-timeout", "300", "--root", _root, "--build-dir", "build"],
+            Assert.Single(migrate.Calls));
+        // The compile's own limit, plus room to fetch the tool and write the report.
+        Assert.Equal(TimeSpan.FromSeconds(420), migrate.Timeout);
+        Assert.Equal("clean", result.GetProperty("status").GetString());
+        Assert.Equal("build/_build.csproj", result.GetProperty("project").GetString());
+        Assert.True(result.GetProperty("complete").GetBoolean());
+        Assert.Equal(0, result.GetProperty("errors").GetInt32());
+        Assert.Empty(result.GetProperty("diagnostics").EnumerateArray());
+        Assert.False(result.TryGetProperty("notVerified", out _));
+        Assert.False(result.TryGetProperty("generatedSources", out _));
+    }
+
+    [Theory]
+    [InlineData(1, "10")]
+    [InlineData(45, "45")]
+    [InlineData(99999, "3600")]
+    public void The_Time_Limit_Is_Passed_On_Within_Bounds(int asked, string passed)
+    {
+        Corpus("exact");
+        var migrate = new FakeMigrate(this, VerifyReport.Compiled("build/_build.csproj", []));
+
+        Tools(new FakeBuild(), migrate).CompileDiagnostics(timeoutSeconds: asked);
+
+        var call = Assert.Single(migrate.Calls);
+        Assert.Equal(passed, call[call.ToList().IndexOf("--verify-timeout") + 1]);
+    }
+
+    [Fact]
+    public void Unflagged_Errors_Exit_Four_And_Are_A_Result_With_Each_Error_Attributed()
+    {
+        Corpus("exact");
+        var migrate = new FakeMigrate(this, TwoFlaggedOneUnflagged());
+        Assert.Equal(MigrateExitCodes.UnflaggedErrors, migrate.Exit);
+
+        var text = Tools(new FakeBuild(), migrate).CompileDiagnostics();
+
+        var result = Parse(text);
+        Assert.Equal("unflagged", result.GetProperty("status").GetString());
+        Assert.Equal(
+            (3, 1, 1, 1),
+            (result.GetProperty("errors").GetInt32(), result.GetProperty("underMarker").GetInt32(), result.GetProperty("atDeclaration").GetInt32(), result.GetProperty("unflagged").GetInt32()));
+        Assert.Equal((3, false, false), (result.GetProperty("returned").GetInt32(), result.GetProperty("truncated").GetBoolean(), result.GetProperty("unflaggedOnly").GetBoolean()));
+        Assert.False(result.TryGetProperty("notVerified", out _));
+
+        var diagnostics = result.GetProperty("diagnostics").EnumerateArray().ToList();
+        // The unflagged error first, although it is the last in the file.
+        var unflagged = diagnostics[0];
+        Assert.Equal("CS0103", unflagged.GetProperty("id").GetString());
+        Assert.Equal("The name 'SharedBuildHelpers' does not exist in the current context", unflagged.GetProperty("message").GetString());
+        Assert.Equal("build/Build.cs", unflagged.GetProperty("file").GetString());
+        Assert.Equal(
+            (40, 13, 40, 31),
+            (unflagged.GetProperty("line").GetInt32(), unflagged.GetProperty("column").GetInt32(), unflagged.GetProperty("endLine").GetInt32(), unflagged.GetProperty("endColumn").GetInt32()));
+        // Written, and null: "no marker accounts for this" is an answer, not a missing field.
+        Assert.Equal(JsonValueKind.Null, unflagged.GetProperty("flaggedBy").ValueKind);
+
+        var underMarker = diagnostics[1].GetProperty("flaggedBy");
+        Assert.Equal(
+            ("marker", "logging.serilog", "build/Build.cs", 19),
+            (underMarker.GetProperty("via").GetString(), underMarker.GetProperty("ruleId").GetString(), underMarker.GetProperty("file").GetString(), underMarker.GetProperty("line").GetInt32()));
+        var atDeclaration = diagnostics[2].GetProperty("flaggedBy");
+        Assert.Equal(("declaration", "injection.git-repository"), (atDeclaration.GetProperty("via").GetString(), atDeclaration.GetProperty("ruleId").GetString()));
+    }
+
+    [Fact]
+    public void The_Payload_Can_Be_Bounded_By_Count_And_To_The_Unflagged_Errors()
+    {
+        Corpus("exact");
+        var tools = Tools(new FakeBuild(), new FakeMigrate(this, TwoFlaggedOneUnflagged()));
+
+        var two = Parse(tools.CompileDiagnostics(maxDiagnostics: 2));
+        Assert.Equal((2, true), (two.GetProperty("returned").GetInt32(), two.GetProperty("truncated").GetBoolean()));
+        Assert.Equal(2, two.GetProperty("diagnostics").GetArrayLength());
+        // What is cut is an error a marker already accounts for; the counts are still of all three.
+        Assert.Equal(JsonValueKind.Null, two.GetProperty("diagnostics")[0].GetProperty("flaggedBy").ValueKind);
+        Assert.Equal((3, 1), (two.GetProperty("errors").GetInt32(), two.GetProperty("unflagged").GetInt32()));
+
+        var only = Parse(tools.CompileDiagnostics(unflaggedOnly: true));
+        Assert.Equal((1, false, true), (only.GetProperty("returned").GetInt32(), only.GetProperty("truncated").GetBoolean(), only.GetProperty("unflaggedOnly").GetBoolean()));
+        Assert.Equal("CS0103", Assert.Single(only.GetProperty("diagnostics").EnumerateArray()).GetProperty("id").GetString());
+        Assert.Equal(3, only.GetProperty("errors").GetInt32());
+
+        var counts = Parse(tools.CompileDiagnostics(maxDiagnostics: 0));
+        Assert.Empty(counts.GetProperty("diagnostics").EnumerateArray());
+        Assert.Equal((0, true, 3), (counts.GetProperty("returned").GetInt32(), counts.GetProperty("truncated").GetBoolean(), counts.GetProperty("errors").GetInt32()));
+
+        // The default is a bound too.
+        var many = VerifyReport.Compiled("build/_build.csproj", Enumerable.Range(1, 80).Select(i => new VerifiedError("build/Build.cs", i, 1, i, 2, "CS0103", $"name {i}", null)).ToList());
+        var byDefault = Parse(Tools(new FakeBuild(), new FakeMigrate(this, many)).CompileDiagnostics());
+        Assert.Equal((80, 50, true), (byDefault.GetProperty("errors").GetInt32(), byDefault.GetProperty("returned").GetInt32(), byDefault.GetProperty("truncated").GetBoolean()));
+    }
+
+    [Fact]
+    public void Flagged_Only_Exits_Zero_And_Says_Which_Marker_Accounts_For_Each_Error()
+    {
+        Corpus("exact");
+        var flagged = VerifyReport.Compiled("build/_build.csproj",
+            [new VerifiedError("build/Build.cs", 20, 9, 20, 12, "CS0103", "The name 'Log' does not exist in the current context", new FlaggedBy(FlaggedVia.BuildProject, "boilerplate.build-project", "build/_build.csproj", 8))]);
+        var migrate = new FakeMigrate(this, flagged);
+        Assert.Equal(MigrateExitCodes.Success, migrate.Exit);
+
+        var result = Parse(Tools(new FakeBuild(), migrate).CompileDiagnostics());
+
+        Assert.Equal("flagged", result.GetProperty("status").GetString());
+        Assert.Equal("build-project", result.GetProperty("diagnostics")[0].GetProperty("flaggedBy").GetProperty("via").GetString());
+        Assert.Equal(0, result.GetProperty("unflagged").GetInt32());
+    }
+
+    [Fact]
+    public void A_Partial_Error_List_Exits_Five_And_Is_Reported_As_Not_Verified()
+    {
+        Corpus("exact");
+        var partial = VerifyReport.Compiled("build/_build.csproj",
+            [new VerifiedError("build/Build.cs", 20, 9, 20, 12, "CS1026", ") expected", new FlaggedBy(FlaggedVia.Marker, "logging.serilog", "build/Build.cs", 19))],
+            complete: false);
+        var migrate = new FakeMigrate(this, partial);
+        Assert.Equal(MigrateExitCodes.NotVerified, migrate.Exit);
+
+        var result = Parse(Tools(new FakeBuild(), migrate).CompileDiagnostics());
+
+        Assert.Equal("incomplete", result.GetProperty("status").GetString());
+        Assert.False(result.GetProperty("complete").GetBoolean());
+        Assert.Contains("This is not a pass", result.GetProperty("notVerified").GetString(), StringComparison.Ordinal);
+        Assert.Equal(1, result.GetProperty("diagnostics").GetArrayLength()); // the part that was reported is still returned
+    }
+
+    [Fact]
+    public void A_Compile_Past_Its_Time_Limit_Is_Not_Verified_In_The_Builds_Own_Words()
+    {
+        Corpus("exact");
+        var timedOut = VerifyReport.NotCompiled("build/_build.csproj", ["dotnet build did not finish within 300 s and was stopped (--verify-timeout <seconds> raises the limit)."]);
+
+        var result = Parse(Tools(new FakeBuild(), new FakeMigrate(this, timedOut)).CompileDiagnostics());
+
+        Assert.Equal("not-compiled", result.GetProperty("status").GetString());
+        Assert.False(result.GetProperty("complete").GetBoolean());
+        Assert.Contains("no error was counted", result.GetProperty("notVerified").GetString(), StringComparison.Ordinal);
+        Assert.Contains("did not finish within 300 s", Assert.Single(result.GetProperty("buildErrors").EnumerateArray()).GetString(), StringComparison.Ordinal);
+        Assert.Equal(0, result.GetProperty("errors").GetInt32());
+    }
+
+    [Fact]
+    public void The_Generated_Sources_Caveat_Is_Returned_When_The_Build_Has_Generators()
+    {
+        Corpus("exact");
+        var upperBound = VerifyReport.Compiled("build/_build.csproj",
+            [new VerifiedError("build/Build.cs", 3, 1, 3, 9, "CS8795", "Partial method must have an implementation part", null)],
+            generatedSources: 2, generatedSourcesIncluded: false);
+
+        var result = Parse(Tools(new FakeBuild(), new FakeMigrate(this, upperBound)).CompileDiagnostics());
+
+        Assert.Equal(2, result.GetProperty("generatedSources").GetInt32());
+        Assert.False(result.GetProperty("generatedSourcesIncluded").GetBoolean());
+
+        var included = Parse(Tools(new FakeBuild(), new FakeMigrate(this, upperBound with { GeneratedSourcesIncluded = true })).CompileDiagnostics());
+        Assert.True(included.GetProperty("generatedSourcesIncluded").GetBoolean());
+    }
+
+    [Fact]
+    public void A_Status_This_Version_Does_Not_Know_Is_Not_A_Pass()
+    {
+        Corpus("exact");
+        var later = VerifyReport.Compiled("build/_build.csproj", []) with { Status = "a-status-of-a-later-version" };
+        var migrate = new FakeMigrate(this, later);
+        Assert.Equal(MigrateExitCodes.NotVerified, migrate.Exit);
+
+        var result = Parse(Tools(new FakeBuild(), migrate).CompileDiagnostics());
+
+        Assert.Equal("a-status-of-a-later-version", result.GetProperty("status").GetString());
+        Assert.Contains("treated as not verified", result.GetProperty("notVerified").GetString(), StringComparison.Ordinal);
+    }
+
+    // ------------------------------------------------------------------ the tool did not produce a result
+
+    [Fact]
+    public void When_Tamp_Migrate_Never_Ran_The_Result_On_Disk_Is_Not_Reported_As_This_Runs()
+    {
+        Corpus("exact");
+        // A clean verify result from some earlier run is in the report.
+        WriteReport(VerifyJson(VerifyReport.Compiled("build/_build.csproj", [])), ReportTime);
+        var migrate = new FakeMigrate(this, report: null)
+        {
+            Exit = 1, // `dotnet tool execute` itself failed
+            Stdout = "tamp-migrate-stdout-sentinel\n",
+            Stderr = "Unrecognized command or argument 'execute'.\n::add-mask::hunter2\n\n",
+        };
+
+        var text = Tools(new FakeBuild(), migrate).CompileDiagnostics();
+
+        var result = Parse(text);
+        Assert.Equal("not-compiled", result.GetProperty("status").GetString());
+        Assert.False(result.GetProperty("complete").GetBoolean());
+        var why = result.GetProperty("notVerified").GetString()!;
+        Assert.Contains("exited 1 without the tool reporting a result", why, StringComparison.Ordinal);
+        Assert.Contains($"Tamp.Migrate@{MigrateForwarder.PackageVersion}", why, StringComparison.Ordinal);
+        Assert.Contains("Unrecognized command or argument 'execute'.", why, StringComparison.Ordinal);
+        // Not what the child printed as it came: no workflow commands, and nothing of its standard output.
+        Assert.DoesNotContain("hunter2", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("sentinel", text, StringComparison.Ordinal);
+        Assert.False(result.TryGetProperty("project", out _));
+    }
+
+    [Fact]
+    public void A_Run_Stopped_At_Its_Time_Limit_Is_Not_Verified()
+    {
+        Corpus("exact");
+        var migrate = new FakeMigrate(this, report: null) { TimedOut = true };
+
+        var result = Parse(Tools(new FakeBuild(), migrate).CompileDiagnostics(timeoutSeconds: 60));
+
+        Assert.Equal("not-compiled", result.GetProperty("status").GetString());
+        var why = result.GetProperty("notVerified").GetString()!;
+        Assert.Contains("did not finish within 60 s", why, StringComparison.Ordinal);
+        Assert.Contains("this is not a pass", why, StringComparison.Ordinal);
+        Assert.Contains("timeoutSeconds", why, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_Run_That_Could_Not_Start_Is_Not_Verified()
+    {
+        Corpus("exact");
+        var migrate = new FakeMigrate(this, report: null) { StartFailure = BuildProjectInvoker.DotnetNotFound };
+
+        var result = Parse(Tools(new FakeBuild(), migrate).CompileDiagnostics());
+
+        Assert.Equal("not-compiled", result.GetProperty("status").GetString());
+        Assert.Contains("couldn't find dotnet", result.GetProperty("notVerified").GetString(), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(MigrateExitCodes.Usage)]
+    [InlineData(MigrateExitCodes.DirtyTree)]
+    public void A_Run_The_Tool_Refused_Is_Not_Verified_And_Says_What_The_Tool_Said(int exit)
+    {
+        Corpus("exact");
+        WriteReport(VerifyJson(VerifyReport.Compiled("build/_build.csproj", [])), ReportTime);
+        var migrate = new FakeMigrate(this, report: null) { Exit = exit, Stderr = "tamp-migrate: unknown or incomplete option '--verify'.\n" };
+
+        var result = Parse(Tools(new FakeBuild(), migrate).CompileDiagnostics());
+
+        Assert.Equal("not-compiled", result.GetProperty("status").GetString());
+        Assert.Contains($"exit code {exit}", result.GetProperty("notVerified").GetString(), StringComparison.Ordinal);
+        Assert.Contains("unknown or incomplete option '--verify'", result.GetProperty("notVerified").GetString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void An_Exit_Code_That_Does_Not_Match_The_Report_Means_The_Report_Is_Not_This_Runs()
+    {
+        Corpus("exact");
+        // The report says unflagged (exit 4); the run exited 0 without writing it.
+        WriteReport(VerifyJson(TwoFlaggedOneUnflagged()), ReportTime);
+        var migrate = new FakeMigrate(this, report: null) { Exit = MigrateExitCodes.Success };
+
+        var result = Parse(Tools(new FakeBuild(), migrate).CompileDiagnostics());
+
+        Assert.Equal("not-compiled", result.GetProperty("status").GetString());
+        Assert.Contains("does not match the verify status 'unflagged'", result.GetProperty("notVerified").GetString(), StringComparison.Ordinal);
+        Assert.Empty(result.GetProperty("diagnostics").EnumerateArray());
+    }
+
+    [Fact]
+    public void A_Run_That_Left_No_Verify_Section_Has_No_Result()
+    {
+        Corpus("exact"); // the corpus report has no verify section
+        var migrate = new FakeMigrate(this, report: null) { Exit = MigrateExitCodes.Success };
+
+        var result = Parse(Tools(new FakeBuild(), migrate).CompileDiagnostics());
+
+        Assert.Equal("not-compiled", result.GetProperty("status").GetString());
+        Assert.Contains("has no verify section", result.GetProperty("notVerified").GetString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Nothing_Tamp_Migrate_Printed_Is_In_A_Result()
+    {
+        Corpus("exact");
+        var migrate = new FakeMigrate(this, TwoFlaggedOneUnflagged())
+        {
+            Stdout = "tamp-migrate 1.22.0 (preview): stdout-sentinel\n::add-mask::hunter2\n",
+            Stderr = "  unflagged: stderr-sentinel\n",
+        };
+
+        var text = Tools(new FakeBuild(), migrate).CompileDiagnostics();
+
+        Assert.Equal("unflagged", Parse(text).GetProperty("status").GetString());
+        Assert.DoesNotContain("sentinel", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("hunter2", text, StringComparison.Ordinal);
+    }
+
+    // ================================================================== where the tools work
+
+    [Theory]
+    [InlineData("build/Build.csproj", "build")]
+    [InlineData("_build/_build.csproj", "_build")]
+    [InlineData(".tamp/build/Build.csproj", ".tamp/build")]
+    public void The_Repository_Root_Is_Above_The_Build_Folder_Tamp_Mcp_Located(string project, string buildDirectory)
+    {
+        var where = MigrationWorkspace.For(Path.Combine(_root, project.Replace('/', Path.DirectorySeparatorChar)));
+
+        Assert.Equal(_root, where.Root);
+        Assert.Equal(buildDirectory, where.BuildDirectory);
+    }
+
+    // ================================================================== helpers
+
+    private static JsonElement Parse(string json)
+    {
+        using var document = JsonDocument.Parse(json);
+        return document.RootElement.Clone();
+    }
+
+    private MigrationTools Tools(IBuildInvoker build, IMigrateInvoker? migrate = null) =>
+        new(MigrationWorkspace.For(Path.Combine(_root, "build", "_build.csproj")), build, migrate ?? new FakeMigrate(this, report: null));
+
+    // A migrated build project: only the marker the migration leaves in it matters here.
+    private const string MigratedProject = """
+        <Project Sdk="Microsoft.NET.Sdk">
+
+          <PropertyGroup>
+            <OutputType>Exe</OutputType>
+            <TargetFramework>net10.0</TargetFramework>
+          </PropertyGroup>
+
+          <!-- TAMP-MIGRATE(boilerplate.build-project): Review the rewritten build project. -->
+          <ItemGroup>
+            <PackageReference Include="Tamp.Core" Version="1.21.2" />
+          </ItemGroup>
+
+        </Project>
+
+        """;
+
+    /// <summary>Lays a corpus case out as a repository: the migrated build, its report, and a build that prints its catalog.</summary>
+    private FakeBuild Corpus(string name)
+    {
+        var corpus = Path.Combine(AppContext.BaseDirectory, "corpus", "migrate", name, "tamp");
+        var build = Directory.CreateDirectory(Path.Combine(_root, "build")).FullName;
+        File.Copy(Path.Combine(corpus, "Build.cs"), Path.Combine(build, "Build.cs"));
+        File.WriteAllText(Path.Combine(build, "_build.csproj"), MigratedProject);
+        File.Copy(Path.Combine(corpus, "tamp-migration.json"), Path.Combine(_root, "tamp-migration.json"));
+        _corpusReport = File.ReadAllText(Path.Combine(corpus, "tamp-migration.json")).TrimEnd();
+        return new FakeBuild { Catalog = File.ReadAllText(Path.Combine(corpus, "targets.json")) };
+    }
+
+    private void SetBuildFileTimes(DateTime utc)
+    {
+        foreach (var file in Directory.EnumerateFiles(Path.Combine(_root, "build"), "*", SearchOption.AllDirectories))
+            File.SetLastWriteTimeUtc(file, utc);
+    }
+
+    private string _corpusReport = "";
+
+    // The corpus report with a verify section added, as `--verify` adds it (the whole report is written again each time).
+    private void WriteReport(string verifyJson, DateTime writtenAt)
+    {
+        var path = Path.Combine(_root, "tamp-migration.json");
+        Assert.EndsWith("}", _corpusReport, StringComparison.Ordinal);
+        File.WriteAllText(path, _corpusReport[..^1].TrimEnd() + ",\n  \"verify\": " + verifyJson + "\n}");
+        File.SetLastWriteTimeUtc(path, writtenAt);
+    }
+
+    // What Tamp.Migrate's report writer does with a VerifyReport: the same type (the linked contract file), the same options.
+    private static readonly JsonSerializerOptions ReportJson = new()
+    {
+        WriteIndented = true,
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+    };
+
+    private static string VerifyJson(VerifyReport verify) => JsonSerializer.Serialize(verify, ReportJson);
+
+    private static VerifyReport TwoFlaggedOneUnflagged() => VerifyReport.Compiled("build/_build.csproj",
+    [
+        new VerifiedError("build/Build.cs", 20, 9, 20, 12, "CS0103", "The name 'Log' does not exist in the current context", new FlaggedBy(FlaggedVia.Marker, "logging.serilog", "build/Build.cs", 19)),
+        new VerifiedError("build/Build.cs", 31, 30, 31, 34, "CS1061", "'GitRepository' does not contain a definition for 'Tags'", new FlaggedBy(FlaggedVia.Declaration, "injection.git-repository", "build/Build.cs", 12)),
+        new VerifiedError("build/Build.cs", 40, 13, 40, 31, "CS0103", "The name 'SharedBuildHelpers' does not exist in the current context", null),
+    ]);
+
+    private sealed class FakeBuild : IBuildInvoker
+    {
+        public int Exit { get; set; }
+        public string Catalog { get; set; } = "";
+        public string Stderr { get; set; } = "";
+        public List<IReadOnlyList<string>> Calls { get; } = [];
+
+        public (int ExitCode, string Stdout, string Stderr) Run(IReadOnlyList<string> args)
+        {
+            Calls.Add(args);
+            return (Exit, Catalog, Stderr);
+        }
+    }
+
+    /// <summary>
+    /// Stands in for <c>tamp migrate nuke --dry-run --verify</c>: given a verify result it does what the tool does
+    /// with one (writes it into the report at the root, exits with the code the status stands for); given none it
+    /// writes nothing.
+    /// </summary>
+    private sealed class FakeMigrate : IMigrateInvoker
+    {
+        private readonly McpMigrationToolsTests _test;
+        private readonly VerifyReport? _report;
+
+        public FakeMigrate(McpMigrationToolsTests test, VerifyReport? report)
+        {
+            _test = test;
+            _report = report;
+            Exit = report?.ExitCode ?? 0;
+        }
+
+        public int Exit { get; init; }
+        public string Stdout { get; init; } = "";
+        public string Stderr { get; init; } = "";
+        public bool TimedOut { get; init; }
+        public string? StartFailure { get; init; }
+        public List<IReadOnlyList<string>> Calls { get; } = [];
+        public TimeSpan Timeout { get; private set; }
+
+        public MigrateRun Run(IReadOnlyList<string> args, TimeSpan timeout)
+        {
+            Calls.Add(args);
+            Timeout = timeout;
+            if (_report is not null) _test.WriteReport(VerifyJson(_report), ReportTime);
+            return new MigrateRun(Exit, Stdout, Stderr) { TimedOut = TimedOut, StartFailure = StartFailure };
+        }
+    }
+}

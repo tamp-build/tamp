@@ -41,8 +41,8 @@ public sealed record CoverageSummary(int Applied, int Assisted, int Manual, int 
 
 /// <summary>
 /// The coverage report (<c>tamp-migration.json</c> plus a Markdown summary): every site the rewriter
-/// recognised, by outcome, with the markers it left. With <c>--verify</c> it also carries what compiling the
-/// migrated build found.
+/// recognised, by outcome, with the markers it left, and the NUKE target graph as the source declared it. With
+/// <c>--verify</c> it also carries what compiling the migrated build found.
 /// </summary>
 public sealed class MigrationReport
 {
@@ -53,6 +53,13 @@ public sealed class MigrationReport
 
     /// <summary>Markers an earlier run left that are still in the source and are not among <see cref="Sites"/>.</summary>
     public IReadOnlyList<CarriedMarker> CarriedMarkers { get; init; } = [];
+    /// <summary>
+    /// The NUKE build's target graph, read from the source while it was still NUKE's: what Tamp's own graph is
+    /// compared against after the migration (the parity check). Null when the source scanned is not a NUKE build.
+    /// A later run on the migrated build cannot extract it again, so <c>tamp-migrate</c> carries the recorded one
+    /// forward (<see cref="NukeTargetGraph.Read"/>).
+    /// </summary>
+    internal NukeTargetGraph? NukeGraph { get; set; }
 
     /// <summary><c>--verify</c>: the compile of the migrated build. Null when the run didn't verify.</summary>
     internal VerifyReport? Verify { get; set; }
@@ -81,8 +88,30 @@ public sealed class MigrationReport
         changedFiles = ChangedFiles,
         sites = Sites,
         carriedMarkers = CarriedMarkers.Count > 0 ? CarriedMarkers : null,
+        nukeGraph = NukeGraph is { } g ? GraphJson(g) : null,
         verify = Verify,
     }, Json);
+
+    // The `nukeGraph` section; NukeTargetGraph.Read is its reader. A list with nothing in it is left out.
+    private static object GraphJson(NukeTargetGraph g) => new
+    {
+        targets = g.Targets.Select(t => new
+        {
+            name = t.Name,
+            file = t.File,
+            line = t.Line,
+            dependsOn = Some(t.DependsOn),
+            dependentFor = Some(t.DependentFor),
+            before = Some(t.Before),
+            after = Some(t.After),
+            triggers = Some(t.Triggers),
+            triggeredBy = Some(t.TriggeredBy),
+            unresolved = Some(t.Unresolved),
+        }),
+        inheritedFrom = Some(g.InheritedFrom),
+    };
+
+    private static IReadOnlyList<string>? Some(IReadOnlyList<string> names) => names.Count > 0 ? names : null;
 
     public string ToMarkdown()
     {
@@ -118,8 +147,44 @@ public sealed class MigrationReport
                 md.AppendLine($"| `{m.File}:{m.Line}` | `{m.RuleId}` | {Cell(m.Marker)} |");
         }
 
+        if (NukeGraph is { } g) GraphMarkdown(md.AppendLine(), g);
         if (Verify is { } v) VerifyMarkdown(md.AppendLine(), v);
         return md.ToString();
+    }
+
+    private static void GraphMarkdown(StringBuilder md, NukeTargetGraph g)
+    {
+        md.AppendLine($"## NUKE target graph ({g.Targets.Count} target(s))").AppendLine();
+        md.AppendLine("Read from the NUKE source, as written. The migrated build's own graph (`tamp --list`) has to show the same");
+        md.AppendLine("targets and edges; `migration_status` on `tamp mcp` compares the two.").AppendLine();
+        if (g.Targets.Count > 0)
+        {
+            md.AppendLine("| Target | Declared at | Edges |").AppendLine("|---|---|---|");
+            foreach (var t in g.Targets)
+                md.AppendLine($"| `{t.Name}` | `{t.File}:{t.Line}` | {Cell(Edges(t))} |");
+        }
+        if (g.InheritedFrom.Count > 0)
+            md.AppendLine().AppendLine(
+                $"The build class also took members from {string.Join(", ", g.InheritedFrom.Select(i => $"`{i}`"))}, declared outside the build's source: "
+                + "targets and edges they brought in are **not** in this graph.");
+
+        static string Edges(NukeTarget t)
+        {
+            var parts = new List<string>();
+            Add("DependsOn", t.DependsOn);
+            Add("DependentFor", t.DependentFor);
+            Add("Before", t.Before);
+            Add("After", t.After);
+            Add("Triggers", t.Triggers);
+            Add("TriggeredBy", t.TriggeredBy);
+            if (t.Unresolved.Count > 0) parts.Add("not read: " + string.Join(" ", t.Unresolved.Select(u => $"`{u}`")));
+            return parts.Count == 0 ? "none" : string.Join("; ", parts);
+
+            void Add(string kind, IReadOnlyList<string> names)
+            {
+                if (names.Count > 0) parts.Add($"{kind}: {string.Join(", ", names)}");
+            }
+        }
     }
 
     private static void VerifyMarkdown(StringBuilder md, VerifyReport v)

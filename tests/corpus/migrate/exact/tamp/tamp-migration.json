@@ -1,0 +1,298 @@
+{
+  "mappingVersion": "0.2",
+  "summary": {
+    "applied": 34,
+    "assisted": 2,
+    "manual": 0,
+    "unmapped": 0,
+    "total": 36
+  },
+  "files": [
+    "build/Build.cs"
+  ],
+  "changedFiles": [
+    "build/Build.cs",
+    "build/_build.csproj"
+  ],
+  "sites": [
+    {
+      "file": "build/Build.cs",
+      "line": 2,
+      "ruleId": "boilerplate.usings",
+      "outcome": "Applied"
+    },
+    {
+      "file": "build/Build.cs",
+      "line": 3,
+      "ruleId": "boilerplate.usings",
+      "outcome": "Applied"
+    },
+    {
+      "file": "build/Build.cs",
+      "line": 4,
+      "ruleId": "boilerplate.usings",
+      "outcome": "Applied"
+    },
+    {
+      "file": "build/Build.cs",
+      "line": 8,
+      "ruleId": "boilerplate.base-class",
+      "outcome": "Applied"
+    },
+    {
+      "file": "build/Build.cs",
+      "line": 10,
+      "ruleId": "boilerplate.entrypoint-default",
+      "outcome": "Applied"
+    },
+    {
+      "file": "build/Build.cs",
+      "line": 12,
+      "ruleId": "injection.secret",
+      "outcome": "Assisted",
+      "marker": "The field is now a Secret: pass it where a Secret is accepted, or call .Reveal() where the plain value is needed (TAMP004)."
+    },
+    {
+      "file": "build/Build.cs",
+      "line": 14,
+      "ruleId": "paths.absolute-path",
+      "outcome": "Applied"
+    },
+    {
+      "file": "build/Build.cs",
+      "line": 14,
+      "ruleId": "paths.root-directory",
+      "outcome": "Applied"
+    },
+    {
+      "file": "build/Build.cs",
+      "line": 16,
+      "ruleId": "target_dsl.executes",
+      "outcome": "Applied"
+    },
+    {
+      "file": "build/Build.cs",
+      "line": 16,
+      "ruleId": "target_dsl.ordering",
+      "outcome": "Applied"
+    },
+    {
+      "file": "build/Build.cs",
+      "line": 16,
+      "ruleId": "target_dsl.target",
+      "outcome": "Applied"
+    },
+    {
+      "file": "build/Build.cs",
+      "line": 18,
+      "ruleId": "paths.create-or-clean-directory",
+      "outcome": "Applied"
+    },
+    {
+      "file": "build/Build.cs",
+      "line": 20,
+      "ruleId": "target_dsl.executes",
+      "outcome": "Applied"
+    },
+    {
+      "file": "build/Build.cs",
+      "line": 20,
+      "ruleId": "target_dsl.target",
+      "outcome": "Applied"
+    },
+    {
+      "file": "build/Build.cs",
+      "line": 21,
+      "ruleId": "tool.dotnet",
+      "outcome": "Applied"
+    },
+    {
+      "file": "build/Build.cs",
+      "line": 23,
+      "ruleId": "target_dsl.depends-on",
+      "outcome": "Applied"
+    },
+    {
+      "file": "build/Build.cs",
+      "line": 23,
+      "ruleId": "target_dsl.executes",
+      "outcome": "Applied"
+    },
+    {
+      "file": "build/Build.cs",
+      "line": 23,
+      "ruleId": "target_dsl.target",
+      "outcome": "Applied"
+    },
+    {
+      "file": "build/Build.cs",
+      "line": 25,
+      "ruleId": "tool.dotnet",
+      "outcome": "Applied"
+    },
+    {
+      "file": "build/Build.cs",
+      "line": 29,
+      "ruleId": "target_dsl.depends-on",
+      "outcome": "Applied"
+    },
+    {
+      "file": "build/Build.cs",
+      "line": 29,
+      "ruleId": "target_dsl.executes",
+      "outcome": "Applied"
+    },
+    {
+      "file": "build/Build.cs",
+      "line": 29,
+      "ruleId": "target_dsl.ordering",
+      "outcome": "Applied"
+    },
+    {
+      "file": "build/Build.cs",
+      "line": 29,
+      "ruleId": "target_dsl.target",
+      "outcome": "Applied"
+    },
+    {
+      "file": "build/Build.cs",
+      "line": 29,
+      "ruleId": "target_dsl.triggers",
+      "outcome": "Applied"
+    },
+    {
+      "file": "build/Build.cs",
+      "line": 33,
+      "ruleId": "tool.dotnet",
+      "outcome": "Applied"
+    },
+    {
+      "file": "build/Build.cs",
+      "line": 37,
+      "ruleId": "target_dsl.executes",
+      "outcome": "Applied"
+    },
+    {
+      "file": "build/Build.cs",
+      "line": 37,
+      "ruleId": "target_dsl.target",
+      "outcome": "Applied"
+    },
+    {
+      "file": "build/Build.cs",
+      "line": 40,
+      "ruleId": "target_dsl.depends-on",
+      "outcome": "Applied"
+    },
+    {
+      "file": "build/Build.cs",
+      "line": 40,
+      "ruleId": "target_dsl.executes",
+      "outcome": "Applied"
+    },
+    {
+      "file": "build/Build.cs",
+      "line": 40,
+      "ruleId": "target_dsl.produces",
+      "outcome": "Applied"
+    },
+    {
+      "file": "build/Build.cs",
+      "line": 40,
+      "ruleId": "target_dsl.target",
+      "outcome": "Applied"
+    },
+    {
+      "file": "build/Build.cs",
+      "line": 43,
+      "ruleId": "tool.dotnet",
+      "outcome": "Applied"
+    },
+    {
+      "file": "build/Build.cs",
+      "line": 48,
+      "ruleId": "target_dsl.executes",
+      "outcome": "Applied"
+    },
+    {
+      "file": "build/Build.cs",
+      "line": 48,
+      "ruleId": "target_dsl.target",
+      "outcome": "Applied"
+    },
+    {
+      "file": "build/Build.cs",
+      "line": 48,
+      "ruleId": "target_dsl.triggers",
+      "outcome": "Applied"
+    },
+    {
+      "file": "build/_build.csproj",
+      "line": 0,
+      "ruleId": "boilerplate.build-project",
+      "outcome": "Assisted",
+      "marker": "Review the rewritten build project. Nuke.* references are gone, and so is anything NUKE brought in transitively (Microsoft.Build, for one): add a PackageReference for any of it the build uses. A PackageDownload tool becomes a [NuGetPackage(\u0022\u003Cid\u003E\u0022, Version = \u0022\u003Cv\u003E\u0022)] Tool field in Tamp."
+    }
+  ],
+  "nukeGraph": {
+    "targets": [
+      {
+        "name": "Clean",
+        "file": "build/Build.cs",
+        "line": 16,
+        "before": [
+          "Restore"
+        ]
+      },
+      {
+        "name": "Restore",
+        "file": "build/Build.cs",
+        "line": 20
+      },
+      {
+        "name": "Compile",
+        "file": "build/Build.cs",
+        "line": 23,
+        "dependsOn": [
+          "Restore"
+        ]
+      },
+      {
+        "name": "Test",
+        "file": "build/Build.cs",
+        "line": 29,
+        "dependsOn": [
+          "Compile"
+        ],
+        "after": [
+          "Clean"
+        ],
+        "triggers": [
+          "Report"
+        ]
+      },
+      {
+        "name": "Report",
+        "file": "build/Build.cs",
+        "line": 37
+      },
+      {
+        "name": "Pack",
+        "file": "build/Build.cs",
+        "line": 40,
+        "dependsOn": [
+          "Compile",
+          "Test"
+        ]
+      },
+      {
+        "name": "Announce",
+        "file": "build/Build.cs",
+        "line": 48,
+        "triggeredBy": [
+          "Pack"
+        ]
+      }
+    ]
+  }
+}

@@ -27,4 +27,13 @@
     <ProjectReference Include="..\..\src\Tamp.NetCli.V10\Tamp.NetCli.V10.csproj" />
   </ItemGroup>
 
+  <!--
+    The migrate corpus (tests/corpus/migrate): NUKE builds with what the migration makes of them. Tamp.Migrate.Tests
+    produces the derived files again and holds them against what is checked in; Tamp.Cli.Tests reads them for the
+    `tamp mcp` migration tools, which cannot reference Tamp.Migrate.
+  -->
+  <ItemGroup>
+    <None Include="..\corpus\migrate\**\*" LinkBase="corpus\migrate" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>

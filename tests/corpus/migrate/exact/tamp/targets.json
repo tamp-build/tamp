@@ -1,0 +1,167 @@
+{
+  "tamp_version": "1.21.2",
+  "build_assembly": "build/bin/Debug/_build.dll",
+  "defaults": [
+    "Pack"
+  ],
+  "targets": [
+    {
+      "name": "Announce",
+      "tags": [],
+      "top_level": true,
+      "is_default": false,
+      "depends_on": [],
+      "produces": [],
+      "capability": "Safe",
+      "order_after": [],
+      "order_before": [],
+      "triggers": [],
+      "triggered_by": [
+        "Pack"
+      ],
+      "on_failure_of": [],
+      "requires_network": false,
+      "requires_docker": false,
+      "requires_admin": false,
+      "tool_requirements": [],
+      "failure_mode": "Fatal",
+      "idempotent": false
+    },
+    {
+      "name": "Clean",
+      "tags": [],
+      "top_level": true,
+      "is_default": false,
+      "depends_on": [],
+      "produces": [],
+      "capability": "Safe",
+      "order_after": [],
+      "order_before": [
+        "Restore"
+      ],
+      "triggers": [],
+      "triggered_by": [],
+      "on_failure_of": [],
+      "requires_network": false,
+      "requires_docker": false,
+      "requires_admin": false,
+      "tool_requirements": [],
+      "failure_mode": "Fatal",
+      "idempotent": false
+    },
+    {
+      "name": "Compile",
+      "tags": [],
+      "top_level": true,
+      "is_default": false,
+      "depends_on": [
+        "Restore"
+      ],
+      "produces": [],
+      "capability": "Safe",
+      "order_after": [],
+      "order_before": [],
+      "triggers": [],
+      "triggered_by": [],
+      "on_failure_of": [],
+      "requires_network": false,
+      "requires_docker": false,
+      "requires_admin": false,
+      "tool_requirements": [],
+      "failure_mode": "Fatal",
+      "idempotent": false
+    },
+    {
+      "name": "Pack",
+      "tags": [],
+      "top_level": true,
+      "is_default": true,
+      "depends_on": [
+        "Compile",
+        "Test"
+      ],
+      "produces": [
+        "C:\\Temp\\claude\\2ef16015974796ed\\1388ff5d-9ec2-4e4a-b16d-edfd5c4847ff\\scratchpad\\wt\\b199\\artifacts\\*.nupkg"
+      ],
+      "capability": "Safe",
+      "order_after": [],
+      "order_before": [],
+      "triggers": [],
+      "triggered_by": [],
+      "on_failure_of": [],
+      "requires_network": false,
+      "requires_docker": false,
+      "requires_admin": false,
+      "tool_requirements": [],
+      "failure_mode": "Fatal",
+      "idempotent": false
+    },
+    {
+      "name": "Report",
+      "tags": [],
+      "top_level": true,
+      "is_default": false,
+      "depends_on": [],
+      "produces": [],
+      "capability": "Safe",
+      "order_after": [],
+      "order_before": [],
+      "triggers": [],
+      "triggered_by": [],
+      "on_failure_of": [],
+      "requires_network": false,
+      "requires_docker": false,
+      "requires_admin": false,
+      "tool_requirements": [],
+      "failure_mode": "Fatal",
+      "idempotent": false
+    },
+    {
+      "name": "Restore",
+      "tags": [],
+      "top_level": true,
+      "is_default": false,
+      "depends_on": [],
+      "produces": [],
+      "capability": "Safe",
+      "order_after": [],
+      "order_before": [],
+      "triggers": [],
+      "triggered_by": [],
+      "on_failure_of": [],
+      "requires_network": false,
+      "requires_docker": false,
+      "requires_admin": false,
+      "tool_requirements": [],
+      "failure_mode": "Fatal",
+      "idempotent": false
+    },
+    {
+      "name": "Test",
+      "tags": [],
+      "top_level": true,
+      "is_default": false,
+      "depends_on": [
+        "Compile"
+      ],
+      "produces": [],
+      "capability": "Safe",
+      "order_after": [
+        "Clean"
+      ],
+      "order_before": [],
+      "triggers": [
+        "Report"
+      ],
+      "triggered_by": [],
+      "on_failure_of": [],
+      "requires_network": false,
+      "requires_docker": false,
+      "requires_admin": false,
+      "tool_requirements": [],
+      "failure_mode": "Fatal",
+      "idempotent": false
+    }
+  ],
+  "parameters": []
+}

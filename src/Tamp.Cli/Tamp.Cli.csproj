@@ -42,9 +42,15 @@
   <!--
     Tamp.Migrate's exit codes, one copy (the reverse of Scaffold/Templates/BootstrapFiles.cs, which Tamp.Migrate
     links from here). Constants only: this project must not reference Tamp.Migrate or Roslyn (ADR 0021).
+
+    The two report contracts are linked the same way, for the `tamp mcp` migration tools (#199): the `verify`
+    section of tamp-migration.json and its reader, and the `nukeGraph` section with the parity diff. Both files
+    are written to be linked: System.Text.Json and the exit codes, nothing else from Tamp.Migrate.
   -->
   <ItemGroup>
     <Compile Include="..\Tamp.Migrate\MigrateExitCodes.cs" Link="MigrateExitCodes.cs" />
+    <Compile Include="..\Tamp.Migrate\Verify\VerifyReport.cs" Link="Migrate\VerifyReport.cs" />
+    <Compile Include="..\Tamp.Migrate\Report\TargetGraph.cs" Link="Migrate\TargetGraph.cs" />
   </ItemGroup>
 
   <ItemGroup Label="MCP control surface (#22)">

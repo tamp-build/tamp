@@ -132,6 +132,10 @@ internal static class Program
             }
         }
 
+        // Every run rewrites the report, and a build that is already migrated has no NUKE graph left in its source.
+        // Keep the one recorded while it was still NUKE's: the parity check compares Tamp's graph against it.
+        result.Report.NukeGraph ??= RecordedGraph(root);
+
         // The rewrite is on disk, so its report goes there before anything else can go wrong: a compile that is
         // interrupted must not leave a migrated tree with no account of what was done to it.
         WriteReports(root, result.Report);
@@ -167,6 +171,17 @@ internal static class Program
             $"tamp-migrate: {files.Count} C# file(s), {result.Report.ChangedFiles.Count} file(s) {(dryRun ? "would change" : "changed")}; "
             + $"{s.Applied} applied, {s.Assisted} assisted, {s.Manual} manual, {s.Unmapped} unmapped. See tamp-migration.md.");
         return result.Report.Verify is { } verified ? Announce(verified) : MigrateExitCodes.Success;
+    }
+
+    // The NUKE graph in the report a previous run left at the root; null when there is no report or no graph in it.
+    private static NukeTargetGraph? RecordedGraph(string root)
+    {
+        try
+        {
+            var report = Path.Combine(root, "tamp-migration.json");
+            return File.Exists(report) ? NukeTargetGraph.Read(File.ReadAllText(report)) : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
     }
 
     private static void WriteReports(string root, MigrationReport report)
