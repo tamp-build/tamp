@@ -16,8 +16,8 @@ public sealed record GeneratedFile(string Path, string Text, bool Created, bool 
 
 /// <summary>
 /// The <c>file</c>-rule handlers (ADR 0021 Phase 2 step 4): <c>build-project</c> rewrites the NUKE build project
-/// in place, and <c>scaffold-bootstrap</c> writes <c>tamp init</c>'s bootstrap (<see cref="BootstrapFiles"/>).
-/// Both are idempotent: a second run generates nothing.
+/// in place and leaves its marker in it as an XML comment, and <c>scaffold-bootstrap</c> writes
+/// <c>tamp init</c>'s bootstrap (<see cref="BootstrapFiles"/>). Both are idempotent: a second run generates nothing.
 /// </summary>
 internal sealed class BuildScaffolder(
     MigrationMapping mapping, MigrationOptions options, IReadOnlyList<string> repositoryFiles, Func<string, string?> readFile)
@@ -116,11 +116,37 @@ internal sealed class BuildScaffolder(
                 InsertLast(group, childIndent, new XElement("PackageReference", new XAttribute("Include", id), new XAttribute("Version", TampVersion)));
         }
 
-        var output = ToText(doc, text);
-        if (output == text) return; // already migrated
-        Generated.Add(new GeneratedFile(path, output, Created: false));
+        if (ToText(doc, text) == text)
+        {
+            // Already migrated. Its marker is reported for as long as it is in the file, like any other.
+            if (ProjectMarker(project, rule.Id) is { } left)
+                Sites.Add(new MigrationSite(path, 0, rule.Id, Outcome.Assisted, left));
+            return;
+        }
+
+        // The marker goes into the project, above its package references: a marker that lived only in the report
+        // would be gone on the next run, and `--verify` ties an unresolved `using` of a package NUKE brought in
+        // transitively to this one. `--` can't appear in an XML comment (a note may quote a version such as 1.0--rc).
         var marker = rule.Marker + (notes.Count > 0 ? " Changed: " + string.Join("; ", notes) + "." : "");
+        while (marker.Contains("--", StringComparison.Ordinal)) marker = marker.Replace("--", "- -", StringComparison.Ordinal);
+        if (ProjectMarker(project, rule.Id) is null)
+        {
+            var references = References(project).First(r => Include(r).Equals("Tamp.Core", StringComparison.OrdinalIgnoreCase)).Parent!;
+            references.AddBeforeSelf(new XComment($" {NukeMigrator.MarkerPrefix}({rule.Id}): {marker} "), new XText("\n" + Indent(references)));
+        }
+        Generated.Add(new GeneratedFile(path, ToText(doc, text), Created: false));
         Sites.Add(new MigrationSite(path, 0, rule.Id, Outcome.Assisted, marker));
+    }
+
+    // The text of the project's `<!-- TAMP-MIGRATE(<id>): ... -->` comment; null when there isn't one.
+    private static string? ProjectMarker(XElement project, string id)
+    {
+        var prefix = $"{NukeMigrator.MarkerPrefix}({id}):";
+        return project.DescendantNodes().OfType<XComment>()
+            .Select(c => c.Value.Trim())
+            .Where(v => v.StartsWith(prefix, StringComparison.Ordinal))
+            .Select(v => v[prefix.Length..].Trim())
+            .FirstOrDefault();
     }
 
     private static IEnumerable<XElement> References(XElement project) => project.Elements("ItemGroup").Elements("PackageReference");

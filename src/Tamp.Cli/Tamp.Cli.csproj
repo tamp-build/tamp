@@ -39,6 +39,14 @@
     <PackageReference Include="Microsoft.SourceLink.GitHub" PrivateAssets="All" />
   </ItemGroup>
 
+  <!--
+    Tamp.Migrate's exit codes, one copy (the reverse of Scaffold/Templates/BootstrapFiles.cs, which Tamp.Migrate
+    links from here). Constants only: this project must not reference Tamp.Migrate or Roslyn (ADR 0021).
+  -->
+  <ItemGroup>
+    <Compile Include="..\Tamp.Migrate\MigrateExitCodes.cs" Link="MigrateExitCodes.cs" />
+  </ItemGroup>
+
   <ItemGroup Label="MCP control surface (#22)">
     <PackageReference Include="ModelContextProtocol" />
     <PackageReference Include="Microsoft.Extensions.Hosting" />

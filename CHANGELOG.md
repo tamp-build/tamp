@@ -8,6 +8,34 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
 
 ## [Unreleased]
 
+### Added
+
+- **`tamp migrate nuke --verify` compiles the migrated build and reports the errors no marker accounts for** ([#198](https://github.com/tamp-build/tamp/issues/198), part of [#58](https://github.com/tamp-build/tamp/issues/58)). After the rewrite it runs `dotnet build` on the build project and adds a `verify` section to `tamp-migration.json` and `tamp-migration.md`: every compiler error, each tied to the `// TAMP-MIGRATE(rule-id)` marker that accounts for it, or to none. The count of errors with no marker behind them (**unflagged**) is the migration's contract metric, "flagged, never guessed".
+
+  An error is flagged in one of three ways, each drawn to under-claim, because a marker that claims too much hides a broken line:
+
+  - **In place:** it starts in the code a marker sits on. A marker above a statement has that statement, not the statements nested in it (the header of a `foreach`, not its body). A marker above a member has the member, not the block bodies of the lambdas in it: above a target, the fluent chain and not what `Executes(() => { … })` runs. Where the marker's rule names a call found in the member (`OnlyWhen`), it has that call and its arguments only. A marker above a type has the attributes and base-list entries its rule names, and nothing else of the type.
+  - **At a declaration:** the failing expression is, or hangs off, a member of the same type whose declaration carries a marker that is about the declaration (`GitRepository.Tags` under the marker on the `[GitRepository]` field). Only the start of the receiver chain counts, never an argument, and never a member of another class with the same name.
+  - **At the build project:** it is on a non-NUKE `using` that no longer resolves, and the build project carries its marker.
+
+  Nothing else is inferred: a name that cannot be found is not attributed to a kept `using`.
+
+  **Exit codes:** `0` only when the build was compiled, the error list is the whole list, and no error in it is unflagged. `4` when unflagged errors remain. `5` when the build could not be verified: it did not compile at all (no build project, a failed restore, the time limit), or the compiler stopped early and the part of the list it reported has no unflagged error in it. `tamp migrate` passes them through; it no longer mistakes them for a failed `dotnet tool execute`.
+
+  **Every compiler stage is counted.** `csc` stops at declaration errors and never binds method bodies, so a plain `dotnet build` of a freshly migrated build under-reports (65 of 118 errors on the NSwag dogfood). `--verify` hands the compile a small source generator that relays the compilation's full error list through the compiler's SARIF `ErrorLog`. A syntax error still stops the compiler before generators run; the report then says its list is partial (status `incomplete`, exit `5`, unless an unflagged error is already in it).
+
+  **A build with source generators of its own is compiled twice.** A generator cannot see what the other generators of the compile produce, so on its own the relay would report code that a generator completes (a `[GeneratedRegex]` partial method) as broken. The first pass has the compiler write the generated files out; the second hands them back to be compiled in. The report says which happened (`generatedSources`, `generatedSourcesIncluded`), and when the files could not be compiled in it says the counts are an upper bound.
+
+  **The compile does not replace the repository's own build hooks and leaves nothing behind.** The targets file is injected with `CustomAfterMicrosoftCommonTargets`; a value the repository sets for that property is read first and imported. The error log and the generator are set just before the compile, so an `ErrorLog` in `Directory.Build.targets` does not win. Nothing is written into the repository beyond the build's own `bin/` and `obj/`. The compile has 15 minutes (`--verify-timeout <seconds>`); past that the process tree is stopped and the result is exit `5`. A `--root` behind a symbolic link is resolved first, since the compiler reports physical paths.
+
+  **`--dry-run --verify` re-checks a build that is already migrated**: it rewrites nothing, compiles the build as it stands and reads the markers that are in the source now. `--verify` never compiles or restores a NUKE build: a project that still references `Nuke.*` is refused with exit code `5`. The migration report is written before the compile starts and again after it, so a verify that fails leaves the report of the rewrite in place.
+
+  On [NSwag's build](docs/nuke-migration/dogfood-nswag.md): 118 errors, 59 under a marker, 7 flagged at a declaration, 52 unflagged (45 of them in the CI-generation file). The hand count had the same 118.
+
+### Changed
+
+- **The migrated build project now carries its `boilerplate.build-project` marker as an XML comment** above its package references, where before the marker existed only in the report. `--verify` ties an unresolved `using` of a package NUKE brought in transitively to it, and it is reported on every run until the comment is deleted. Deleting it is how the marker is resolved; it is not written back.
+
 ### Fixed
 
 - **`tamp migrate nuke` now reads usings declared inside a namespace** ([#211](https://github.com/tamp-build/tamp/issues/211)). A build file whose usings follow a file-scoped `namespace X;`, or sit inside `namespace X { }`, was barely migrated. The rewriter read the compilation unit's usings only, and namespace-level usings live on the namespace declaration, so no `using Nuke.*` was dropped, renamed or marked, `using Tamp;` was never added, no tool call was converted (`DotNetPack(...)` was not even marked), and the build project referenced `Tamp.Core` alone. Rules that match on a name still fired, so the run reported its applied sites and exited 0. Found by the second dogfood ([#201](https://github.com/tamp-build/tamp/issues/201)), where this one bug accounted for every unflagged compiler error of the build as cloned; two of the four shortlisted builds use this layout.

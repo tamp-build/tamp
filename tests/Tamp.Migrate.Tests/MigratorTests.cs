@@ -317,7 +317,7 @@ public sealed class MigratorTests
         Assert.Equal(["build/Build.cs", "build/Build.Pack.cs"], result.Report.ChangedFiles);
     }
 
-    private const string TemplateConfiguration = """
+    internal const string TemplateConfiguration = """
         using System.ComponentModel;
         using Nuke.Common.Tooling;
 

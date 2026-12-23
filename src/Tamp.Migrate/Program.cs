@@ -1,25 +1,35 @@
 using System.Diagnostics;
 using System.Globalization;
 using Tamp.Migrate.Mapping;
+using Tamp.Migrate.Report;
 using Tamp.Migrate.Rewriting;
+using Tamp.Migrate.Verify;
 
 namespace Tamp.Migrate;
 
 /// <summary>
-/// <c>tamp-migrate nuke [--root &lt;dir&gt;] [--build-dir &lt;dir&gt;] [--dry-run] [--allow-dirty]
-/// [--package-major &lt;N&gt;] [--tamp-version &lt;v&gt;]</c>, also reached as <c>tamp migrate nuke …</c>.
+/// <c>tamp-migrate nuke [--root &lt;dir&gt;] [--build-dir &lt;dir&gt;] [--dry-run] [--verify] [--verify-timeout &lt;s&gt;]
+/// [--allow-dirty] [--package-major &lt;N&gt;] [--tamp-version &lt;v&gt;]</c>, also reached as <c>tamp migrate nuke …</c>.
 /// Rewrites the NUKE build in place (review with <c>git diff</c>): its C# files, its build project, and
 /// <c>tamp init</c>'s bootstrap. Writes <c>tamp-migration.json</c> and <c>tamp-migration.md</c> to the root.
+/// With <c>--verify</c> it then compiles the migrated build and reports the compiler errors no marker
+/// accounts for. Exit codes: <see cref="MigrateExitCodes"/>.
 /// </summary>
 internal static class Program
 {
-    /// <summary>Bad arguments, no build directory. Also <c>Tamp.Cli</c>'s MigrateForwarder.MigrateOwnExitCodes.</summary>
-    internal const int ExitUsage = 2;
+    internal const int ExitUsage = MigrateExitCodes.Usage;
+    internal const int ExitDirtyTree = MigrateExitCodes.DirtyTree;
 
-    /// <summary>The working tree has uncommitted work. Also <c>Tamp.Cli</c>'s MigrateForwarder.MigrateOwnExitCodes.</summary>
-    internal const int ExitDirtyTree = 3;
+    // How many unflagged errors the console lists; the report has all of them.
+    private const int UnflaggedShown = 15;
 
-    public static int Main(string[] args)
+    /// <summary>How long <c>--verify</c>'s compile may take unless <c>--verify-timeout</c> says otherwise.</summary>
+    internal static readonly TimeSpan DefaultVerifyTimeout = TimeSpan.FromMinutes(15);
+
+    public static int Main(string[] args) => Run(args, new DotnetBuildCompiler());
+
+    /// <summary><see cref="Main"/>, with what <c>--verify</c> compiles with: <c>dotnet build</c>, or a stand-in under test.</summary>
+    internal static int Run(string[] args, IBuildCompiler compiler)
     {
         if (args.Length == 0 || args[0] is "--help" or "-h")
         {
@@ -42,6 +52,8 @@ internal static class Program
         var buildDir = "build";
         var dryRun = false;
         var allowDirty = false;
+        var verify = false;
+        var verifyTimeout = DefaultVerifyTimeout;
         int? major = null;
         string? tampVersion = null;
         for (var i = 1; i < args.Length; i++)
@@ -57,6 +69,11 @@ internal static class Program
                 case "--tamp-version" when i + 1 < args.Length: tampVersion = args[++i]; break;
                 case "--dry-run": dryRun = true; break;
                 case "--allow-dirty": allowDirty = true; break;
+                case "--verify": verify = true; break;
+                case "--verify-timeout" when i + 1 < args.Length && int.TryParse(args[i + 1], NumberStyles.None, CultureInfo.InvariantCulture, out var seconds) && seconds > 0:
+                    verifyTimeout = TimeSpan.FromSeconds(seconds);
+                    i++;
+                    break;
                 default:
                     Console.Error.WriteLine($"tamp-migrate: unknown or incomplete option '{args[i]}'.");
                     Usage(Console.Error);
@@ -66,6 +83,9 @@ internal static class Program
 
         Console.WriteLine($"tamp-migrate {ToolVersion.Current} (preview): assisted, not automatic. Review every change with git diff.");
 
+        // The physical path: the compiler reports files that way, so a root reached through a symbolic link (or
+        // macOS's /var) has to be spelled the same or --verify would find no error in the build's own files.
+        root = PhysicalPath.Of(root);
         var buildRoot = Path.Combine(root, buildDir);
         if (!Directory.Exists(buildRoot))
         {
@@ -82,11 +102,7 @@ internal static class Program
             return ExitDirtyTree;
         }
 
-        var files = Directory.EnumerateFiles(buildRoot, "*.cs", SearchOption.AllDirectories)
-            .Where(f => !IsUnder(root, f, "bin") && !IsUnder(root, f, "obj"))
-            .OrderBy(f => f, StringComparer.Ordinal)
-            .Select(f => new SourceFile(Relative(root, f), File.ReadAllText(f)))
-            .ToList();
+        var files = SourceFiles(root, buildRoot);
         var repositoryFiles = Directory.EnumerateFileSystemEntries(root, "*", SearchOption.TopDirectoryOnly)
             .Concat(Directory.EnumerateFiles(buildRoot, "*", SearchOption.TopDirectoryOnly))
             .Concat(Existing(Path.Combine(root, ".config")))
@@ -96,7 +112,8 @@ internal static class Program
             .ToList();
 
         var options = new MigrationOptions(major, tampVersion, buildDir);
-        var result = new NukeMigrator(MigrationMapping.LoadEmbedded(), options)
+        var mapping = MigrationMapping.LoadEmbedded();
+        var result = new NukeMigrator(mapping, options)
             .Migrate(files, repositoryFiles, path => File.Exists(Path.Combine(root, path)) ? File.ReadAllText(Path.Combine(root, path)) : null);
 
         if (!dryRun)
@@ -114,11 +131,31 @@ internal static class Program
                     File.SetUnixFileMode(target, File.GetUnixFileMode(target) | UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute);
             }
         }
-        File.WriteAllText(Path.Combine(root, "tamp-migration.json"), result.Report.ToJson());
-        File.WriteAllText(Path.Combine(root, "tamp-migration.md"), result.Report.ToMarkdown());
+
+        // The rewrite is on disk, so its report goes there before anything else can go wrong: a compile that is
+        // interrupted must not leave a migrated tree with no account of what was done to it.
+        WriteReports(root, result.Report);
+
+        // With --dry-run nothing was rewritten, so this compiles the build as it stands (a migrated one, re-checked).
+        if (verify)
+        {
+            Console.WriteLine($"tamp-migrate: verify: compiling the build project under {buildDir} ...");
+            try
+            {
+                result.Report.Verify = Verifier.Run(root, buildDir, SourceFiles(root, buildRoot), compiler, mapping, verifyTimeout);
+            }
+#pragma warning disable CA1031 // whatever went wrong in verify, the migration itself is done and reported; say so and exit 5
+            catch (Exception ex)
+#pragma warning restore CA1031
+            {
+                result.Report.Verify = VerifyReport.NotCompiled(buildDir, [$"--verify failed before it had a result ({ex.GetType().Name}): {ex.Message}"]);
+            }
+            WriteReports(root, result.Report);
+        }
 
         // Quartz.NET-style forks (Fallout) or a build that's already Tamp: say so rather than report silence.
-        if (!result.Report.Sites.Any(x => x.RuleId is "boilerplate.base-class" or "boilerplate.usings"))
+        // Not when re-checking with --dry-run --verify: there an already-migrated build is the expected input.
+        if (!(dryRun && verify) && !result.Report.Sites.Any(x => x.RuleId is "boilerplate.base-class" or "boilerplate.usings"))
             Console.Error.WriteLine($"tamp-migrate: warning: no NukeBuild class and no Nuke.* usings under {buildDir}. "
                 + "Is this a NUKE 8+ build? (Forks with their own namespaces, such as Fallout, aren't recognised.)");
 
@@ -129,8 +166,54 @@ internal static class Program
         Console.WriteLine(
             $"tamp-migrate: {files.Count} C# file(s), {result.Report.ChangedFiles.Count} file(s) {(dryRun ? "would change" : "changed")}; "
             + $"{s.Applied} applied, {s.Assisted} assisted, {s.Manual} manual, {s.Unmapped} unmapped. See tamp-migration.md.");
-        return 0;
+        return result.Report.Verify is { } verified ? Announce(verified) : MigrateExitCodes.Success;
     }
+
+    private static void WriteReports(string root, MigrationReport report)
+    {
+        File.WriteAllText(Path.Combine(root, "tamp-migration.json"), report.ToJson());
+        File.WriteAllText(Path.Combine(root, "tamp-migration.md"), report.ToMarkdown());
+    }
+
+    // The verify result on the console, and the exit code it stands for.
+    private static int Announce(VerifyReport v)
+    {
+        switch (v.Status)
+        {
+            case VerifyStatus.Clean:
+                Console.WriteLine($"tamp-migrate: verify: {v.Project} compiles. No compiler errors.");
+                break;
+            case VerifyStatus.NotCompiled:
+                Console.Error.WriteLine($"tamp-migrate: verify: {v.Project} could not be compiled, so no error was counted (this is not a pass):");
+                foreach (var why in v.BuildErrors) Console.Error.WriteLine($"  {why}");
+                break;
+            default:
+                Console.WriteLine(
+                    $"tamp-migrate: verify: {v.Project}: {v.Errors} compiler error(s): {v.UnderMarker} under a marker, "
+                    + $"{v.AtDeclaration} at a flagged declaration, {v.Unflagged} unflagged.");
+                if (!v.Complete)
+                    Console.Error.WriteLine("tamp-migrate: verify: the compiler stopped early, so this list is partial and more errors can follow."
+                        + (v.Status == VerifyStatus.Incomplete ? " Not verified (this is not a pass): fix these and run it again." : ""));
+                if (v.GeneratedSources > 0 && !v.GeneratedSourcesIncluded)
+                    Console.Error.WriteLine("tamp-migrate: verify: the build uses source generators whose output could not be compiled in; "
+                        + "the list may include errors that generated code resolves.");
+                var unflagged = v.Diagnostics.Where(d => d.FlaggedBy is null).ToList();
+                foreach (var d in unflagged.Take(UnflaggedShown))
+                    Console.Error.WriteLine($"  unflagged: {(d.File is null ? "" : $"{d.File}({d.Line},{d.Column}): ")}{d.Id}: {d.Message}");
+                if (unflagged.Count > UnflaggedShown)
+                    Console.Error.WriteLine($"  ... and {unflagged.Count - UnflaggedShown} more in tamp-migration.md.");
+                break;
+        }
+        return v.ExitCode;
+    }
+
+    // The build's C# files as they are on disk, bin/ and obj/ aside. Paths relative to the root.
+    private static List<SourceFile> SourceFiles(string root, string buildRoot) =>
+        Directory.EnumerateFiles(buildRoot, "*.cs", SearchOption.AllDirectories)
+            .Where(f => !IsUnder(root, f, "bin") && !IsUnder(root, f, "obj"))
+            .OrderBy(f => f, StringComparer.Ordinal)
+            .Select(f => new SourceFile(Relative(root, f), File.ReadAllText(f)))
+            .ToList();
 
     private static IEnumerable<string> Existing(string dir, SearchOption option = SearchOption.TopDirectoryOnly) =>
         Directory.Exists(dir) ? Directory.EnumerateFiles(dir, "*", option) : [];
@@ -143,7 +226,7 @@ internal static class Program
 
     private static void Usage(TextWriter w)
     {
-        w.WriteLine("tamp migrate nuke [--root <dir>] [--build-dir <dir>] [--dry-run] [--allow-dirty] [--package-major <N>] [--tamp-version <v>]");
+        w.WriteLine("tamp migrate nuke [--root <dir>] [--build-dir <dir>] [--dry-run] [--verify] [--verify-timeout <s>] [--allow-dirty] [--package-major <N>] [--tamp-version <v>]");
         w.WriteLine();
         w.WriteLine("  Preview. Rewrites a NUKE build to Tamp in place: its C# files, its build project, and the");
         w.WriteLine("  tamp init bootstrap (tamp.sh, tamp.cmd, the dotnet-tamp tool entry). Auto-tier mappings are");
@@ -153,9 +236,19 @@ internal static class Program
         w.WriteLine("  --root           repository root (default: current directory)");
         w.WriteLine("  --build-dir      the NUKE build project's directory, relative to the root (default: build)");
         w.WriteLine("  --dry-run        report only; change no files");
+        w.WriteLine("  --verify         then compile the migrated build project (dotnet build; restores its packages) and add");
+        w.WriteLine("                   the compiler errors to the report, each tied to the marker that accounts for it.");
+        w.WriteLine("                   Errors with no marker behind them are reported as unflagged. With --dry-run it");
+        w.WriteLine("                   compiles the build as it stands: use that to re-check a build already migrated.");
+        w.WriteLine("  --verify-timeout how long that compile may take, in seconds (default 900); past it the build is stopped");
         w.WriteLine("  --allow-dirty    run even if the git working tree has uncommitted changes");
         w.WriteLine("  --package-major  major for versioned wrappers, e.g. 8 for Tamp.NetCli.V8 (default: newest)");
         w.WriteLine("  --tamp-version   version for the Tamp package references (default: this tool's version)");
+        w.WriteLine();
+        w.WriteLine("  Exit codes: 0 done (with --verify: compiled, and no unflagged error), 2 usage, 3 uncommitted changes,");
+        w.WriteLine("  4 --verify found unflagged compiler errors, 5 --verify could not verify the build: it did not");
+        w.WriteLine("  compile at all (no project, a failed restore, the time limit), or the compiler stopped early");
+        w.WriteLine("  (a syntax error) and its partial error list has no unflagged error in it. 5 is not a pass.");
     }
 }
 
