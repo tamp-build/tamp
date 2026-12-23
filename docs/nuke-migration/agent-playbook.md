@@ -126,4 +126,4 @@ For other behaviour with no exact equivalent, choose the closest, say so in a co
 - Never make an error go away by deleting the call. A setting may be dropped only when you can show it had no effect in NUKE; say why in the commit.
 - Never leave a placeholder that compiles (an empty target, a stub, a `#pragma`) where the original did something.
 - Never run `tamp migrate nuke` **without `--dry-run`** once you have started. A second rewrite can put markers back on code you have finished and remove usings from under their markers.
-- Never publish, push or deploy to test the build.
+- Never publish, push or deploy to a real destination to test the build.
