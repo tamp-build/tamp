@@ -62,7 +62,7 @@ public sealed class VerifyCommandTests : IDisposable
     /// errors away from any marker that depend on something flagged where it is declared.
     /// </summary>
     private const string FlaggedBuild = """
-        using Nuke.Common.Git;
+        using Nuke.Common.Tools.GitHub;
         using Serilog;
 
         """ + Head + """
@@ -74,10 +74,10 @@ public sealed class VerifyCommandTests : IDisposable
                 .Executes(() =>
                 {
                     Log.Information("Publishing");
-                    var tagged = GitRepository.Tags.Any();
+                    var owner = GitRepository.GetGitHubOwner();
                     var output = ArtifactsDirectory / Configuration;
                     string key = NuGetApiKey;
-                    Console.WriteLine(output + key + tagged);
+                    Console.WriteLine(output + key + owner);
                 });
         }
 
@@ -88,7 +88,7 @@ public sealed class VerifyCommandTests : IDisposable
     /// The migrator never saw it and left no marker; the compiler can't find it. That is an unflagged error.
     /// </summary>
     private const string UnflaggedBuild = """
-        using Nuke.Common.Git;
+        using Nuke.Common.Tools.GitHub;
         using Serilog;
 
         """ + Head + """
@@ -172,7 +172,7 @@ public sealed class VerifyCommandTests : IDisposable
         Assert.Equal((FlaggedVia.Marker, "boilerplate.usings"), By(verify, "CS0246", "'Nuke'"));
         Assert.Equal((FlaggedVia.Marker, "logging.serilog"), By(verify, "CS0103", "'Log'"));
         // At a declaration: nothing is wrong on the line itself; what it uses was flagged where it is declared.
-        Assert.Equal((FlaggedVia.Declaration, "injection.git-repository"), By(verify, "CS1061", "'Tags'"));
+        Assert.Equal((FlaggedVia.Declaration, "injection.git-repository"), By(verify, "CS1061", "'GetGitHubOwner'"));
         Assert.Equal((FlaggedVia.Declaration, "boilerplate.configuration-class"), By(verify, "CS0019", "'/'"));
         Assert.Equal((FlaggedVia.Declaration, "injection.secret"), By(verify, "CS0029", "'Tamp.Secret'"));
         // At the build project: Serilog came in through NUKE, and the project's own marker says so.
@@ -226,7 +226,7 @@ public sealed class VerifyCommandTests : IDisposable
         var path = Path.Combine(_root, "build", "Build.cs");
         File.WriteAllLines(path, File.ReadAllLines(path).Where(l =>
             !l.Contains("SharedBuildHelpers", StringComparison.Ordinal)
-            && !l.Contains("using Nuke.Common.Git;", StringComparison.Ordinal)
+            && !l.Contains("using Nuke.Common.Tools.GitHub;", StringComparison.Ordinal)
             && !l.Contains("TAMP-MIGRATE(boilerplate.usings)", StringComparison.Ordinal)));
 
         var (fixedExit, afterFix, _) = Verify("--dry-run");
@@ -447,6 +447,19 @@ public sealed class VerifyCommandTests : IDisposable
 
         Assert.Equal(MigrateExitCodes.Success, exit);
         Assert.Equal((6, 0), (verify.Errors, verify.Unflagged));
+    }
+
+    /// <summary>A constraint the rewrite had to leave (a directive around it) is an error its type's marker accounts for.</summary>
+    [Fact]
+    public void A_Constraint_Left_In_Place_On_A_Type_Is_Under_The_Types_Marker()
+    {
+        Write(CleanBuild + "\nclass Holder<T>\n#if !LEGACY\n    where T : INukeBuild\n#endif\n{\n}\n");
+
+        var (exit, verify, _) = Verify("--allow-dirty");
+
+        Assert.Equal(MigrateExitCodes.Success, exit);
+        Assert.Equal((1, 0), (verify.Errors, verify.Unflagged));
+        Assert.Equal((FlaggedVia.Marker, "components.nuke-build-constraint"), By(verify, "CS0246", "'INukeBuild'"));
     }
 
     /// <summary>An error in a file that isn't one of the build's is never flagged, wherever the file is.</summary>

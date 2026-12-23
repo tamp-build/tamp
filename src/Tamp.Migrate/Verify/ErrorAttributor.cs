@@ -283,7 +283,10 @@ internal sealed class ErrorAttributor
                 case BaseTypeDeclarationSyntax type:
                     return type.AttributeLists.SelectMany(l => l.Attributes)
                         .Where(a => names.Contains(Syntax.AttributeName(a))).Select(a => a.Span)
-                        .Concat((type.BaseList?.Types ?? default).Where(t => SimpleName(t.Type) is { } n && names.Contains(n)).Select(t => t.Span));
+                        .Concat((type.BaseList?.Types ?? default).Where(t => SimpleName(t.Type) is { } n && names.Contains(n)).Select(t => t.Span))
+                        // `where T : INukeBuild` left in place under a marker (a directive around it).
+                        .Concat(Syntax.ConstraintClauses(type).SelectMany(c => c.Constraints).OfType<TypeConstraintSyntax>()
+                            .Where(c => SimpleName(c.Type) is { } n && names.Contains(n)).Select(c => c.Span));
                 case BaseNamespaceDeclarationSyntax:
                     return [];
                 case MemberDeclarationSyntax:

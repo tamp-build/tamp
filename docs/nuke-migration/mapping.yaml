@@ -18,8 +18,20 @@
 #               base_type  {names}               a base-list entry, e.g. `: NukeBuild`
 #               attribute  {names}               an attribute on a member or class
 #               invocation {names, receiver?}    a call `X.Name(...)` / `Name(...)`; receiver = simple name of X
+#               generic_invocation {names}       a call with type arguments, `X.Name<T>(...)`: a different NUKE overload.
+#                                                An `invocation` rule never applies to one as auto; with no rule
+#                                                of this kind the call is marked.
 #               identifier {names}               a non-invoked name (property, type)
+#               type       {names, namespace?}   a name where only a type can be (`IEnumerable<Name>`, `Name x`, a
+#                                                cast). namespace = the NUKE namespace the type is in: the bare name
+#                                                matches only where that namespace is imported (by the file, or by a
+#                                                `global using` anywhere in the build) and nothing nearer claims the
+#                                                name (a type the build declares, a using alias); the name written
+#                                                in full (`Namespace.Name`, `global::`, through a namespace alias)
+#                                                always matches, and a rename then writes the Tamp name in full
+#               type_constraint {names}          a `where T : Name` constraint
 #               member     {names}               a member access `x.Name` (not invoked), or a member declared with that name
+#               member_access {names}            a member access `x.Name` / `x?.Name` (not invoked) only
 #               using      {namespace}           a using directive for this namespace or a child of it
 #               entrypoint {}                    `Main() => Execute<T>(x => x.Target)`
 #               component_member {}              a member of a Nuke.Components interface, as the build declares it
@@ -29,6 +41,9 @@
 #                                                an interface that extends I); the interfaces are in `components`
 #               field_invocation {attributes}    a delegate call on a field carrying one of these attributes
 #               file       {globs}               a repository file (relative to the repo root)
+#             any kind may add `build_names: [Identifier, ...]`: the rule applies only in a build whose files write
+#             one of these identifiers somewhere. For a rule that goes by a common member name (`x.Tags`), which
+#             can't see the receiver's type: it stays out of builds that never name the type the member belongs to.
 #   rewrite   (omit for none):
 #               keep                             valid Tamp as written
 #               rename   {to}                    swap the matched name
@@ -36,6 +51,9 @@
 #               remove                           delete the matched node
 #               handler  {name}                  code-defined transform; names are listed in `handlers`
 #   marker    the TAMP-MIGRATE text (required for assisted/manual; never on auto)
+#   since     {version, names?, marker}: Tamp behaviour the rewrite relies on that arrived in `version`. When
+#             --tamp-version asks for an older Tamp, a site (of one of `names`, when given) gets the same rewrite
+#             under this marker, as assisted, instead of being counted as applied
 #   note      context for people; not emitted
 #   verify    Tamp-side symbols, `Namespace.Type` or `Namespace.Type.Member`, checked by reflection
 #
@@ -98,6 +116,7 @@ handlers:
   component-bodies: "In a base list, NUKE's IRestore / ICompile / ITest / IPack become `components.interfaces.<I>.to` (the IDotNet* bodies), with the bodies package and its using. Shipped interfaces the class implemented only through NUKE's inheritance (ITest's IHazArtifacts, an unshipped IPublish's IPack and ITest) are added to the base list."
   component-contracts: "For each `supply` member of an interface the class implements, directly or through another component: generate the declaration when the class has no such member; forward to the build's own member when it has one that can't implement the interface (a field, or not public); mark it when its type differs. A public property of the right type is left alone."
   component-target-override: "`Target I.X => ...` on a build class, where X is the component's target, becomes `[OverridesComponent] public Target X => ...`; a public `Target X` gets the attribute. A body that calls Inherit is left as written under a manual marker: Tamp has no Inherit, and the override would replace what Inherit kept."
+  component-target: "`.DependsOn<I>(x => x.Target)` -> `.DependsOn(nameof(I.Target))`, likewise Before / After / Triggers / TriggeredBy; a single named argument loses its name, and a comment inside the lambda is kept. Applied when `I` is declared in the build or is an interface of `components.interfaces` that declares the target; for any other `I` the rewrite is made and marked. The bare `.Before<I>()`, arguments that aren't `x => x.Target`, several named arguments, a preprocessor directive among the arguments, and an `I` of components.unshipped are marked and left as written."
 
 namespaces:
   Nuke.Common: Tamp
@@ -105,6 +124,7 @@ namespaces:
   Nuke.Common.ProjectModel: Tamp
   Nuke.Common.Tooling: Tamp
   Nuke.Common.Execution: Tamp
+  Nuke.Common.Git: Tamp
 
 rules:
   # ---- boilerplate ----
@@ -185,6 +205,20 @@ rules:
     tamp: null
     match: { kind: attribute, names: [UnsetVisualStudioEnvironmentVariables, ShutdownDotNetAfterServerBuild, DotNetVerbosityMapping] }
     marker: "No Tamp equivalent; usually unnecessary. Delete it, or port what it did into a target."
+  - id: boilerplate.report-summary
+    category: boilerplate
+    tier: manual
+    nuke: "ReportSummary(_ => _.AddPair(\"Packages\", count))"
+    tamp: null
+    match: { kind: invocation, names: [ReportSummary] }
+    marker: "TampBuild has no ReportSummary. Write the values to the console (Tamp captures each target's output), or drop the call."
+  - id: boilerplate.target-lists
+    category: boilerplate
+    tier: manual
+    nuke: "InvokedTargets / SucceededTargets / FailedTargets / SkippedTargets / ScheduledTargets / RunningTargets / AbortedTargets / FinishedTargets"
+    tamp: null
+    match: { kind: identifier, names: [InvokedTargets, SkippedTargets, ScheduledTargets, RunningTargets, AbortedTargets, FailedTargets, SucceededTargets, FinishedTargets] }
+    marker: "TampBuild doesn't expose which targets were invoked or how they ended. Decide from a [Parameter] or an OnlyWhen condition instead, or move the conditional work into its own target."
 
   # ---- injection ----
   - id: injection.parameter
@@ -245,14 +279,75 @@ rules:
     rewrite: { kind: keep }
     marker: "Tamp's GitRepository has Branch, Commit, RemoteUrl and IsDetachedHead. NUKE members such as Tags, IsOnMainOrMasterBranch() or GetGitHubOwner() aren't there: read them with git ([FromPath(\"git\")] Tool) or Tamp.GitHubCli.V2."
     verify: [Tamp.GitRepositoryAttribute, Tamp.GitRepository.Branch, Tamp.GitRepository.Commit, Tamp.GitRepository.RemoteUrl]
+  - id: injection.git-repository-members
+    category: injection
+    tier: manual
+    nuke: "GitRepository.Tags / .Head / .HttpsUrl / .SshUrl / .Identifier / .Endpoint / .Protocol / .LocalDirectory / .RemoteName / .RemoteBranch"
+    tamp: "GitRepository.Root / .Branch / .Commit / .RemoteUrl / .IsDetachedHead (nothing else)"
+    match: { kind: member_access, names: [Tags, Head, HttpsUrl, SshUrl, Identifier, Endpoint, Protocol, LocalDirectory, RemoteName, RemoteBranch], build_names: [GitRepository] }
+    marker: "Tamp's GitRepository has Root, Branch, Commit, RemoteUrl and IsDetachedHead, and this member is not one of them. NUKE's LocalDirectory is Root; Endpoint, Identifier, Protocol, HttpsUrl and SshUrl are parts of RemoteUrl; Head, Tags, RemoteName and RemoteBranch need a git call ([FromPath(\"git\")] Tool). If this is not a GitRepository, delete the marker."
+    note: "Matched by member name: the rewriter has no types, so in a build that names GitRepository anywhere, another type's `.Tags` or `.Protocol` gets the marker too. A marker that is not needed costs a deleted comment; a miss is a compile error nothing points at."
+    verify: [Tamp.GitRepository.Root, Tamp.GitRepository.Branch, Tamp.GitRepository.Commit, Tamp.GitRepository.RemoteUrl, Tamp.GitRepository.IsDetachedHead]
+  - id: injection.git-repository-branch-tests
+    category: injection
+    tier: manual
+    nuke: "GitRepository.IsOnMainOrMasterBranch() / IsOnMainBranch() / IsOnMasterBranch() / IsOnDevelopBranch() / IsOnFeatureBranch() / IsOnReleaseBranch() / IsOnHotfixBranch()"
+    tamp: "a comparison on GitRepository.Branch"
+    match: { kind: invocation, names: [IsOnMainOrMasterBranch, IsOnMainBranch, IsOnMasterBranch, IsOnDevelopBranch, IsOnFeatureBranch, IsOnReleaseBranch, IsOnHotfixBranch] }
+    marker: "Tamp has no IsOn...Branch() extensions. Compare GitRepository.Branch yourself (it is null on a detached HEAD). NUKE ignored case and tested: main; master; dev / develop / development; and the prefixes feature(s)/, release(s)/ and hotfix(es)/."
+    verify: [Tamp.GitRepository.Branch]
+  - id: injection.git-repository-factory
+    category: injection
+    tier: manual
+    nuke: "GitRepository.FromLocalDirectory(dir) / GitRepository.FromUrl(url) / repository.SetBranch(name)"
+    tamp: "GitRepository.Load(dir) (from disk only)"
+    match: { kind: invocation, names: [FromLocalDirectory, FromUrl, SetBranch], build_names: [GitRepository] }
+    marker: "Tamp's GitRepository is read from disk only: GitRepository.Load(directory) is the counterpart of FromLocalDirectory (it throws when no .git is found above the directory). There is no FromUrl and no SetBranch; keep the URL or branch name in a value of your own."
+    verify: [Tamp.GitRepository.Load]
+  - id: injection.git-protocol
+    category: injection
+    tier: manual
+    nuke: "GitProtocol.Https / GitProtocol.Ssh"
+    tamp: null
+    match: { kind: identifier, names: [GitProtocol] }
+    marker: "Tamp has no GitProtocol. Look at GitRepository.RemoteUrl instead: an https:// URL, or git@host:owner/repo / ssh:// for SSH."
+    verify: [Tamp.GitRepository.RemoteUrl]
   - id: injection.solution-all-projects
     category: injection
-    tier: auto
+    tier: assisted
     nuke: "Solution.AllProjects"
     tamp: "Solution.Projects (every project, solution folders included)"
     match: { kind: member, names: [AllProjects] }
     rewrite: { kind: rename, to: Projects }
-    verify: [Tamp.Solution.Projects]
+    marker: "Renamed to Projects. Each element is a SolutionProject (Name, Path, SolutionFolderPath), not NUKE's Project: no Directory (use Path.Parent), no GetProperty() / GetTargetFrameworks() or other MSBuild members, and no implicit conversion to string (pass .Path). Check what is done with the elements."
+    verify: [Tamp.Solution.Projects, Tamp.SolutionProject.Name, Tamp.SolutionProject.Path, Tamp.SolutionProject.SolutionFolderPath, Tamp.AbsolutePath.Parent]
+  - id: injection.solution-get-project
+    category: injection
+    tier: manual
+    nuke: "Solution.GetProject(\"App\")"
+    tamp: "Solution.GetProject(\"App\") (returns a SolutionProject, or null)"
+    match: { kind: invocation, names: [GetProject] }
+    marker: "Tamp's Solution.GetProject exists (by display name, ignoring case; null when there is none), but it returns a SolutionProject (Name, Path, SolutionFolderPath), not NUKE's Project: no Directory (use Path.Parent), no GetProperty() / GetTargetFrameworks() or other MSBuild members, and no implicit conversion to string (pass .Path). Check what is done with the result."
+    note: "Left as written and marked: the call compiles, what is read from its result may not, and without types the rewriter can't follow the result to those reads (`var app = Solution.GetProject(..); app.Directory`). The marker is at the source of the value."
+    verify: [Tamp.Solution.GetProject, Tamp.SolutionProject.Name, Tamp.SolutionProject.Path, Tamp.SolutionProject.SolutionFolderPath, Tamp.AbsolutePath.Parent]
+  - id: injection.solution-get-all-projects
+    category: injection
+    tier: manual
+    nuke: "Solution.GetAllProjects(\"*.Tests\")"
+    tamp: "Solution.Projects.Where(p => p.Name.EndsWith(\".Tests\"))"
+    match: { kind: invocation, names: [GetAllProjects] }
+    marker: "Tamp's Solution has Projects and GetProject(name), no wildcard lookup. Filter Projects by Name, e.g. Solution.Projects.Where(p => p.Name.EndsWith(\".Tests\"))."
+    verify: [Tamp.Solution.Projects, Tamp.Solution.GetProject, Tamp.SolutionProject.Name]
+  - id: injection.project
+    category: injection
+    tier: assisted
+    nuke: "Project (Nuke.Common.ProjectModel), e.g. IEnumerable<Project>"
+    tamp: "SolutionProject"
+    match: { kind: type, names: [Project], namespace: Nuke.Common.ProjectModel }
+    rewrite: { kind: rename, to: SolutionProject }
+    marker: "Tamp's SolutionProject has Name, Path (the project file) and SolutionFolderPath. NUKE's Directory is Path.Parent; GetProperty(), GetTargetFrameworks() and the rest of the MSBuild model aren't there (read the project file). NUKE's Project also converted implicitly to string (its path) and was accepted where NUKE took a path as a string; SolutionProject does neither: pass .Path."
+    note: "The bare name is renamed only where it is NUKE's: Nuke.Common.ProjectModel is imported (by the file, or by a global using in any build file), no build file declares a type named Project, and no using alias gives the name another meaning. Written in full, Nuke.Common.ProjectModel.Project becomes Tamp.SolutionProject."
+    verify: [Tamp.SolutionProject.Name, Tamp.SolutionProject.Path, Tamp.SolutionProject.SolutionFolderPath, Tamp.AbsolutePath.Parent]
   - id: injection.is-local-build
     category: injection
     tier: auto
@@ -326,6 +421,14 @@ rules:
     tamp: "path.DeleteDirectory() / path.DeleteFile()"
     match: { kind: invocation, names: [DeleteDirectory, DeleteFile] }
     rewrite: { kind: keep }
+    verify: [Tamp.AbsolutePath.DeleteDirectory, Tamp.AbsolutePath.DeleteFile]
+  - id: paths.delete-many
+    category: paths
+    tier: manual
+    nuke: "paths.DeleteDirectories() / paths.DeleteFiles() (on a collection of paths)"
+    tamp: "foreach (var p in paths) p.DeleteDirectory(); (or p.DeleteFile())"
+    match: { kind: invocation, names: [DeleteDirectories, DeleteFiles] }
+    marker: "Tamp deletes one path at a time; there is no DeleteDirectories() / DeleteFiles() on a collection. Loop: foreach (var p in paths) p.DeleteDirectory(); (or p.DeleteFile())."
     verify: [Tamp.AbsolutePath.DeleteDirectory, Tamp.AbsolutePath.DeleteFile]
   - id: paths.touch
     category: paths
@@ -403,7 +506,24 @@ rules:
     tamp: ".Triggers(X) / .TriggeredBy(X)"
     match: { kind: invocation, names: [Triggers, TriggeredBy] }
     rewrite: { kind: keep }
+    since: { version: "1.22.0", names: [Triggers], marker: "This build references a Tamp older than 1.22.0, where a target named by Triggers gets no ordering edge and can run before this one (tamp#231). Move to 1.22.0 or later, or declare .TriggeredBy(...) on the other target instead, which is ordered in every version." }
     verify: [Tamp.ITargetDefinition.Triggers, Tamp.ITargetDefinition.TriggeredBy]
+  - id: target_dsl.component-target
+    category: target_dsl
+    tier: auto
+    nuke: ".DependsOn<ICompile>(x => x.Compile) / .Before<T>(x => x.X) / .After<T>(x => x.X) / .Triggers<T>(x => x.X) / .TriggeredBy<T>(x => x.X)"
+    tamp: ".DependsOn(nameof(ICompile.Compile)) (and the same for Before / After / Triggers / TriggeredBy)"
+    match: { kind: generic_invocation, names: [DependsOn, Before, After, Triggers, TriggeredBy] }
+    rewrite: { kind: handler, name: component-target }
+    note: "Tamp's five methods take targets or names; none is generic, so the generic form is never kept as written. The bare form (.Before<IRestore>(), NUKE's shorthand for the one target IRestore declares) can't be named syntactically and is marked."
+    verify: [Tamp.ITargetDefinition.DependsOn, Tamp.ITargetDefinition.Before, Tamp.ITargetDefinition.After, Tamp.ITargetDefinition.Triggers, Tamp.ITargetDefinition.TriggeredBy]
+  - id: target_dsl.inherit
+    category: target_dsl
+    tier: manual
+    nuke: ".Inherit<ICompile>() / .Inherit<ICompile>(x => x.Compile) / .Inherit(X) / .Inherit()"
+    tamp: null
+    match: { kind: invocation, names: [Inherit] }
+    marker: "Tamp has no Inherit. A target declared on the build class replaces a component's target of the same name outright (class-precedence override); it doesn't extend it. Restate here what the inherited target did."
   - id: target_dsl.executes
     category: target_dsl
     tier: auto
@@ -495,6 +615,13 @@ rules:
     tamp: null
     match: { kind: invocation, names: [Partition] }
     marker: "No Tamp equivalent for partitioned parallelism. Run serially, or shard outside Tamp."
+  - id: target_dsl.partition-use
+    category: target_dsl
+    tier: manual
+    nuke: "Partition.GetCurrent(projects) (the [Partition] member itself may be declared by a component: NUKE's ITest)"
+    tamp: null
+    match: { kind: identifier, names: [Partition] }
+    marker: "No Tamp equivalent for partitioned parallelism, and Tamp's ITest declares no Partition member. Run serially, or shard outside Tamp."
   - id: target_dsl.unmapped
     category: target_dsl
     tier: manual
@@ -563,6 +690,21 @@ rules:
     tamp: null
     match: { kind: identifier, names: [IPublish, IReportCoverage, IReportTestCount, IReportIssues, ISignPackages, IHazGitVersion, IHazGitRepository, IHazChangelog, IHazNerdbankGitVersioning, IHazTwitterCredentials, IReportDuplicates, IHazReports, ICreateGitHubRelease, IGlobalTool] }
     marker: "Tamp.Components doesn't ship this component. Write its targets out on the build class."
+  - id: components.nuke-build-constraint
+    category: components
+    tier: auto
+    nuke: "T From<T>() where T : INukeBuild => (T)(object)this;"
+    tamp: "T From<T>() => (T)(object)this;"
+    match: { kind: type_constraint, names: [INukeBuild] }
+    rewrite: { kind: remove }
+    note: "Tamp's components share no base interface, so the constraint has nothing to be renamed to. With several constraints only INukeBuild goes."
+  - id: components.nuke-build
+    category: components
+    tier: manual
+    nuke: "interface IMyComponent : INukeBuild / (INukeBuild)this"
+    tamp: null
+    match: { kind: identifier, names: [INukeBuild] }
+    marker: "Tamp has no INukeBuild: its components share no base interface. Remove it here; a component that needs something from the build declares it as an abstract member the build class provides (the IHaz* pattern)."
 
 components:
   package: Tamp.Components

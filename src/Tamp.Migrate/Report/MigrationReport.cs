@@ -22,6 +22,17 @@ public enum Outcome
 /// <summary>One recognised site: where, which mapping row, what happened, and the marker if one was left.</summary>
 public sealed record MigrationSite(string File, int Line, string RuleId, Outcome Outcome, string? Marker);
 
+/// <summary>
+/// A <c>TAMP-MIGRATE</c> marker that was already in a file when the run read it, and that the run did not
+/// arrive at again: what it marked was rewritten by an earlier run (an assisted rewrite, <c>Main</c>), so
+/// nothing in the file matches its rule any more. It is still in the source and still to be resolved.
+/// </summary>
+/// <param name="File">The file, relative to the repository root.</param>
+/// <param name="Line">The marker's line in the file as the run leaves it (1-based).</param>
+/// <param name="RuleId">The rule the marker names.</param>
+/// <param name="Marker">The marker's text.</param>
+public sealed record CarriedMarker(string File, int Line, string RuleId, string Marker);
+
 /// <summary>Counts per outcome.</summary>
 public sealed record CoverageSummary(int Applied, int Assisted, int Manual, int Unmapped)
 {
@@ -39,6 +50,9 @@ public sealed class MigrationReport
     public required IReadOnlyList<string> Files { get; init; }
     public required IReadOnlyList<string> ChangedFiles { get; init; }
     public required IReadOnlyList<MigrationSite> Sites { get; init; }
+
+    /// <summary>Markers an earlier run left that are still in the source and are not among <see cref="Sites"/>.</summary>
+    public IReadOnlyList<CarriedMarker> CarriedMarkers { get; init; } = [];
 
     /// <summary><c>--verify</c>: the compile of the migrated build. Null when the run didn't verify.</summary>
     internal VerifyReport? Verify { get; set; }
@@ -66,6 +80,7 @@ public sealed class MigrationReport
         files = Files,
         changedFiles = ChangedFiles,
         sites = Sites,
+        carriedMarkers = CarriedMarkers.Count > 0 ? CarriedMarkers : null,
         verify = Verify,
     }, Json);
 
@@ -83,14 +98,24 @@ public sealed class MigrationReport
         md.AppendLine();
 
         var markers = Markers.ToList();
-        if (markers.Count == 0)
+        if (markers.Count == 0 && CarriedMarkers.Count == 0)
             md.AppendLine("No `TAMP-MIGRATE` markers were left.");
-        else
+        if (markers.Count > 0)
         {
             md.AppendLine($"## Markers to resolve ({markers.Count})").AppendLine();
             md.AppendLine("| Where | Rule | Outcome | What to do |").AppendLine("|---|---|---|---|");
             foreach (var m in markers)
                 md.AppendLine($"| `{m.File}:{m.Line}` | `{m.RuleId}` | {m.Outcome.ToString().ToLowerInvariant()} | {Cell(m.Marker!)} |");
+        }
+        if (CarriedMarkers.Count > 0)
+        {
+            if (markers.Count > 0) md.AppendLine();
+            md.AppendLine($"## Markers from an earlier run ({CarriedMarkers.Count})").AppendLine();
+            md.AppendLine("These were in the source before this run, and this run found nothing left for their rule to match: an");
+            md.AppendLine("earlier run already rewrote what they mark. They are not in the counts above and are still to be resolved.").AppendLine();
+            md.AppendLine("| Where | Rule | What to do |").AppendLine("|---|---|---|");
+            foreach (var m in CarriedMarkers)
+                md.AppendLine($"| `{m.File}:{m.Line}` | `{m.RuleId}` | {Cell(m.Marker)} |");
         }
 
         if (Verify is { } v) VerifyMarkdown(md.AppendLine(), v);
