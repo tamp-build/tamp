@@ -58,7 +58,9 @@ internal sealed class FileMigration
 
     public void Analyse()
     {
-        var staticFamilies = Root.Usings
+        // Usings sit on the compilation unit or on a namespace declaration, file-scoped or block (#211).
+        var usings = Syntax.UsingContainers(Root).SelectMany<SyntaxNode, UsingDirectiveSyntax>(c => Syntax.UsingsOf(c)).ToList();
+        var staticFamilies = usings
             .Where(u => u.StaticKeyword != default && u.Name is not null)
             .Select(u => _mapping.Tools.FirstOrDefault(t => u.Name!.ToString() == $"{t.NukeNamespace}.{t.NukeClass}"))
             .Where(t => t is not null)
@@ -66,7 +68,7 @@ internal sealed class FileMigration
             .ToList();
         // Every family this file reaches, by `using static ..XyzTasks` or `using Nuke.Common.Tools.Xyz`.
         var families = staticFamilies
-            .Concat(Root.Usings.Where(u => u.StaticKeyword == default && u.Name is not null)
+            .Concat(usings.Where(u => u.StaticKeyword == default && u.Name is not null)
                 .SelectMany(u => _mapping.Tools.Where(t => t.NukeNamespace == u.Name!.ToString())))
             .Distinct()
             .ToList();
@@ -641,29 +643,64 @@ internal sealed class FileMigration
 
     // ---------------------------------------------------------------- usings
 
+    // Usings sit on the compilation unit or on a namespace declaration, file-scoped or block (#211). Each list
+    // is rewritten where it is, so the Tamp usings land next to the file's other usings.
     private CompilationUnitSyntax Usings(CompilationUnitSyntax cu)
     {
         var usingsRule = _mapping.Rules.FirstOrDefault(r => r.MatchKind == "using" && r.Handler == "usings");
-        var componentsRule = _mapping.Rules.FirstOrDefault(r => r.MatchKind == "using" && r.Handler == "components-namespace");
         if (usingsRule is null) return cu;
+
+        // No edit adds or removes a namespace declaration, so the rewritten tree's lists pair with the
+        // original's by position. (Were that ever untrue, the usings stay as they are and NukeMigrator's guard
+        // reports each one.) Outermost first: a namespace doesn't repeat a using its enclosing scope has.
+        var originals = Syntax.UsingContainers(Root).ToList();
+        var containers = Syntax.UsingContainers(cu).ToList();
+        if (containers.Count != originals.Count) return cu;
+        var inScope = new Dictionary<SyntaxNode, HashSet<string>>();
+        var rewritten = new Dictionary<SyntaxNode, (List<UsingDirectiveSyntax> Usings, SyntaxTriviaList Carried)>();
+        for (var i = 0; i < containers.Count; i++)
+        {
+            var scope = new HashSet<string>(originals[i].Parent is { } parent ? inScope[parent] : [], StringComparer.Ordinal);
+            if (Usings(Syntax.UsingsOf(containers[i]), Syntax.UsingsOf(originals[i]), usingsRule, scope) is { } r)
+                rewritten[containers[i]] = r;
+            inScope[originals[i]] = scope;
+        }
+        return rewritten.Count == 0
+            ? cu
+            : cu.ReplaceNodes(rewritten.Keys, (container, current) => Syntax.WithUsings(current, rewritten[container].Usings, rewritten[container].Carried));
+    }
+
+    // One using list, after the rewrite (`usings`) and before it (`originals`). `inScope` holds the namespaces
+    // the enclosing scopes import, and gains this list's own. Returns null when the list has no Nuke using;
+    // otherwise the new list, and any comment from a dropped using that is left for the scope's first member.
+    private (List<UsingDirectiveSyntax> Usings, SyntaxTriviaList Carried)? Usings(
+        SyntaxList<UsingDirectiveSyntax> usings, SyntaxList<UsingDirectiveSyntax> originals, MappingRule usingsRule, HashSet<string> inScope)
+    {
+        var componentsRule = _mapping.Rules.FirstOrDefault(r => r.MatchKind == "using" && r.Handler == "components-namespace");
 
         var major = _options.PackageMajor;
         var add = new SortedSet<string>(StringComparer.Ordinal);
         var result = new List<UsingDirectiveSyntax>();
         var carried = SyntaxTriviaList.Empty; // comments on dropped usings (a file header) move to the Tamp usings
         var insertAt = -1;
+        UsingDirectiveSyntax? first = null;   // the first Nuke using: the Tamp usings go where it is
+        var firstDropped = false;
 
-        for (var i = 0; i < cu.Usings.Count; i++)
+        for (var i = 0; i < usings.Count; i++)
         {
-            var u = cu.Usings[i];
-            var original = Root.Usings[i];
+            var u = usings[i];
+            var original = originals[i];
             var name = u.Name?.ToString();
             if (name is null || !IsNuke(name, usingsRule.Namespace!))
             {
                 result.Add(u);
                 continue;
             }
-            if (insertAt < 0) insertAt = result.Count;
+            if (insertAt < 0)
+            {
+                insertAt = result.Count;
+                first = u;
+            }
             var isStatic = u.StaticKeyword != default;
             var family = isStatic
                 ? _mapping.Tools.FirstOrDefault(t => name == $"{t.NukeNamespace}.{t.NukeClass}")
@@ -720,26 +757,39 @@ internal sealed class FileMigration
                 $"`{name}` has no Tamp mapping. Replace what this file uses from it, then remove the using."));
         }
 
-        if (insertAt < 0) return cu;
-        var present = result.Where(u => u.StaticKeyword == default && u.Alias is null)
-            .Select(u => u.Name?.ToString()).ToHashSet(StringComparer.Ordinal);
-        result.InsertRange(insertAt, add.Where(ns => !present.Contains(ns))
-            .Select(ns => SyntaxFactory.ParseCompilationUnit($"using {ns};{_eol}").Usings[0]));
+        inScope.UnionWith(result.Where(u => u.StaticKeyword == default && u.Alias is null)
+            .Select(u => u.Name?.ToString()).OfType<string>());
+        if (insertAt < 0) return null;
 
-        if (carried.Count > 0)
+        // The Tamp usings take the place of the first Nuke using: its indentation (a block namespace), and its
+        // blank lines too when it was dropped (the line between `namespace X;` and the usings). A comment on
+        // it is in `carried`.
+        var lead = first!.GetLeadingTrivia();
+        var indent = lead.Count > 0 && lead[^1].IsKind(SyntaxKind.WhitespaceTrivia) ? SyntaxFactory.TriviaList(lead[^1]) : SyntaxTriviaList.Empty;
+        var added = add.Where(inScope.Add)
+            .Select((ns, n) => SyntaxFactory.ParseCompilationUnit($"using {ns};{_eol}").Usings[0].WithLeadingTrivia(n == 0 && firstDropped ? lead : indent))
+            .ToList();
+        result.InsertRange(insertAt, added);
+
+        if (carried.Count > 0 && insertAt < result.Count)
         {
-            if (insertAt < result.Count)
-                result[insertAt] = result[insertAt].WithLeadingTrivia(carried.AddRange(result[insertAt].GetLeadingTrivia()));
-            else if (cu.Members.Count > 0)
-                cu = cu.WithMembers(cu.Members.Replace(cu.Members[0], cu.Members[0].WithLeadingTrivia(carried.AddRange(cu.Members[0].GetLeadingTrivia()))));
+            result[insertAt] = result[insertAt].WithLeadingTrivia(carried.AddRange(result[insertAt].GetLeadingTrivia()));
+            carried = SyntaxTriviaList.Empty;
         }
-        return cu.WithUsings(SyntaxFactory.List(result));
+        return (result, carried);
 
         void Drop(UsingDirectiveSyntax u)
         {
-            var lead = u.GetLeadingTrivia();
-            if (lead.Any(x => !x.IsKind(SyntaxKind.WhitespaceTrivia) && !x.IsKind(SyntaxKind.EndOfLineTrivia)))
-                carried = carried.AddRange(lead);
+            var trivia = u.GetLeadingTrivia();
+            if (trivia.Any(x => !x.IsKind(SyntaxKind.WhitespaceTrivia) && !x.IsKind(SyntaxKind.EndOfLineTrivia)))
+            {
+                // Without the using's own indentation: what the comment lands on brings its own.
+                carried = carried.AddRange(trivia[^1].IsKind(SyntaxKind.WhitespaceTrivia) ? trivia.Take(trivia.Count - 1) : trivia);
+            }
+            else if (ReferenceEquals(u, first))
+            {
+                firstDropped = true;
+            }
         }
     }
 

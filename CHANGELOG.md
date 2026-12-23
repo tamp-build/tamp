@@ -8,6 +8,14 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
 
 ## [Unreleased]
 
+### Fixed
+
+- **`tamp migrate nuke` now reads usings declared inside a namespace** ([#211](https://github.com/tamp-build/tamp/issues/211)). A build file whose usings follow a file-scoped `namespace X;`, or sit inside `namespace X { }`, was barely migrated. The rewriter read the compilation unit's usings only, and namespace-level usings live on the namespace declaration, so no `using Nuke.*` was dropped, renamed or marked, `using Tamp;` was never added, no tool call was converted (`DotNetPack(...)` was not even marked), and the build project referenced `Tamp.Core` alone. Rules that match on a name still fired, so the run reported its applied sites and exited 0. Found by the second dogfood ([#201](https://github.com/tamp-build/tamp/issues/201)), where this one bug accounted for every unflagged compiler error of the build as cloned; two of the four shortlisted builds use this layout.
+
+  Usings are now read from every namespace declaration as well as the compilation unit, and the Tamp usings are written where the Nuke ones were: after the `namespace X;` line, or indented inside the block. A namespace does not repeat a using its file already has. The three layouts produce the same conversions, the same report and the same package references.
+
+  **An unmarked `using Nuke.*` left in a migrated file is now a warning and a report entry.** After the rewrite each file is read again, wherever its usings sit. A Nuke using with no `TAMP-MIGRATE` marker above it prints `tamp-migrate: warning: <file>:<line>: ...` and is recorded as an `unmapped` site of `boilerplate.usings`, so it appears under "Markers to resolve" in `tamp-migration.md`. The line number is the migrated file's. The exit code is unchanged. `MigrationResult.Warnings` carries the same text for callers of the library.
+
 ### Documentation
 
 - The README and the ROADMAP are current again: `Tamp.Core` 1.21.2, the ROADMAP's "open on this line" no longer lists four issues closed in December, and the README's diagnostics paragraph no longer says the ADR-0018 telemetry feeds the retired `tamp-beacon`.

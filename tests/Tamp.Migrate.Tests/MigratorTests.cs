@@ -392,6 +392,125 @@ public sealed class MigratorTests
         Assert.Contains(report.Sites, s => s.RuleId == "boilerplate.entrypoint-default" && s.Outcome == Outcome.Manual);
     }
 
+    // ------------------------------------------------------------------ usings inside a namespace (#211)
+
+    // One build, and the three places its usings can sit: above the class (NUKE's own template), after a
+    // file-scoped `namespace X;`, or inside `namespace X { }`.
+    private const string LayoutUsings =
+        "using System;\nusing Nuke.Common;\nusing Nuke.Common.IO;\nusing Nuke.Common.Utilities;\nusing Nuke.Components;\nusing static Nuke.Common.Tools.DotNet.DotNetTasks;\n";
+    private const string LayoutClass =
+        "class Build : NukeBuild, ICompile\n{\n    public static int Main() => Execute<Build>(x => x.Clean);\n    AbsolutePath Out => RootDirectory / \"out\";\n"
+        + "    Target Clean => _ => _.Executes(() => DotNetClean(s => s.SetConfiguration(\"Release\")));\n}\n";
+    private const string LayoutTampUsings =
+        "using System;\nusing Tamp;\nusing Tamp.NetCli.V10;\n"
+        + "// TAMP-MIGRATE(boilerplate.usings): `Nuke.Common.Utilities` has no Tamp mapping. Replace what this file uses from it, then remove the using.\n"
+        + "using Nuke.Common.Utilities;\n"
+        + "// TAMP-MIGRATE(components.interfaces): Tamp.Components' interfaces mirror NUKE's but their members differ; check each overridden or configured member.\n"
+        + "using Tamp.Components;\n";
+    private const string LayoutTampClass =
+        "class Build : TampBuild, ICompile\n{\n    public static int Main(string[] args) => Execute<Build>(args);\n    AbsolutePath Out => RootDirectory / \"out\";\n"
+        + "    Target Clean => _ => _.Default().Executes(() => DotNet.Clean(s => s.SetConfiguration(\"Release\")));\n}\n";
+
+    private static string Layout(string form, string usings, string cls) => form switch
+    {
+        "top-level" => usings + "\n" + cls,
+        "file-scoped" => "namespace B;\n\n" + usings + "\n" + cls,
+        "block" => "namespace B\n{\n" + Indent(usings) + "\n" + Indent(cls) + "}\n",
+        _ => throw new ArgumentOutOfRangeException(nameof(form)),
+    };
+
+    private static string Indent(string text) =>
+        string.Concat(text.Split('\n')[..^1].Select(l => (l.Length > 0 ? "    " + l : l) + "\n"));
+
+    [Theory]
+    [InlineData("top-level")]
+    [InlineData("file-scoped")]
+    [InlineData("block")]
+    public void Usings_Are_Converted_Wherever_They_Are_Declared(string form)
+    {
+        var csproj = "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <ItemGroup>\n    <PackageReference Include=\"Nuke.Common\" Version=\"9.0.4\" />\n  </ItemGroup>\n</Project>\n";
+        var result = new NukeMigrator(Mapping, new MigrationOptions(TampVersion: "1.19.0")).Migrate(
+            [new SourceFile("build/Build.cs", Layout(form, LayoutUsings, LayoutClass))], ["build/_build.csproj"], _ => csproj);
+
+        // The same code in each layout: Nuke usings dropped, renamed or marked, `using Tamp;` beside the
+        // file's other usings (indented with them in a block namespace), and the DotNet call converted.
+        Assert.Equal(Layout(form, LayoutTampUsings, LayoutTampClass), result.Files[0].Text);
+        Assert.Empty(result.Warnings);
+
+        // ... and the same sites as the top-level form, which was always read.
+        var (_, reference) = Run(Layout("top-level", LayoutUsings, LayoutClass));
+        static IEnumerable<(string, Outcome, string?)> Sites(MigrationReport r) =>
+            r.Sites.Where(s => s.File == "build/Build.cs").Select(s => (s.RuleId, s.Outcome, s.Marker)).Order();
+        Assert.Equal(Sites(reference), Sites(result.Report));
+        Assert.Equal(3, result.Report.Sites.Count(s => s.RuleId == "boilerplate.usings" && s.Outcome == Outcome.Applied));
+        Assert.Single(result.Report.Sites, s => s.RuleId == "tool.dotnet" && s.Outcome == Outcome.Applied);
+
+        // The tool family and the components namespace reach the build project.
+        var project = Assert.Single(result.Generated, g => g.Path == "build/_build.csproj").Text;
+        Assert.Contains("<PackageReference Include=\"Tamp.NetCli.V10\" Version=\"1.19.0\" />", project, StringComparison.Ordinal);
+        Assert.Contains("<PackageReference Include=\"Tamp.Components\" Version=\"1.19.0\" />", project, StringComparison.Ordinal);
+
+        var (twice, second) = Run(result.Files[0].Text);
+        Assert.Equal(result.Files[0].Text, twice);
+        Assert.Empty(second.ChangedFiles);
+    }
+
+    [Fact]
+    public void A_File_Scoped_Namespace_Keeps_Its_Header_And_The_Line_Before_Its_Usings()
+    {
+        // The second dogfood's layout: licence header, `namespace X;`, a blank line, then Nuke usings first.
+        var (output, _) = Run("// Copyright (c) Example\nnamespace B;\n\nusing Nuke.Common;\nusing Nuke.Common.IO;\nusing System;\n\nclass Build : NukeBuild\n{\n}\n");
+        Assert.Equal("// Copyright (c) Example\nnamespace B;\n\nusing Tamp;\nusing System;\n\nclass Build : TampBuild\n{\n}\n", output);
+    }
+
+    [Fact]
+    public void A_Comment_On_A_Dropped_Using_Inside_A_Block_Namespace_Is_Kept_At_Its_Indentation()
+    {
+        var (output, _) = Run("namespace B\n{\n    // the build's usings\n    using Nuke.Common;\n    using static Nuke.Common.Tools.DotNet.DotNetTasks;\n\n    class Build : NukeBuild\n    {\n    }\n}\n");
+        Assert.Equal("namespace B\n{\n    // the build's usings\n    using Tamp;\n    using Tamp.NetCli.V10;\n\n    class Build : TampBuild\n    {\n    }\n}\n", output);
+    }
+
+    [Fact]
+    public void A_Namespace_Does_Not_Repeat_A_Using_Its_File_Already_Has()
+    {
+        // Usings on both levels: `using Tamp;` goes in once, where the outer Nuke using was.
+        var (output, report) = Run("using Nuke.Common;\n\nnamespace B\n{\n    using Nuke.Common.IO;\n    using static Nuke.Common.Tools.DotNet.DotNetTasks;\n\n    class Build : NukeBuild\n    {\n        Target T => _ => _.Executes(() => DotNetBuild());\n    }\n}\n");
+        Assert.Equal("using Tamp;\n\nnamespace B\n{\n    using Tamp.NetCli.V10;\n\n    class Build : TampBuild\n    {\n        Target T => _ => _.Executes(() => DotNet.Build());\n    }\n}\n", output);
+        Assert.Equal(3, report.Sites.Count(s => s.RuleId == "boilerplate.usings" && s.Outcome == Outcome.Applied));
+    }
+
+    [Fact]
+    public void An_Unmarked_Nuke_Using_Left_In_A_File_Is_Warned_About_And_Reported()
+    {
+        // The guard: a `using Nuke.*` the usings rewrite never read (here a `global::`-qualified one, which it
+        // doesn't match) must not pass in silence, because nothing that depends on it was converted either.
+        var input = "using global::Nuke.Common;\n\nclass Build : NukeBuild\n{\n}\n";
+        var result = new NukeMigrator(Mapping).Migrate([new SourceFile("build/Build.cs", input)]);
+
+        Assert.Equal("using global::Nuke.Common;\n\nclass Build : TampBuild\n{\n}\n", result.Files[0].Text);
+        var warning = Assert.Single(result.Warnings);
+        Assert.StartsWith("build/Build.cs:1: `using global::Nuke.Common;` was left in place with no TAMP-MIGRATE marker", warning, StringComparison.Ordinal);
+        var site = Assert.Single(result.Report.Sites, s => s.RuleId == "boilerplate.usings");
+        Assert.Equal(("build/Build.cs", 1, Outcome.Unmapped), (site.File, site.Line, site.Outcome));
+        Assert.Contains("`using global::Nuke.Common;` was left in place with no marker", site.Marker, StringComparison.Ordinal);
+        Assert.Contains(site, result.Report.Markers);
+
+        // Still there on a second run, so still reported: the report never gets quieter on its own.
+        var second = new NukeMigrator(Mapping).Migrate([new SourceFile("build/Build.cs", result.Files[0].Text)]);
+        Assert.Empty(second.Report.ChangedFiles);
+        Assert.Single(second.Warnings);
+    }
+
+    [Fact]
+    public void A_Marked_Nuke_Using_Is_Not_Warned_About()
+    {
+        // Kept on purpose, under a marker: that is the contract, not a miss.
+        var result = new NukeMigrator(Mapping).Migrate([new SourceFile("build/Build.cs", "namespace B;\nusing Nuke.Common;\nusing Nuke.Common.Utilities;\n\nclass Build : NukeBuild\n{\n}\n")]);
+        Assert.Contains("// TAMP-MIGRATE(boilerplate.usings): `Nuke.Common.Utilities` has no Tamp mapping.", result.Files[0].Text, StringComparison.Ordinal);
+        Assert.Empty(result.Warnings);
+        Assert.Single(result.Report.Sites, s => s.RuleId == "boilerplate.usings" && s.Outcome == Outcome.Unmapped);
+    }
+
     // ------------------------------------------------------------------ a whole build: report, idempotence, compiles
 
     private const string Corpus = """

@@ -122,6 +122,9 @@ internal static class Program
             Console.Error.WriteLine($"tamp-migrate: warning: no NukeBuild class and no Nuke.* usings under {buildDir}. "
                 + "Is this a NUKE 8+ build? (Forks with their own namespaces, such as Fallout, aren't recognised.)");
 
+        foreach (var warning in result.Warnings)
+            Console.Error.WriteLine($"tamp-migrate: warning: {warning}");
+
         var s = result.Report.Summary;
         Console.WriteLine(
             $"tamp-migrate: {files.Count} C# file(s), {result.Report.ChangedFiles.Count} file(s) {(dryRun ? "would change" : "changed")}; "
