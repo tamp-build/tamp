@@ -237,7 +237,9 @@ every satellite.
 
 Two read tools let an agent finish what [`tamp migrate nuke`](adr/0021-nuke-to-tamp-migration.md) left marked: resolve
 a marker, call `compile_diagnostics`, call `migration_status`, repeat. The migration is done when no marker is left,
-the compile is `clean`, and parity is `match`, or is `match-with-gaps` and you have checked every caveat by hand.
+the compile is `clean`, and parity is `match`, or you have checked every difference and caveat by hand: a finished
+build that uses components lists their targets as `extra-in-tamp`. The [playbook](nuke-migration/agent-playbook.md)
+says how to read it.
 Neither tool changes a source file.
 
 Both run code from the repository. `compile_diagnostics` builds the build project, which executes the repository's

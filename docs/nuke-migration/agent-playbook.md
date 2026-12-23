@@ -24,7 +24,7 @@ You are finishing a migration that `tamp migrate nuke` started. The rewriter con
 
 If `compile_diagnostics` is missing, your Tamp predates it: use the command line.
 
-`incomplete` and `not-compiled` (exit code 5) are not a pass. Fix the syntax error or the restore first.
+`incomplete` and `not-compiled` (exit code 5) are not a pass. Fix the syntax error or the restore first. `not-run` says nothing about the build: the check itself could not be made, and `notVerified` says why.
 
 ## Phase 1: record what NUKE does
 
@@ -96,7 +96,7 @@ Tamp writes `.tamp/` and `.config/.tamp-tools-restored` when it runs. Add both t
 
 ### Reading parity
 
-`migration_status` parity is evidence, not the goal. **For a build that uses components, a finished migration can report `different`**: component targets were never in NUKE's recorded graph, so `Restore`, `Compile` and `Test` are listed as `extra-in-tamp`, an edge that came from `.Inherit<T>()` is listed as extra, and so is the `Default` target the entry-point marker told you to add. In the same way, `match` is not proof when the result says that some edges or component targets could not be compared. Read `caveats`, and settle each difference against NUKE's own list. Never remove a target or an edge just to make parity say `match`. Without the MCP tools, compare the two lists by hand.
+`migration_status` parity is evidence, not the goal. **For a build that uses components, a finished migration can report `different`**: component targets were never in NUKE's recorded graph, so `Restore`, `Compile` and `Test` are listed as `extra-in-tamp`, an edge that came from `.Inherit<T>()` is listed as extra, and so is the `Default` target the entry-point marker told you to add. `match-with-gaps` is not proof either: no difference was found, but some edges or targets could not be compared, and one that was lost would not show. Read `caveats`, and settle each difference against NUKE's own list. Never remove a target or an edge just to make parity say `match`. Without the MCP tools, compare the two lists by hand.
 
 On a finished build, `tamp migrate nuke --dry-run --verify` says that 0 files would change and lists no markers. It warns while NUKE's own scripts are still there. A file that would change, or a marker, is something of NUKE's you have not settled.
 

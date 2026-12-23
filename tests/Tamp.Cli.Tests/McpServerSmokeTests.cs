@@ -105,7 +105,7 @@ public sealed class McpServerSmokeTests
             Assert.Contains("executes that repository's MSBuild targets, analyzers and source generators", compileDiagnostics, StringComparison.Ordinal);
             var migrationStatus = tools.Single(t => t.Name == "migration_status").Description;
             Assert.Contains("restores, builds and runs the migrated build project", migrationStatus, StringComparison.Ordinal);
-            Assert.Contains("parity is match, or is match-with-gaps and every caveat has been checked", migrationStatus, StringComparison.Ordinal);
+            Assert.Contains("parity is match, or every difference and caveat has been checked by hand", migrationStatus, StringComparison.Ordinal);
 
             // A no-arg call round-trips and returns the catalog JSON.
             var list = await client.CallToolAsync("list_targets",

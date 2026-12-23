@@ -106,7 +106,8 @@ internal sealed class TampMcpToolset
         + "B.After(A), A.TriggeredBy(B) equals B.Triggers(A), and A.DependentFor(B) equals B.DependsOn(A). match means everything "
         + "was compared; match-with-gaps means no difference was found but caveats[] names targets or edges that could not be "
         + "compared, so one of those may be lost. The migration is done when markers.count is 0, compile_diagnostics is clean, and "
-        + "parity is match, or is match-with-gaps and every caveat has been checked by hand.";
+        + "parity is match, or every difference and caveat has been checked by hand: a finished build that uses components "
+        + "reports their targets as extra-in-tamp. Never remove a target or an edge only to reach match.";
 
     [McpServerTool(Name = "compile_diagnostics"), Description(CompileDiagnosticsDescription)]
     public string CompileDiagnostics(
