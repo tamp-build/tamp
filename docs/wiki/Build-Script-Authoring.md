@@ -180,7 +180,7 @@ Built-in resource kinds: `Resource.BuildCache.Dotnet`, `Resource.BuildCache.Yarn
 |---|---|
 | `Idempotent()` | Same inputs → same result; safe to skip if cached. |
 | `InputHash(Func<string>)` | Hash function over inputs (file globs, env vars, parameters). |
-| `Produces(globPattern)` | Declarative outputs. |
+| `Produces(globPattern)` | Declarative outputs: a glob relative to `RootDirectory`, or an absolute path under it (`Artifacts / "*.nupkg"`). Nothing is recorded for an absolute path outside the root; the build warns. |
 | `RunMode(RunMode)` | `Always` (default), `WhenInputsChanged`, or `Manual`. |
 
 ### The work

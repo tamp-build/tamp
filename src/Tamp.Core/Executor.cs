@@ -166,7 +166,7 @@ public sealed class Executor
     /// <summary>Emit a success target.finished with synthesized Outputs (from Produces globs) + InputsHash, plus one artifact.produced per output.</summary>
     private void EmitTargetSuccess(TargetSpec spec, string targetSpanId, TimeSpan elapsed)
     {
-        var outputs = SynthesizeOutputs(spec);
+        var outputs = SynthesizeOutputs(spec, targetSpanId);
         if (outputs is { Count: > 0 })
             foreach (var a in outputs)
                 Emit(BuildEventTypes.ArtifactProduced, spec.Name, NewSpanId(), targetSpanId,
@@ -281,7 +281,12 @@ public sealed class Executor
         var missing = new List<string>();
         foreach (var glob in spec.ProducedGlobs)
         {
-            try { if (TampBuild.RootDirectory.GlobFiles(glob).Count == 0) missing.Add(glob); }
+            try
+            {
+                var root = TampBuild.RootDirectory;
+                if (GlobProduced(glob, root).Count == 0)
+                    missing.Add(ProducedPath.IsOutside(glob, root) ? $"{glob} (outside the repository root, where Tamp does not look)" : glob);
+            }
             catch { missing.Add(glob); }
         }
         return missing;
@@ -294,14 +299,35 @@ public sealed class Executor
         try { return spec.InputHashProducer(); } catch { return null; }
     }
 
+    /// <summary>The files a Produces pattern matches. An absolute pattern under the root is read as root-relative (#280).</summary>
+    private static IReadOnlyList<AbsolutePath> GlobProduced(string glob, AbsolutePath root)
+        => root.GlobFiles(ProducedPath.Normalize(glob, root));
+
+    /// <summary>
+    /// #280: an output outside the repository root is not recorded, because outputs are identified by their
+    /// root-relative path. Say so on the console and the stream; the target itself succeeded.
+    /// </summary>
+    private void WarnProducesOutsideRoot(TargetSpec spec, string targetSpanId, string glob)
+    {
+        var message = $"Produces(\"{glob}\") is outside the repository root, so no output was recorded for it. "
+            + "Tamp records outputs by their path relative to the root: write the file under the root, or remove the declaration.";
+        _log.Warn($"{spec.Name}: {message}");
+        Emit(BuildEventTypes.DiagnosticEmitted, spec.Name, NewSpanId(), targetSpanId,
+            new DiagnosticEmittedPayload { RuleId = "tamp.produces.outside_root", Level = "warning", Message = message });
+    }
+
     /// <summary>Glob the target's Produces patterns (relative to the worktree), hashing each file. Null when the target declares none.</summary>
-    private static IReadOnlyList<ArtifactInfo>? SynthesizeOutputs(TargetSpec spec)
+    private IReadOnlyList<ArtifactInfo>? SynthesizeOutputs(TargetSpec spec, string targetSpanId)
     {
         if (spec.ProducedGlobs.Count == 0) return null;
+        var root = TampBuild.RootDirectory;
         var infos = new List<ArtifactInfo>();
         foreach (var glob in spec.ProducedGlobs)
         {
-            foreach (var file in TampBuild.RootDirectory.GlobFiles(glob))
+            var files = GlobProduced(glob, root);
+            if (files.Count == 0 && ProducedPath.IsOutside(glob, root))
+                WarnProducesOutsideRoot(spec, targetSpanId, glob);
+            foreach (var file in files)
             {
                 if (!file.FileExists()) continue;
                 string? hash = null;
