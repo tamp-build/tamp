@@ -26,7 +26,7 @@ public sealed class LibraryTemplate : IScaffoldTemplate
     internal static string RenderBuildCs(ScaffoldContext ctx)
     {
         var shared = SharedTargets.For(ctx.SettingsStyle);
-        return BuildScaffold.BuildCs(shared, BuildScaffold.ArtifactsAndNupkgPaths, $$"""
+        return BuildScaffold.BuildCs(ctx, shared, BuildScaffold.ArtifactsAndNupkgPaths, $$"""
             {{shared.TestSolution}}
 
             {{shared.Pack}}

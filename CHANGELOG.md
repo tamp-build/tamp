@@ -38,6 +38,18 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
 
   **If you scaffolded one of these templates and have not fixed it by hand**, re-run `tamp init` with the same flags plus `--force` from the new CLI (it overwrites `build/Build.cs` and `build/Build.csproj`), or edit `build/Build.cs`: `.SetOutputDirectory(NupkgOut)` becomes `.SetOutput(NupkgOut)`, `OutputDirectory = NupkgOut` becomes `Output = NupkgOut`, and `Solution.GlobFiles("**/*.Tests.csproj")` becomes `Solution.Projects.Where(p => p.Name.EndsWith(".Tests")).Select(p => p.Path)`.
 
+- **`tamp init` now works in a repository that uses Central Package Management** ([#272](https://github.com/tamp-build/tamp/issues/272)). The scaffolded `build/Build.csproj` failed to restore with NU1008, for every template, so `dotnet tamp` stopped before the first target. The same happened, with other errors, when the repository's `Directory.Build.props` or `.targets` added an analyzer to every project, turned on `TreatWarningsAsErrors` with a strict `AnalysisMode`, or set `LangVersion` or `TargetFrameworks`. The scaffolded project no longer reads `Directory.Build.props`, `Directory.Build.targets` or `Directory.Packages.props`: its package versions are its own. `nuget.config`, `global.json` and `.editorconfig` still apply, and the scaffolded code passes with every .NET analyzer rule set to `error`.
+
+  Nothing changes for a build you already have. **If yours fails with NU1008**, change `<Project Sdk="Microsoft.NET.Sdk">` to `<Project>` and copy the first `<PropertyGroup>` and the two `<Import>` lines from a new scaffold ([what they do](https://github.com/tamp-build/tamp/wiki/Getting-Started#the-build-project-stands-apart-from-your-repos-msbuild-settings)), or re-run `tamp init --force`, which also overwrites `build/Build.cs`. **If you scaffold a new build and relied on it inheriting a setting** from one of the three files, remove the matching `<ImportDirectory…>false</…>` line from `build/Build.csproj`.
+
+- **`tamp init --solution <path>` now uses the path** ([#273](https://github.com/tamp-build/tamp/issues/273)). It was accepted and ignored: `Build.cs` always got a bare `[Solution]`, so in a repository with, say, `a/A.slnx` and `b/B.slnx` the build failed on its first run with "found multiple solution files". `Build.cs` now gets `[Solution("a/A.slnx")]`, relative to the repository root. A path that is not an existing `.slnx` or `.sln` file is an error.
+
+  **`tamp init` without `--solution` now stops with exit code 64 in a repository with several solutions**, and lists them. It used to succeed and leave you a build that failed, or, with several at the root, one that silently took the first. A single `.slnx` at the root still wins, whatever else there is. If a script runs `tamp init` in such a repository, add the flag.
+
+  A build you already have does not change. If it fails with "found multiple solution files", write the path into its `[Solution]` attribute by hand.
+
+  Templates outside this repository can read the path from the new `ScaffoldContext.SolutionAttributePath`.
+
 - **A target pulled in by `Triggers` now runs after the target that triggers it** ([#231](https://github.com/tamp-build/tamp/issues/231)). `Publish.Triggers(Announce)` put `Announce` in the plan but gave it no ordering edge, so the two ran in name order: `Announce` first. `Announce.TriggeredBy(Publish)`, which the docs call the same thing, has always ordered correctly; the two spellings now produce the same plan.
 
   **If you use `Triggers`, check `tamp <target> --plan` after upgrading**: a triggered target whose name sorts before its trigger moves to after it. That is the order the method was documented to give, and the order NUKE gives.
