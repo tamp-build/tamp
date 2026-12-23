@@ -33,7 +33,7 @@ Do this before you edit. Afterwards there is nothing to compare with.
 1. Commit the rewriter's output. `tamp-migration.md` is overwritten by every later run, so the committed copy is the only record of the first one.
 2. In a **separate clone at the commit before the migration**, run NUKE's own `./build.sh --help` and save the target list with its dependencies. Read `Before`, `After` and `Triggers` from the source; the help does not show them. The recorded graph in `tamp-migration.json` does not include targets a component brought in, and those are often most of the build.
 3. In that clone, run every target that is safe (restore, compile, test, coverage, pack) and save the command lines NUKE prints. They are the specification for your plans. NUKE's components add arguments on a CI server, so run test once more with `GITHUB_ACTIONS=true` (or your CI's variable). Save the parameter list too: components bring parameters, such as `IPublish`'s `--nuget-source`, that no marker mentions.
-4. Search the CI files for `build.sh`, `build.cmd` and `nuke`. Write down every target, argument and environment variable they pass. The rewriter does not read CI files; it marks the parameters and secrets whose names change (`injection.parameter-name`, `injection.secret`), and this list tells you which of those CI passes.
+4. Search the CI files for `build.sh`, `build.cmd` and `nuke`. Write down every target, argument and environment variable they pass. The rewriter does not read CI files; it marks the parameters and secrets whose names change (`injection.parameter-name`, `injection.secret`) and the parameters Tamp doesn't bind at all (`injection.parameter-unbound`), and this list tells you which of those CI passes.
 
 If the NUKE build no longer runs, say so in your report and read the graph from the source.
 
@@ -71,12 +71,12 @@ If a setting has no setter in Tamp, pass the MSBuild property with `.SetProperty
 
 ### Traps that compile
 
-The first two can be in code the rewriter recorded as *applied*, with no marker. Search for them in every build. The rest carry a marker, or are mistakes made while resolving one.
+The first two can be in code with no marker. The rewriter marks the second, and the first where the call itself shows a path outside the root; versions up to 1.21.2 marked neither, and no version reads an `#if` branch that isn't active. Search for them in every build. The rest carry a marker, or are mistakes made while resolving one.
 
 | You see | What happens | Write |
 |---|---|---|
 | `.Produces(ArtifactsDirectory / "*.nupkg")` | up to Tamp.Core 1.21.2 an absolute path matches nothing: the target records no outputs. Later versions accept one under the root, and warn about one outside it | nothing on a later version; before that, a glob relative to the root: `.Produces("artifacts/*.nupkg")` |
-| a command and code chained: `.Executes(() => DotNet.Pack(…)).Executes(() => { … })` | all code bodies of a target run **before** any returned plan, whatever order they are written in | one body: `.Executes(() => { ProcessRunner.Run(DotNet.Pack(…)); … })`. Do this only where the order matters: `--dry-run` can no longer show the command |
+| a command and code chained: `.Executes(() => DotNet.Pack(…)).Executes(() => { … })` | all code bodies of a target run **before** any returned plan, whatever order they are written in (marked `target_dsl.executes-order`) | one body: `.Executes(() => { ProcessRunner.Run(DotNet.Pack(…)); … })`. Do this only where the order matters: `--dry-run` can no longer show the command |
 | `DotNet.Build(…);` as a statement in a body | the command never runs (TAMP001) | return the plan, or `ProcessRunner.Run(…)` |
 | `[NuGetPackage("X")]` for a NUKE `PackageDownload` | works only if `X` is a .NET tool package; `ReportGenerator` is not, `dotnet-reportgenerator-globaltool` is | the tool package, with `ExecutableName` if the command has another name (the build project's marker names it where it is known) |
 | `.DependsOn(((ICompile)this).Compile)`, `.DependsOn(From<IPack>().Pack)`, or a local holding a target (also `Before`, `After`, `Triggers`, `TriggeredBy`) | every run stops at start-up: "expects a simple target reference". The rewriter converts or marks these; don't write new ones | `.DependsOn(nameof(ICompile.Compile))` |

@@ -46,9 +46,9 @@ internal sealed class ErrorAttributor
     private static readonly Regex Marker = new(
         NukeMigrator.MarkerPrefix + @"\((?<id>[^)\s]+)\)", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(2));
 
-    // Markers about what a member is called from outside the build. The code under one is right as it stands, so
-    // no compiler error is ever its doing.
-    private static readonly HashSet<string> AboutNoCode = new(StringComparer.Ordinal) { "injection.parameter-name" };
+    // Markers about what happens when the build runs (what a parameter is called, the order of a target's bodies).
+    // The code under one compiles as it stands, so no compiler error is ever its doing.
+    private static readonly HashSet<string> AboutNoCode = new(StringComparer.Ordinal) { "injection.parameter-name", "injection.parameter-unbound", "target_dsl.executes-order", "target_dsl.produces-outside-root" };
 
     private static readonly CSharpParseOptions ParseOptions = new(LanguageVersion.Latest);
 

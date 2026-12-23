@@ -66,7 +66,7 @@ public sealed partial class MigratorTests
     public void Several_Component_Targets_In_A_Fluent_Chain_Keep_Their_Layout()
     {
         var (output, report) = Run(NukeHeader
-            + "    Target B => _ => _\n        .DependsOn<IFoo>(x => x.One, y => y.Two)\n        .After<IFoo>((x) => x.One)\n        .DependsOn(A)\n        .Executes(() => { });\n    interface IFoo { Target One { get; } Target Two { get; } }\n}\n");
+            + "    Target A => _ => _;\n    Target B => _ => _\n        .DependsOn<IFoo>(x => x.One, y => y.Two)\n        .After<IFoo>((x) => x.One)\n        .DependsOn(A)\n        .Executes(() => { });\n    interface IFoo { Target One { get; } Target Two { get; } }\n}\n");
 
         Assert.Contains(
             "    Target B => _ => _\n        .DependsOn(nameof(IFoo.One), nameof(IFoo.Two))\n        .After(nameof(IFoo.One))\n        .DependsOn(A)\n        .Executes(() => { });\n",

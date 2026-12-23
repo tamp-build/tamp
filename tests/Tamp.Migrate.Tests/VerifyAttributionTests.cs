@@ -581,21 +581,27 @@ public sealed class VerifyAttributionTests
     // ------------------------------------------------------------------ helpers
 
     /// <summary>
-    /// A renamed parameter's marker (#282) is about what CI passes. The code under it compiles as it stands, so an
+    /// These markers are about what happens when the build runs (#282, #280). The code under it compiles as it stands, so an
     /// error there has another cause, and stays unflagged.
     /// </summary>
-    [Fact]
-    public void A_Parameter_Name_Marker_Claims_No_Error()
+    [Theory]
+    [InlineData("injection.parameter-name")]
+    [InlineData("injection.parameter-unbound")]
+    [InlineData("target_dsl.executes-order")]
+    [InlineData("target_dsl.produces-outside-root")]
+    public void A_Marker_About_The_Run_Claims_No_Error(string rule)
     {
         var source = Lines(
             "class Build",
             "{",
-            "    // TAMP-MIGRATE(injection.parameter-name): NUKE's --nuget-source is --nu-get-source in Tamp.",
+            $"    // TAMP-MIGRATE({rule}): text.",
             "    [Parameter] readonly Missing NuGetSource;",
             "    object Use => NuGetSource;",
+            $"    // TAMP-MIGRATE({rule}): text.",
+            "    Target A => _ => _.Produces(Gone).Executes(() => Gone2());",
             "}");
 
-        var errors = Attribute(source, Error(source, "Missing", "CS0246"), Error(source, "NuGetSource", "CS0103", occurrence: 2));
+        var errors = Attribute(source, Error(source, "Missing", "CS0246"), Error(source, "NuGetSource", "CS0103", occurrence: 2), Error(source, "Gone", "CS0103"), Error(source, "Gone2", "CS0103"));
 
         Assert.All(errors, e => Assert.Null(e.FlaggedBy));
     }

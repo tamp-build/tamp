@@ -46,9 +46,9 @@ public sealed partial class MigratorTests
         { "paths.touch", "    void T(AbsolutePath f) => f.TouchFile();\n", "    void T(AbsolutePath f) => f.Touch();\n" },
         { "paths.read-write", "    void R(AbsolutePath f) => f.WriteAllText(f.ReadAllText());\n", "    void R(AbsolutePath f) => f.WriteAllText(f.ReadAllText());\n" },
         { "target_dsl.target", "    Target A => _ => _;\n", "    Target A => _ => _;\n" },
-        { "target_dsl.depends-on", "    Target B => _ => _.DependsOn(A);\n", "    Target B => _ => _.DependsOn(A);\n" },
-        { "target_dsl.ordering", "    Target B => _ => _.Before(A).After(C);\n", "    Target B => _ => _.Before(A).After(C);\n" },
-        { "target_dsl.triggers", "    Target B => _ => _.Triggers(A).TriggeredBy(C);\n", "    Target B => _ => _.Triggers(A).TriggeredBy(C);\n" },
+        { "target_dsl.depends-on", "    Target A => _ => _;\n    Target B => _ => _.DependsOn(A);\n", "    Target A => _ => _;\n    Target B => _ => _.DependsOn(A);\n" },
+        { "target_dsl.ordering", "    Target A => _ => _;\n    Target C => _ => _;\n    Target B => _ => _.Before(A).After(C);\n", "    Target A => _ => _;\n    Target C => _ => _;\n    Target B => _ => _.Before(A).After(C);\n" },
+        { "target_dsl.triggers", "    Target A => _ => _;\n    Target C => _ => _;\n    Target B => _ => _.Triggers(A).TriggeredBy(C);\n", "    Target A => _ => _;\n    Target C => _ => _;\n    Target B => _ => _.Triggers(A).TriggeredBy(C);\n" },
         { "target_dsl.executes", "    Target B => _ => _.Executes(() => { });\n", "    Target B => _ => _.Executes(() => { });\n" },
         { "target_dsl.description", "    Target B => _ => _.Description(\"b\");\n", "    Target B => _ => _.Description(\"b\");\n" },
         { "target_dsl.produces", "    Target B => _ => _.Produces(RootDirectory / \"*.nupkg\");\n", "    Target B => _ => _.Produces(RootDirectory / \"*.nupkg\");\n" },
@@ -249,8 +249,8 @@ public sealed partial class MigratorTests
         // that every components rule fires.
         var marked = Mapping.Rules
             .Where(r => r.Tier != Tier.Auto && r.MatchKind is not ("using" or "file" or "component_member")
-                && r.Handler is not ("configuration-class" or "component-bodies" or "component-contracts" or "secret-field" or "parameter-name")
-                && r.Id != "components.unshipped") // markers that say more than the rule's text: MigratorTests.Advice
+                && r.Handler is not ("configuration-class" or "component-bodies" or "component-contracts" or "secret-field" or "parameter-name" or "parameter-unbound" or "executes-order" or "produces-outside-root")
+                && r.Id != "components.unshipped") // markers that say more than the rule's text, or depend on more than the name: MigratorTests.Advice and .Bodies
             .Select(r => r.Id);
         Assert.Empty(marked.Except(covered));
     }

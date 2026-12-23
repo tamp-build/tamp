@@ -63,8 +63,9 @@ public sealed class NukeMigrator
         ("base_type", "rename" or "keep", _) => true,
         ("base_type", "handler", "configuration-class" or "component-bodies" or "component-contracts") => true,
         ("attribute", null or "keep" or "rename", _) => true,
-        ("attribute", "handler", "secret-field" or "from-path" or "parameter-name") => true,
+        ("attribute", "handler", "secret-field" or "from-path" or "parameter-name" or "parameter-unbound") => true,
         ("invocation", null or "keep" or "rename" or "template", _) => true,
+        ("invocation", "handler", "executes-order" or "produces-outside-root") => true,
         ("generic_invocation", null, _) => true,
         ("generic_invocation", "handler", "component-target") => true,
         ("identifier", null or "keep" or "rename", _) => true,
@@ -276,27 +277,27 @@ internal sealed class BuildIndex
     /// <summary>Every identifier any build file writes: what a rule's <c>build_names</c> is checked against.</summary>
     public required HashSet<string> Identifiers { get; init; }
 
-    /// <summary>The files that are still NUKE's (<see cref="IsMigrated(SyntaxTree)"/>), and those that name Tamp.</summary>
-    public required HashSet<SyntaxTree> NukeTrees { get; init; }
-
-    public required HashSet<SyntaxTree> TampTrees { get; init; }
-
-    /// <summary>Names of the members and parameters the build declares.</summary>
-    public required HashSet<string> DeclaredMembers { get; init; }
+    /// <summary>
+    /// The build has been through a migration: a file names Tamp, and nothing of NUKE's is left in any file but
+    /// usings a marker is on. Decided for the whole build, because one file can get NUKE from another (a global
+    /// using, the other part of a partial class).
+    /// </summary>
+    public required bool Migrated { get; init; }
 
     /// <summary>
-    /// The file is one a migration has been through: it, or the build when it says neither, names Tamp and nothing
-    /// of NUKE's is left in it but a using a marker is on.
+    /// The build's files as a compilation without references. It resolves nothing of NUKE's, and what it does
+    /// resolve, by C#'s own scoping, is what the build declares.
     /// </summary>
-    public bool IsMigrated(SyntaxTree tree) =>
-        !NukeTrees.Contains(tree) && (TampTrees.Contains(tree) || Migrated);
+    public required CSharpCompilation Declarations { get; init; }
 
-    /// <summary>The whole build has been through a migration.</summary>
-    public bool Migrated => NukeTrees.Count == 0 && TampTrees.Count > 0;
+    /// <summary>The methods and local functions the build declares, by name.</summary>
+    public required Dictionary<string, List<DeclaredMethod>> Methods { get; init; }
 
-    /// <summary>The build declares a type (an attribute, by either name) or a member of this name.</summary>
-    public bool DeclaresName(string name) =>
-        DeclaredMembers.Contains(name) || DeclaredTypes.Contains(name) || DeclaredTypes.Contains(name + "Attribute");
+    /// <summary>Names of the attribute types the build declares, without <c>Attribute</c>.</summary>
+    public required HashSet<string> DeclaredAttributes { get; init; }
+
+    /// <summary>Simple names in the base lists of the build's classes.</summary>
+    public required HashSet<string> BaseNames { get; init; }
 
     // `NukeBuild` in a base list, or a using of a Nuke namespace that no marker is on.
     private static bool NamesNuke(SyntaxNode root, MigrationMapping mapping)
@@ -310,10 +311,11 @@ internal sealed class BuildIndex
         });
     }
 
-    private static bool NamesTamp(SyntaxNode root) => root.DescendantNodes().Any(n => n switch
+    // `TampBuild` in a base list, or a using of a Tamp namespace that isn't one the build itself declares.
+    private static bool NamesTamp(SyntaxNode root, HashSet<string> namespaces) => root.DescendantNodes().Any(n => n switch
     {
         SimpleBaseTypeSyntax b => ComponentSyntax.SimpleName(b.Type) == nameof(TampBuild),
-        UsingDirectiveSyntax { Name: { } name } => In(name, "Tamp"),
+        UsingDirectiveSyntax { Name: { } name } => In(name, "Tamp") && !namespaces.Contains(Syntax.WithoutGlobal(name.ToString())),
         _ => false,
     });
 
@@ -332,7 +334,10 @@ internal sealed class BuildIndex
         var globalImports = new HashSet<string>(StringComparer.Ordinal);
         var globalAliases = new HashSet<string>(StringComparer.Ordinal);
         var identifiers = new HashSet<string>(StringComparer.Ordinal);
-        var members = new HashSet<string>(StringComparer.Ordinal);
+        var methods = new Dictionary<string, List<DeclaredMethod>>(StringComparer.Ordinal);
+        var attributes = new HashSet<string>(StringComparer.Ordinal);
+        var baseNames = new HashSet<string>(StringComparer.Ordinal);
+        var namespaces = new HashSet<string>(StringComparer.Ordinal);
 
         foreach (var root in trees.Select(t => t.GetRoot()))
         {
@@ -341,12 +346,17 @@ internal sealed class BuildIndex
             {
                 switch (node)
                 {
-                    case BaseTypeDeclarationSyntax type: declared.Add(type.Identifier.Text); break;
-                    case MethodDeclarationSyntax method: members.Add(method.Identifier.Text); break;
-                    case LocalFunctionStatementSyntax function: members.Add(function.Identifier.Text); break;
-                    case PropertyDeclarationSyntax property: members.Add(property.Identifier.Text); break;
-                    case VariableDeclaratorSyntax variable: members.Add(variable.Identifier.Text); break;
-                    case ParameterSyntax parameter: members.Add(parameter.Identifier.Text); break;
+                    case BaseTypeDeclarationSyntax type:
+                        declared.Add(type.Identifier.Text);
+                        if (type is not ClassDeclarationSyntax) break;
+                        var bases = type.BaseList?.Types.Select(b => ComponentSyntax.SimpleName(b.Type)).OfType<string>().ToList() ?? [];
+                        baseNames.UnionWith(bases);
+                        if (type.Identifier.Text.EndsWith("Attribute", StringComparison.Ordinal)) attributes.Add(type.Identifier.Text[..^"Attribute".Length]);
+                        if (bases.Any(b => b.EndsWith("Attribute", StringComparison.Ordinal))) attributes.Add(type.Identifier.Text);
+                        break;
+                    case BaseNamespaceDeclarationSyntax ns: namespaces.Add(ns.Name.ToString()); break;
+                    case MethodDeclarationSyntax method: Method(method.Identifier.Text, method.ReturnType, method.ParameterList); break;
+                    case LocalFunctionStatementSyntax function: Method(function.Identifier.Text, function.ReturnType, function.ParameterList); break;
                     case DelegateDeclarationSyntax @delegate: declared.Add(@delegate.Identifier.Text); break;
                     case UsingDirectiveSyntax { GlobalKeyword.RawKind: not 0, Alias: { } alias }: globalAliases.Add(alias.Name.Identifier.Text); break;
                     case UsingDirectiveSyntax { GlobalKeyword.RawKind: not 0, StaticKeyword.RawKind: 0, Name: { } name }: globalImports.Add(Syntax.WithoutGlobal(name.ToString())); break;
@@ -379,13 +389,22 @@ internal sealed class BuildIndex
             ToolFields = fields,
             TemplateConfiguration = templateConfiguration,
             Components = ComponentIndex.Create(mapping, trees),
-            NukeTrees = trees.Where(t => NamesNuke(t.GetRoot(), mapping)).ToHashSet(),
-            TampTrees = trees.Where(t => NamesTamp(t.GetRoot())).ToHashSet(),
-            DeclaredMembers = members,
+            Migrated = !trees.Any(t => NamesNuke(t.GetRoot(), mapping)) && trees.Any(t => NamesTamp(t.GetRoot(), namespaces)),
+            Declarations = CSharpCompilation.Create("Declarations", trees, options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary)),
+            Methods = methods, DeclaredAttributes = attributes, BaseNames = baseNames,
             DeclaredTypes = declared, GlobalImports = globalImports, GlobalAliases = globalAliases, Identifiers = identifiers,
         };
+
+        void Method(string name, TypeSyntax returns, ParameterListSyntax parameters)
+        {
+            if (!methods.TryGetValue(name, out var list)) methods[name] = list = [];
+            list.Add(new DeclaredMethod(returns, parameters.Parameters, parameters.Parameters.FirstOrDefault()?.Modifiers.Any(SyntaxKind.ThisKeyword) == true));
+        }
     }
 }
+
+/// <summary>A method the build declares, as written.</summary>
+internal sealed record DeclaredMethod(TypeSyntax Returns, SeparatedSyntaxList<ParameterSyntax> Parameters, bool IsExtension);
 
 /// <summary>A target property; <see cref="Root"/> is the <c>_</c> its fluent chain starts from.</summary>
 internal sealed record TargetInfo(ExpressionSyntax Root, bool AlreadyDefault);

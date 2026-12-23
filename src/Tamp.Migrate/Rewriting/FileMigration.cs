@@ -113,6 +113,7 @@ internal sealed partial class FileMigration
             .Distinct()
             .ToList();
 
+        _families = staticFamilies;
         foreach (var node in Root.DescendantNodes())
         {
             switch (node)
@@ -132,6 +133,7 @@ internal sealed partial class FileMigration
                 case TypeConstraintSyntax c: TypeConstraint(c); break;
             }
         }
+        ExecutesOrder();
         AnalyseComponents();
         DropSuperseded();
     }
@@ -186,6 +188,12 @@ internal sealed partial class FileMigration
         // A [Parameter] next to [Secret] is consumed by the secret-field handler.
         if (name == "Parameter" && siblings.Contains("Secret")) return;
 
+        if (Rules("attribute").FirstOrDefault(r => r.Handler == "parameter-unbound" && r.Names.Contains(name)) is { } binding && ParameterUnbound(a, member, binding) is { } unbound)
+        {
+            Mark(a, binding.Id, Outcome.Manual, unbound);
+            return;
+        }
+
         // What a parameter is called from outside is a site of its own when it changes: the attribute compiles as
         // written, so "applied" would be the last anyone hears of it.
         if (Rules("attribute").FirstOrDefault(r => r.Handler == "parameter-name" && r.Names.Contains(name)) is { } naming && ParameterRenamed(a, naming) is { } renamed)
@@ -198,7 +206,7 @@ internal sealed partial class FileMigration
         {
             switch (rule.RewriteKind, rule.Handler)
             {
-                case ("handler", "parameter-name"):
+                case ("handler", "parameter-name" or "parameter-unbound"):
                     break;
                 case ("keep", _):
                     Resolve(a, rule); // auto: applied; assisted (valid as written, but check): marker
@@ -288,7 +296,8 @@ internal sealed partial class FileMigration
             if (generic.Count > 0) return;
         }
 
-        if (typeArguments is null && EdgeTarget(inv, name)) return;
+        if (typeArguments is null && (EdgeTarget(inv, name) || ProducesOutside(inv))) return;
+        if (name == "Executes" && IsDefinition(receiver)) _executes.Add(inv);
 
         foreach (var rule in Rules("invocation").Where(r => r.Names.Contains(name) && IsNukes(inv, r, name)))
         {
@@ -326,6 +335,8 @@ internal sealed partial class FileMigration
                     });
                     Resolve(inv, rule);
                     break;
+                case "handler":
+                    break; // EdgeTarget's neighbours: ProducesOutside, ExecutesOrder
                 default:
                     Resolve(inv, rule, rewritten: false);
                     break;
@@ -574,14 +585,30 @@ internal sealed partial class FileMigration
     }
 
     // Whether a rule that goes by a name is looking at NUKE's construct. In a build that is still NUKE's it always
-    // is. In a migrated one (no NUKE base class or using left) the name no longer says so where the construct is
-    // Tamp's as well (a rule with `also_tamp`: `Requires(() => X != null)`, `[GitRepository]`), or where the build
-    // declares the name itself (its own `InvokedTargets` parameter, its own `ReportSummary()`): what decides is
-    // whether the marker is still there. Taking it off is how a person says it is settled (#282).
+    // is. In a migrated one the name no longer says so where the construct is Tamp's as well (a rule with
+    // `also_tamp`: `Requires(() => X != null)`, `[GitRepository]`), or where this very name is bound to something the
+    // build declares (its own `InvokedTargets` parameter, its own `ReportSummary()`): what decides is whether the
+    // marker is still there. Taking it off is how a person says it is settled (#282).
     private bool IsNukes(SyntaxNode node, MappingRule rule, string name) =>
-        !_build.IsMigrated(Tree)
-        || !(rule.AlsoTamp || (rule.MatchKind != "member" && _build.DeclaresName(name)))
-        || IsMarked(node, rule.Id);
+        !_build.Migrated || IsMarked(node, rule.Id) || !(rule.AlsoTamp || IsBuildsOwn(node, name));
+
+    // A field `GitVersion` doesn't make `[GitVersion]` the build's own: an attribute is bound to a type, a type
+    // reference too, and a call to a method.
+    private bool IsBuildsOwn(SyntaxNode node, string name)
+    {
+        switch (node)
+        {
+            case AttributeSyntax: return _build.DeclaredAttributes.Contains(name);
+            case InvocationExpressionSyntax { Expression: SimpleNameSyntax called }: return !Model.LookupSymbols(called.SpanStart, name: name).IsEmpty;
+            case InvocationExpressionSyntax inv:
+                return _build.Methods.TryGetValue(name, out var methods) && (methods.Any(m => m.IsExtension) || !IsDefinition(Syntax.Receiver(inv)));
+            case IdentifierNameSyntax id:
+                return SyntaxFacts.IsInTypeOnlyContext(id)
+                    ? !Model.LookupNamespacesAndTypes(id.SpanStart, name: name).IsEmpty
+                    : !Model.LookupSymbols(id.SpanStart, name: name).IsEmpty;
+            default: return false;
+        }
+    }
 
     private static bool IsMarked(SyntaxNode node, string id) =>
         Anchor(node).GetLeadingTrivia().ToFullString().Contains($"{NukeMigrator.MarkerPrefix}({id})", StringComparison.Ordinal);
@@ -793,14 +820,47 @@ internal sealed partial class FileMigration
                 return lists.Count > 0 ? result : result.WithLeadingTrivia(leading);
             });
         }
+        if (Unbound(field) is { } why) names = $" Tamp doesn't bind it here, because {why}: move it to the build class as an instance field.{names}";
         Mark(field, rule.Id, needsType || hasParameter ? Outcome.Assisted : Outcome.Manual, rule.Marker + names);
+    }
+
+    // The marker for a parameter Tamp doesn't bind at all; null for one it does.
+    private string? ParameterUnbound(AttributeSyntax a, MemberDeclarationSyntax? member, MappingRule rule)
+    {
+        if (_build.Migrated && !IsMarked(a, rule.Id)) return null;
+        if (member is null || Unbound(member) is not { } why) return null;
+        var text = new System.Text.StringBuilder($"Not bound, because {why}. {rule.Marker}");
+        foreach (var name in DeclaredNames(member))
+        {
+            if (Names(a, name, out _) is not { } names) continue;
+            text.Append(System.Globalization.CultureInfo.InvariantCulture, $" NUKE's names for {name} were --{names.NukeSwitch} and {names.NukeVariable}");
+            text.Append(names.Differ ? $": keep them on the new member with [Parameter(..., Name = \"{names.NukeSwitch}\", EnvironmentVariable = \"{names.NukeVariable}\")]." : ", and are Tamp's for a member of that name.");
+        }
+        return text.ToString();
+    }
+
+    // Why Tamp doesn't see an injected member; null when it does. ParameterBinder and SecretBinder take the instance
+    // fields and the properties with a setter, private ones included, that reflection finds on the build class: it
+    // finds neither an interface's members, nor what is private in a base class.
+    private string? Unbound(MemberDeclarationSyntax member)
+    {
+        if (member.Parent is InterfaceDeclarationSyntax) return "it is a member of an interface, and Tamp looks at the build class only";
+        if (member.Modifiers.Any(m => m.IsKind(SyntaxKind.StaticKeyword) || m.IsKind(SyntaxKind.ConstKeyword))) return "it is static";
+        var property = member as PropertyDeclarationSyntax;
+        if (property?.ExplicitInterfaceSpecifier is not null) return "it is an explicit interface implementation";
+        var setter = property?.AccessorList?.Accessors.FirstOrDefault(x => x.Keyword.IsKind(SyntaxKind.SetKeyword) || x.Keyword.IsKind(SyntaxKind.InitKeyword));
+        if (property is not null && setter is null) return "it has no setter";
+        if (member.Parent is not ClassDeclarationSyntax type || !(type.Modifiers.Any(SyntaxKind.AbstractKeyword) || _build.BaseNames.Contains(type.Identifier.Text))) return null;
+        if (!member.Modifiers.Any(m => m.IsKind(SyntaxKind.PublicKeyword) || m.IsKind(SyntaxKind.ProtectedKeyword) || m.IsKind(SyntaxKind.InternalKeyword)))
+            return "it is private in a base class, where Tamp doesn't see it from the build class";
+        return setter?.Modifiers is [var only] && only.IsKind(SyntaxKind.PrivateKeyword) ? "its setter is private in a base class, where Tamp doesn't see it from the build class" : null;
     }
 
     // The marker for a parameter Tamp reads under another name than NUKE did; null when the names are the same, or
     // are settled: EnvironmentVariable is Tamp's own property, and in a migrated build the marker decides.
     private string? ParameterRenamed(AttributeSyntax a, MappingRule rule)
     {
-        if (_build.IsMigrated(Tree) && !IsMarked(a, rule.Id)) return null;
+        if (_build.Migrated && !IsMarked(a, rule.Id)) return null;
         if (ParameterNames.Argument(a, "EnvironmentVariable").Set && !IsMarked(a, rule.Id)) return null;
         var lines = new List<string>();
         foreach (var member in DeclaredNames(a.FirstAncestorOrSelf<MemberDeclarationSyntax>()))

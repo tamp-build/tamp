@@ -96,6 +96,80 @@ public sealed partial class MigratorTests
         }
     }
 
+    // ------------------------------------------------------------------ parameters Tamp doesn't bind
+
+    [Theory]
+    [InlineData("interface IHaz { [Parameter] string NuGetFeed => null; }", "it is a member of an interface")]
+    [InlineData("class Build : NukeBuild { [Parameter] string NuGetFeed { get; } }", "it has no setter")]
+    [InlineData("class Build : NukeBuild { [Parameter] string NuGetFeed => null; }", "it has no setter")]
+    [InlineData("class Build : NukeBuild { [Parameter] static string NuGetFeed; }", "it is static")]
+    [InlineData("class Build : NukeBuild { [Parameter] static string NuGetFeed { get; set; } }", "it is static")]
+    [InlineData("abstract class Common : NukeBuild { [Parameter] readonly string NuGetFeed; }", "it is private in a base class")]
+    [InlineData("class Common : NukeBuild { [Parameter] string NuGetFeed { get; set; } } class Build : Common { }", "it is private in a base class")]
+    [InlineData("abstract class Common : NukeBuild { [Parameter] public string NuGetFeed { get; private set; } }", "its setter is private in a base class")]
+    public void A_Parameter_Tamp_Does_Not_Bind_Is_Marked_As_Such(string code, string why)
+    {
+        var (output, report) = Run("using Nuke.Common;\n\n" + code + "\n");
+
+        var site = Assert.Single(report.Sites, s => s.RuleId.StartsWith("injection.parameter", StringComparison.Ordinal));
+        Assert.Equal(("injection.parameter-unbound", Outcome.Manual), (site.RuleId, site.Outcome));
+        Assert.StartsWith("Not bound, because " + why, site.Marker, StringComparison.Ordinal);
+        Assert.Contains(Mapping.Rule("injection.parameter-unbound").Marker!, site.Marker, StringComparison.Ordinal);
+        Assert.Contains("Name = \"nuget-feed\", EnvironmentVariable = \"NUGET_FEED\"", site.Marker, StringComparison.Ordinal);
+        Assert.DoesNotContain("nu-get-feed", output, StringComparison.Ordinal); // a name Tamp never reads
+        Assert.Equal(output, Run(output).Output);
+        Assert.Empty(Run(WithoutMarkers(output)).Report.Markers);
+    }
+
+    [Theory]
+    [InlineData("class Build : NukeBuild { [Parameter] readonly string SkipTests; }")]
+    [InlineData("class Build : NukeBuild { [Parameter] public string SkipTests { get; private set; } }")]
+    [InlineData("class Build : NukeBuild { [Parameter] string SkipTests { get; init; } }")]
+    [InlineData("abstract class Common : NukeBuild { [Parameter] protected readonly string SkipTests; }")]
+    [InlineData("abstract class Common : NukeBuild { [Parameter] public string SkipTests { get; set; } }")]
+    public void A_Parameter_Tamp_Binds_Is_Not(string code) => Assert.Empty(Run("using Nuke.Common;\n\n" + code + "\n").Report.Markers);
+
+    private interface IFeeds { [Parameter] string? OnInterface => null; }
+
+    private abstract class BaseWithParameters : TampBuild
+    {
+        [Parameter] private readonly string? PrivateBaseField = null;
+        [Parameter] protected readonly string? ProtectedBaseField = null;
+        [Parameter] public string? BasePrivateSetter { get; private set; }
+        [Parameter] public string? BaseSetter { get; set; }
+        public string? Private => PrivateBaseField;
+    }
+
+    private sealed class EveryKind : BaseWithParameters, IFeeds
+    {
+        [Parameter] public static string? Static { get; set; }
+        [Parameter] public string? GetOnly { get; }
+        [Parameter] public string? PrivateSetter { get; private set; }
+        [Parameter] public string? Init { get; init; }
+        [Parameter] private readonly string? PrivateField = null;
+        public string? Base => ProtectedBaseField;
+        public string? Own => PrivateField;
+    }
+
+    // The two theories above, answered by Tamp's binder.
+    [Fact]
+    public void What_Is_Marked_As_Not_Bound_Is_What_Tamp_Does_Not_Bind()
+    {
+        var build = new EveryKind();
+        ParameterBinder.Bind(build, [], _ => "x");
+
+        Assert.All([build.PrivateSetter, build.Init, build.Own, build.Base, build.BaseSetter], v => Assert.Equal("x", v));
+        Assert.All([EveryKind.Static, build.GetOnly, build.Private, build.BasePrivateSetter, ((IFeeds)build).OnInterface], Assert.Null);
+    }
+
+    [Fact]
+    public void A_Secret_Tamp_Does_Not_Bind_Says_So()
+    {
+        var (_, report) = Run(NukeHeader + "    [Parameter] [Secret] static readonly string Token;\n}\n");
+        Assert.Contains("Tamp doesn't bind it here, because it is static: move it to the build class as an instance field.",
+            Assert.Single(report.Sites, s => s.RuleId == "injection.secret").Marker, StringComparison.Ordinal);
+    }
+
     // ------------------------------------------------------------------ secrets
 
     [Fact]
@@ -182,16 +256,73 @@ public sealed partial class MigratorTests
         Assert.Contains(report.Markers, m => m.RuleId == "boilerplate.target-lists");
     }
 
-    // One file finished by hand, another still NUKE's: each is read for what it is.
-    [Fact]
-    public void A_Half_Migrated_Build_Is_Judged_File_By_File()
+    // One file can get NUKE from another, so a `using Tamp.*` in it (a vendor's namespace here) says nothing.
+    [Theory]
+    [InlineData("using Tamp;\n")]
+    [InlineData("using Tamp.Acme;\n")]
+    public void Any_File_That_Is_Still_Nukes_Makes_It_A_Nuke_Build(string import)
     {
-        var nuke = "using Nuke.Common;\n\npartial class Build : NukeBuild\n{\n    Target A => _ => _.Requires(() => Repository);\n}\n";
-        var tamp = "using Tamp;\n\npartial class Build\n{\n    [GitRepository] readonly GitRepository Repository;\n}\n";
-        var result = new NukeMigrator(Mapping).Migrate([new SourceFile("build/Build.cs", nuke), new SourceFile("build/Build.Git.cs", tamp)]);
+        var git = import + "\npartial class Build\n{\n    [GitRepository] readonly GitRepository Repository;\n    Target B => _ => _.Requires(() => Repository);\n}\n";
+        var result = new NukeMigrator(Mapping).Migrate(
+        [
+            new SourceFile("build/Build.cs", "partial class Build : NukeBuild\n{\n}\n"),
+            new SourceFile("build/Usings.cs", "global using Nuke.Common;\n"),
+            new SourceFile("build/Build.Git.cs", git),
+        ]);
 
-        Assert.Contains("TAMP-MIGRATE(target_dsl.requires)", result.Files[0].Text, StringComparison.Ordinal);
-        Assert.Equal(tamp, result.Files[1].Text);
+        var output = result.Files.Single(f => f.Path == "build/Build.Git.cs").Text;
+        Assert.Contains("TAMP-MIGRATE(injection.git-repository)", output, StringComparison.Ordinal);
+        Assert.Contains("TAMP-MIGRATE(target_dsl.requires)", output, StringComparison.Ordinal);
+    }
+
+    // NUKE only through the project's <Using> items: no file names it, and none names Tamp but a namespace of the
+    // build's own.
+    [Fact]
+    public void A_Namespace_The_Build_Declares_Is_No_Evidence_Of_Tamp()
+    {
+        var build = "using Tamp.Acme;\n\nnamespace Tamp.Acme { class Thing { } }\n\nclass Build : Common\n{\n    [GitRepository] readonly GitRepository Repository;\n}\n";
+        Assert.Contains("TAMP-MIGRATE(injection.git-repository)", Run(build).Output, StringComparison.Ordinal);
+    }
+
+    // A using the migration left under a marker is not a sign that the build is still NUKE's.
+    [Fact]
+    public void A_Marked_Nuke_Using_Does_Not_Bring_Settled_Markers_Back()
+    {
+        var (first, _) = Run("using Nuke.Common;\nusing Nuke.Common.Tools.Unheard;\n\nclass Build : NukeBuild\n{\n    [GitRepository] readonly GitRepository Repository;\n}\n");
+        Assert.Contains("using Nuke.Common.Tools.Unheard;", first, StringComparison.Ordinal);
+        var settled = string.Join("\n", first.Split('\n').Where(l => !l.Contains("(injection.git-repository)", StringComparison.Ordinal)));
+        Assert.NotEqual(first, settled);
+
+        Assert.Equal(settled, Run(settled).Output);
+    }
+
+    // A person deleted every marker and NUKE using, and resolved nothing: a field, a target or a property that is
+    // spelled like NUKE's attribute, type or method doesn't make that the build's own.
+    [Theory]
+    [InlineData("    [GitVersion] readonly GitVersion GitVersion;\n", "injection.gitversion")]
+    [InlineData("    bool Packing => InvokedTargets.Contains(Pack);\n    void M(string[] InvokedTargets) { }\n", "boilerplate.target-lists")]
+    [InlineData("    Target B => _ => _.ProceedAfterFailure();\n    void ProceedAfterFailure() { }\n", "target_dsl.proceed-after-failure")]
+    public void A_Namesake_Does_Not_Hide_Nukes_Construct(string members, string rule)
+    {
+        var (output, report) = Run(TampHeader + members + "}\n");
+        Assert.Contains(report.Markers, m => m.RuleId == rule);
+        Assert.Equal(output, Run(output).Output);
+    }
+
+    [Fact]
+    public void A_Field_Does_Not_Hide_Nukes_Attribute_On_The_Class()
+    {
+        var (_, report) = Run("using Tamp;\n\n[GitHubActions(\"ci\")]\nclass Build : TampBuild\n{\n    readonly string GitHubActions;\n}\n");
+        Assert.Contains(report.Markers, m => m.RuleId == "boilerplate.ci-generation");
+    }
+
+    [Fact]
+    public void An_Attribute_Type_Of_The_Builds_Own_Is_Left_Alone()
+    {
+        const string build = "using Tamp;\n\nclass GitVersionAttribute : System.Attribute { }\n\nclass Build : TampBuild\n{\n    [GitVersion] readonly string Version;\n}\n";
+        var (output, report) = Run(build);
+        Assert.Equal(build, output);
+        Assert.Empty(report.Markers);
     }
 
     // ------------------------------------------------------------------ components Tamp doesn't ship

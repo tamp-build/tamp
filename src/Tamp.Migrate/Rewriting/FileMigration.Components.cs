@@ -527,6 +527,7 @@ internal sealed class ComponentIndex
     private readonly Dictionary<TypeDeclarationSyntax, BuildType> _byPart = [];
     private readonly Dictionary<SyntaxTree, HashSet<string>> _aliases = [];
     private readonly HashSet<SyntaxTree> _importing = [];
+    private readonly Dictionary<(SyntaxTree? File, string Alias), TypeSyntax> _typeAliases = [];
     private readonly Dictionary<TypeDeclarationSyntax, TypePlan> _plans = [];
     private readonly Dictionary<MemberDeclarationSyntax, Supply> _mismatches = [];
     private bool _importedGlobally;
@@ -577,6 +578,8 @@ internal sealed class ComponentIndex
             var aliases = index._aliases[root.SyntaxTree] = new HashSet<string>(StringComparer.Ordinal);
             foreach (var u in root.DescendantNodes(n => n is not TypeDeclarationSyntax).OfType<UsingDirectiveSyntax>())
             {
+                if (u is { Alias: { } alias, Name: { } aliased } && !index.IsComponentsNamespace(aliased.ToString()))
+                    index._typeAliases[(u.GlobalKeyword == default ? root.SyntaxTree : null, alias.Name.Identifier.Text)] = aliased;
                 if (u.Name is null || u.StaticKeyword != default || !index.IsComponentsNamespace(u.Name.ToString())) continue;
                 var nuke = u.Name.ToString() == index._nukeNamespace;
                 var legacy = index.IsLegacyUsing(u);
@@ -682,23 +685,58 @@ internal sealed class ComponentIndex
     public bool DeclaresOrInherits(TypeDeclarationSyntax part, string member) =>
         _byPart.TryGetValue(part, out var type) && (Declares(type, member, null) || OwnInterfaces(type, []).Any(o => Declares(o, member, null)));
 
+    /// <summary>What a name is once a <c>using X = ...;</c> of its file, or a global one, is followed.</summary>
+    public TypeSyntax Unaliased(TypeSyntax type) =>
+        type is IdentifierNameSyntax id && !_bySimpleName.ContainsKey(id.Identifier.Text)
+            && (_typeAliases.GetValueOrDefault((type.SyntaxTree, id.Identifier.Text)) ?? _typeAliases.GetValueOrDefault((null, id.Identifier.Text))) is { } aliased
+            ? aliased : type;
+
     /// <summary>
-    /// The component Tamp doesn't ship that a type of the build's own gets a target from; null when it declares
-    /// the target itself, gets it from its own bases, or from a component Tamp has.
+    /// Whether a type of the build's own has a target, declared or inherited; when it doesn't, the component Tamp
+    /// doesn't ship that it had it from in NUKE. Null when the build declares no such type.
     /// </summary>
-    public string? UnshippedTarget(string simpleName, string target)
+    public (bool Found, string? Unshipped)? TargetOf(TypeDeclarationSyntax from, TypeSyntax type, string target) =>
+        Own(from, type) is { } own ? TargetOf(own, target) : null;
+
+    public (bool Found, string? Unshipped)? TargetOf(TypeDeclarationSyntax part, string target) =>
+        _byPart.TryGetValue(part, out var type) ? TargetOf(type, target) : null;
+
+    /// <summary>Some class of the build is the type, derives from it or implements it.</summary>
+    public bool HasImplementation(TypeDeclarationSyntax from, TypeSyntax type)
     {
-        if (!_bySimpleName.TryGetValue(simpleName, out var types)) return null;
-        foreach (var type in types)
+        var component = NukeName(type);
+        var own = component is null ? Own(from, type) : null;
+        return _types.Values.Where(t => !t.IsInterface).Select(Reach)
+            .Any(r => component is not null ? r.Components.Contains(component) : own is not null && r.Own.Contains(own));
+    }
+
+    private (bool, string?) TargetOf(BuildType type, string target)
+    {
+        var (own, components) = Reach(type);
+        var declared = own.SelectMany(o => o.Parts).SelectMany(p => p.Members).OfType<PropertyDeclarationSyntax>()
+            .Any(p => p.ExplicitInterfaceSpecifier is null && p.Identifier.Text == target && ComponentSyntax.SimpleName(p.Type) == "Target");
+        return (declared || components.Any(c => _components.Interface(c)?.Target == target),
+            components.FirstOrDefault(c => _components.UnshippedInterface(c)?.Targets.Contains(target) == true));
+    }
+
+    // The build's own types a type is made of, itself included, and the components (by NUKE name). Read off the base
+    // lists, so also for a build that is not being migrated (whose Bases are not filled in).
+    private (HashSet<BuildType> Own, HashSet<string> Components) Reach(BuildType type)
+    {
+        var own = new HashSet<BuildType>();
+        var components = new HashSet<string>(StringComparer.Ordinal);
+        var next = new Stack<BuildType>([type]);
+        while (next.TryPop(out var t))
         {
-            if (Members(type, []).Any(m => m.Member is PropertyDeclarationSyntax { ExplicitInterfaceSpecifier: null } p && p.Identifier.Text == target)
-                || OwnInterfaces(type, []).Any(o => Declares(o, target, null)))
-                return null;
-            var names = NukeSet(type, includeBaseClasses: true, []);
-            if (names.Any(n => _components.Interface(n)?.Target == target)) return null;
-            if (names.FirstOrDefault(n => _components.UnshippedInterface(n)?.Targets.Contains(target) == true) is { } unshipped) return unshipped;
+            if (!own.Add(t)) continue;
+            foreach (var part in t.Parts.Where(p => p.BaseList is not null))
+                foreach (var b in part.BaseList!.Types.Select(b => Unaliased(b.Type)))
+                {
+                    if (NukeName(b) is { } component) components.UnionWith(_components.NukeClosure(component));
+                    else if (Own(part, b) is { } inherited) next.Push(inherited);
+                }
         }
-        return null;
+        return (own, components);
     }
 
     /// <summary>What to add to this declaration: set on the part of a type that first lists a component.</summary>
