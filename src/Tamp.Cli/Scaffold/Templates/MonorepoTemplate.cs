@@ -14,7 +14,7 @@ namespace Tamp.Cli.Scaffold.Templates;
 /// <code>tamp init --template monorepo</code>
 /// Differs from <see cref="MinimalTemplate"/> in two ways:
 /// <list type="bullet">
-///   <item>The Test target enumerates every <c>*.Tests.csproj</c> in the solution
+///   <item>The Test target enumerates every <c>*.Tests</c> project in the solution
 ///         rather than running the whole solution at once — a single failing
 ///         project surfaces in the per-target output instead of being buried
 ///         in a 2000-line log.</item>
@@ -72,14 +72,15 @@ public sealed class MonorepoTemplate : IScaffoldTemplate
                     .SetConfiguration(Configuration)
                     .SetNoRestore(true)));
 
-            // Fan-out: every *.Tests.csproj in the solution gets its own
+            // Fan-out: every *.Tests project in the solution gets its own
             // dotnet test invocation. A single project's failure surfaces in
             // the per-target output instead of being buried in a giant log.
             Target Test => _ => _
                 .DependsOn(Compile)
-                .Executes(() => Solution.GlobFiles("**/*.Tests.csproj")
-                    .Select(testProject => DotNet.Test(s => s
-                        .SetProject(testProject)
+                .Executes(() => Solution.Projects
+                    .Where(project => project.Name.EndsWith(".Tests"))
+                    .Select(project => DotNet.Test(s => s
+                        .SetProject(project.Path)
                         .SetConfiguration(Configuration)
                         .SetNoBuild(true))));
 
@@ -88,7 +89,7 @@ public sealed class MonorepoTemplate : IScaffoldTemplate
                 .Executes(() => DotNet.Pack(s => s
                     .SetProject(Solution.Path)
                     .SetConfiguration(Configuration)
-                    .SetOutputDirectory(NupkgOut)
+                    .SetOutput(NupkgOut)
                     .SetNoBuild(true)));
 
             // CI entry point — no .Default() set, so `tamp` with no args picks
@@ -134,15 +135,16 @@ public sealed class MonorepoTemplate : IScaffoldTemplate
                     NoRestore = true,
                 }));
 
-            // Fan-out: every *.Tests.csproj in the solution gets its own
+            // Fan-out: every *.Tests project in the solution gets its own
             // dotnet test invocation. A single project's failure surfaces in
             // the per-target output instead of being buried in a giant log.
             Target Test => _ => _
                 .DependsOn(Compile)
-                .Executes(() => Solution.GlobFiles("**/*.Tests.csproj")
-                    .Select(testProject => DotNet.Test(new DotNetTestSettings
+                .Executes(() => Solution.Projects
+                    .Where(project => project.Name.EndsWith(".Tests"))
+                    .Select(project => DotNet.Test(new DotNetTestSettings
                     {
-                        Project = testProject,
+                        Project = project.Path,
                         Configuration = Configuration,
                         NoBuild = true,
                     })));
@@ -153,7 +155,7 @@ public sealed class MonorepoTemplate : IScaffoldTemplate
                 {
                     Project = Solution.Path,
                     Configuration = Configuration,
-                    OutputDirectory = NupkgOut,
+                    Output = NupkgOut,
                     NoBuild = true,
                 }));
 

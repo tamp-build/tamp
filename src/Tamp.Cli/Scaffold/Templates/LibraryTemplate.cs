@@ -76,7 +76,7 @@ public sealed class LibraryTemplate : IScaffoldTemplate
                 .Executes(() => DotNet.Pack(s => s
                     .SetProject(Solution.Path)
                     .SetConfiguration(Configuration)
-                    .SetOutputDirectory(NupkgOut)
+                    .SetOutput(NupkgOut)
                     .SetNoBuild(true)));
 
             Target Default => _ => _
@@ -135,7 +135,7 @@ public sealed class LibraryTemplate : IScaffoldTemplate
                 {
                     Project = Solution.Path,
                     Configuration = Configuration,
-                    OutputDirectory = NupkgOut,
+                    Output = NupkgOut,
                     NoBuild = true,
                 }));
 

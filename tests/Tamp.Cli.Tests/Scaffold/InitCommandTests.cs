@@ -197,7 +197,7 @@ public sealed class InitCommandTests : IDisposable
         Assert.Equal(InitCommand.ExitOk, exit);
         var content = System.IO.File.ReadAllText(System.IO.Path.Combine(_root, "build", "Build.cs"));
         Assert.Contains("Target Test", content);
-        Assert.Contains("GlobFiles(\"**/*.Tests.csproj\")", content);
+        Assert.Contains("Solution.Projects", content);
         Assert.Contains("Target Ci", content);
     }
 
@@ -332,7 +332,7 @@ public sealed class InitCommandTests : IDisposable
         Assert.Equal(InitCommand.ExitOk, exit);
         var buildCs = File.ReadAllText(Path.Combine(_root, "build", "Build.cs"));
         Assert.Contains("new DotNetPackSettings", buildCs);
-        Assert.Contains("OutputDirectory = NupkgOut,", buildCs);
+        Assert.Contains("Output = NupkgOut,", buildCs);
     }
 
     [Fact]

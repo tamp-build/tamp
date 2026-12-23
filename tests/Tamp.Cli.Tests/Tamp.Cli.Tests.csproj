@@ -16,10 +16,15 @@
     <!-- #22 live MCP transport smoke: drive the tamp mcp toolset with a real MCP client. -->
     <PackageReference Include="ModelContextProtocol" />
     <PackageReference Include="Microsoft.Extensions.Hosting" />
+    <!-- #236: compile what `tamp init` scaffolds. -->
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Tamp.Cli\Tamp.Cli.csproj" />
+    <!-- #236: the packages a scaffolded build/Build.csproj references; its Build.cs is compiled against these. -->
+    <ProjectReference Include="..\..\src\Tamp.Core\Tamp.Core.csproj" />
+    <ProjectReference Include="..\..\src\Tamp.NetCli.V10\Tamp.NetCli.V10.csproj" />
   </ItemGroup>
 
 </Project>
