@@ -99,5 +99,5 @@ The Phase 1 open questions are settled, and Phase 2 has a design ([plan on #58](
 2. `Tamp.Migrate --dry-run`: inventory and report.
 3. The `auto`-tier rewrite.
 4. Tool calls and project generation, plus `--verify` (which followed separately, in [#198](https://github.com/tamp-build/tamp/issues/198)).
-5. The agent path: two MCP tools and the playbook.
-6. Dogfood: a real public NUKE build migrated to green and written up.
+5. The agent path: two MCP tools and the [playbook](../nuke-migration/agent-playbook.md).
+6. Dogfood: a real public NUKE build migrated to green and written up. Two so far: [NSwag](../nuke-migration/dogfood-nswag.md), rewritten and measured, and [NtfyCator](../nuke-migration/dogfood-ntfycator.md), a `Nuke.Components` build taken to green.

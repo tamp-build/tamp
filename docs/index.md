@@ -72,7 +72,7 @@ Every load-bearing design choice is recorded as an ADR. Read these before propos
 - [ADR 0018 — Diagnostics emission contract](adr/0018-diagnostics-emission-contract)
 - [ADR 0019 — Agent-first toolchain](adr/0019-agent-first-toolchain)
 - [ADR 0020 — `Tamp.Components`: reusable targets via interface mixins](adr/0020-tamp-components)
-- [ADR 0021 — NUKE → Tamp assisted migration](adr/0021-nuke-to-tamp-migration)
+- [ADR 0021 — NUKE → Tamp assisted migration](adr/0021-nuke-to-tamp-migration) · [mapping reference](nuke-migration/mapping-reference) · [agent playbook](nuke-migration/agent-playbook) · dogfoods: [NSwag](nuke-migration/dogfood-nswag), [NtfyCator](nuke-migration/dogfood-ntfycator)
 - [ADR 0022 — Versioning policy: milestone minors, compatibility-first patches](adr/0022-versioning-policy)
 - [ADR 0023 — Attestation evidence contract](adr/0023-attestation-evidence-contract)
 - [ADR 0024 — OS-native credential store as a secret-resolution leg](adr/0024-os-secret-store)

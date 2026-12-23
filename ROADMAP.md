@@ -48,10 +48,12 @@ The scope is settled as four pieces, tracked under the epic:
   **unflagged** errors, the "flagged, never guessed" contract metric.
 - [#199](https://github.com/tamp-build/tamp/issues/199) — `tamp mcp` tools `compile_diagnostics` and
   `migration_status`, including the target-graph parity diff.
-- [#200](https://github.com/tamp-build/tamp/issues/200) — the agent playbook.
-- [#201](https://github.com/tamp-build/tamp/issues/201) — a second dogfood, on a `Nuke.Components` build.
+- [#200](https://github.com/tamp-build/tamp/issues/200) — the [agent playbook](docs/nuke-migration/agent-playbook.md).
+- [#201](https://github.com/tamp-build/tamp/issues/201) — a second dogfood, on a `Nuke.Components` build:
+  [`docs/nuke-migration/dogfood-ntfycator.md`](docs/nuke-migration/dogfood-ntfycator.md).
 
-When all four land, the preview label comes off.
+When all four land, the preview label comes off, subject to the conditions in the second dogfood's
+[verdict](docs/nuke-migration/dogfood-ntfycator.md#verdict).
 
 ## Shipped milestones
 

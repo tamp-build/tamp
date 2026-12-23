@@ -66,7 +66,7 @@ This wiki is the developer-facing reference. The [main README](https://github.co
 
 ## Migration
 
-- **[Migrating from NUKE](Migrating-From-NUKE)** — concept-by-concept mapping, plus `tamp migrate nuke` (preview, 1.19.0+): the `Tamp.Migrate` rewriter that converts the build class and build project in place and markers every site it will not touch.
+- **[Migrating from NUKE](Migrating-From-NUKE)** — concept-by-concept mapping, plus `tamp migrate nuke` (preview, 1.19.0+): the `Tamp.Migrate` rewriter that converts the build class and build project in place and markers every site it will not touch. An agent finishes the rest with the [playbook](https://github.com/tamp-build/tamp/blob/main/docs/nuke-migration/agent-playbook.md).
 - **[Migrating from Cake](Migrating-From-Cake)** — Cake script + addins → Tamp `Build.cs` + modules.
 
 ## Reference

@@ -191,7 +191,7 @@ The wiki's **[Module Catalog](https://github.com/tamp-build/tamp/wiki/Module-Cat
 - **Source control + tracking** — `Tamp.GitHubCli.V2`, `Tamp.YouTrack`
 - **Reusable build components** — `Tamp.Components` ([ADR 0020](docs/adr/0020-tamp-components.md)): tool-agnostic target-shape interfaces (`IRestore` / `ICompile` / `ITest` / `IPack`) plus the `IHaz*` injection contracts (`IHazSolution` / `IHazConfiguration` / `IHazArtifacts`); concrete tool bodies ship as `Tamp.Components.NetCli.V10` and `Tamp.Components.NetCli.V11`. Compose a standard build with `class Build : TampBuild, ICompile, ITest, IPack`. (Tamp's answer to `Nuke.Components`.)
 - **ADR conformance (agentic)** — `Tamp.Conformance` plus BYOK model adapters `Tamp.Conformance.Anthropic` / `.Bedrock` / `.OpenAiCompatible`, and `Tamp.Conformance.Quality`. Emits the `conformance.evaluated` evidence of [ADR 0023](docs/adr/0023-attestation-evidence-contract.md).
-- **Migration** — `Tamp.Migrate`, the NUKE → Tamp rewriter behind `tamp migrate nuke` ([ADR 0021](docs/adr/0021-nuke-to-tamp-migration.md))
+- **Migration** — `Tamp.Migrate`, the NUKE → Tamp rewriter behind `tamp migrate nuke` ([ADR 0021](docs/adr/0021-nuke-to-tamp-migration.md), [agent playbook](docs/nuke-migration/agent-playbook.md))
 - **Foundation** — `Tamp.Http`, `Tamp.Sarif`, `Tamp.Sbom`, `Tamp.Templates.AspNet`
 - **Editor integration** — **[Tamp for VS Code](https://github.com/tamp-build/tamp-vscode)** (`.vsix` sideload from the repo's GitHub Releases; activity-bar targets tree, Run / Dry Run / View Plan, CodeLens, hover docs, run history)
 
