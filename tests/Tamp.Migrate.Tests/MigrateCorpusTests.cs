@@ -18,6 +18,7 @@ namespace Tamp.Migrate.Tests;
 /// <c>tamp mcp</c> tests in Tamp.Cli.Tests read the same files, because Tamp.Cli may not reference Tamp.Migrate
 /// or Roslyn and so cannot produce them itself.
 /// <para>
+/// The sources are stored as <c>Build.cs.txt</c>: they are data, not code of this repository, so no build or analyzer reads them.
 /// The migrated build is compiled in memory against the in-tree Tamp assemblies and asked for
 /// <c>--list --all --format json</c> in this process: Tamp's own graph, with no <c>dotnet build</c> and no network.
 /// </para>
@@ -147,7 +148,7 @@ public sealed class MigrateCorpusTests : IDisposable
         {
             var directory = Path.Combine(SourceDirectory(), name, "tamp");
             Directory.CreateDirectory(directory);
-            File.WriteAllText(Path.Combine(directory, "Build.cs"), tamp);
+            File.WriteAllText(Path.Combine(directory, "Build.cs.txt"), tamp);
             File.WriteAllText(Path.Combine(directory, "tamp-migration.json"), report);
             File.WriteAllText(Path.Combine(directory, "targets.json"), catalog);
             return new Corpus(checkedIn.Nuke, tamp, report, catalog);
@@ -178,7 +179,7 @@ public sealed class MigrateCorpusTests : IDisposable
     {
         var directory = Path.Combine(AppContext.BaseDirectory, "corpus", "migrate", name);
         string Text(params string[] path) => File.Exists(Path.Combine([directory, .. path])) ? Normalise(File.ReadAllText(Path.Combine([directory, .. path]))) : "";
-        return new Corpus(Text("nuke", "Build.cs"), Text("tamp", "Build.cs"), Text("tamp", "tamp-migration.json"), Text("tamp", "targets.json"));
+        return new Corpus(Text("nuke", "Build.cs.txt"), Text("tamp", "Build.cs.txt"), Text("tamp", "tamp-migration.json"), Text("tamp", "targets.json"));
     }
 
     private static string SourceDirectory()

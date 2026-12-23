@@ -674,7 +674,7 @@ public sealed class McpMigrationToolsTests : IDisposable
     {
         var corpus = Path.Combine(AppContext.BaseDirectory, "corpus", "migrate", name, "tamp");
         var build = Directory.CreateDirectory(Path.Combine(_root, "build")).FullName;
-        File.Copy(Path.Combine(corpus, "Build.cs"), Path.Combine(build, "Build.cs"));
+        File.Copy(Path.Combine(corpus, "Build.cs.txt"), Path.Combine(build, "Build.cs"));
         File.WriteAllText(Path.Combine(build, "_build.csproj"), MigratedProject);
         File.Copy(Path.Combine(corpus, "tamp-migration.json"), Path.Combine(_root, "tamp-migration.json"));
         _corpusReport = File.ReadAllText(Path.Combine(corpus, "tamp-migration.json")).TrimEnd();
