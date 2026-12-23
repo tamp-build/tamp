@@ -16,14 +16,10 @@ public sealed class MinimalTemplate : IScaffoldTemplate
 
     public IEnumerable<FileSpec> Render(ScaffoldContext ctx) => BuildScaffold.Files(ctx, RenderBuildCs(ctx));
 
-    // If the probe found a single solution at the repo root, we leave [Solution]
-    // un-pathed — Tamp.Core's auto-discovery resolves it. If the probe found
-    // zero/multi-solution layouts, same thing: the generated template doesn't
-    // try to be clever; auto-discovery either works or the user adds the path.
     internal static string RenderBuildCs(ScaffoldContext ctx)
     {
         var shared = SharedTargets.For(ctx.SettingsStyle);
-        return BuildScaffold.BuildCs(shared, BuildScaffold.ArtifactsPath, $$"""
+        return BuildScaffold.BuildCs(ctx, shared, BuildScaffold.ArtifactsPath, $$"""
             {{shared.TestSolution}}
 
                 Target Default => _ => _

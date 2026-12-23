@@ -155,6 +155,12 @@ public sealed class MinimalTemplateTests
         Assert.DoesNotContain("GlobDirectories", rendered);      // replaced by CleanArtifacts()
     }
 
+    // A file name may contain either character on Linux and macOS (#273).
+    [Fact]
+    public void Solution_Path_Is_Escaped_As_A_CSharp_String()
+        => Assert.Contains("""[Solution("a\\b\"c.slnx")] readonly""",
+            MinimalTemplate.RenderBuildCs(FakeContext() with { SolutionAttributePath = """a\b"c.slnx""" }));
+
     [Fact]
     public void Build_Csproj_Pins_Both_Tamp_Core_And_Net_Cli_To_Context_Version()
     {

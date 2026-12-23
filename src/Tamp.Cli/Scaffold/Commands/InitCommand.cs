@@ -99,6 +99,12 @@ public static class InitCommand
             return ExitFileExists;
         }
 
+        if (opts.SolutionOverride is { } requested && !IsSolutionFile(requested))
+        {
+            stderr.WriteLine($"tamp init: --solution: no .slnx or .sln file at '{requested.Value}'.");
+            return ExitUsage;
+        }
+
         // Resolve template — adopter-selected name or default to "minimal".
         var templateName = opts.TemplateName ?? "minimal";
         IScaffoldTemplate? template = null;
@@ -132,7 +138,31 @@ public static class InitCommand
         ctxBuilder.SettingsStyle = opts.SettingsStyle;
         if (opts.SolutionOverride is not null) ctxBuilder.Solution = opts.SolutionOverride;
         else foreach (var p in probes) p.Probe(repoRoot, ctxBuilder);
+
+        // The build resolves the path in [Solution("...")], and searches for a bare [Solution], from its own root.
+        // That is not this directory when init runs in a subdirectory of a repository.
+        var buildRoot = BuildRootFor(repoRoot);
+        if (ctxBuilder.Solution is { } solution && (opts.SolutionOverride is not null || Path.GetRelativePath(buildRoot.Value, repoRoot.Value) != "."))
+        {
+            var path = Path.GetRelativePath(buildRoot.Value, solution.Value);
+            if (Path.IsPathRooted(path))
+            {
+                stderr.WriteLine($"tamp init: --solution: '{solution.Value}' is on another drive than the repository " +
+                                 $"at '{buildRoot.Value}', so Build.cs can't refer to it.");
+                return ExitUsage;
+            }
+            ctxBuilder.SolutionAttributePath = path.Replace(Path.DirectorySeparatorChar, '/');
+        }
         var ctx = ctxBuilder.Build();
+
+        // Several solutions and no --solution: the build would fail on its first run, or pick one silently (#273).
+        if (ctx.ProbeData.TryGetValue(DotnetSolutionProbe.CandidatesKey, out var candidates))
+        {
+            stderr.WriteLine($"tamp init: found several solutions under '{repoRoot.Value}'. Pass --solution <path> to pick one:");
+            foreach (var candidate in candidates.Split('\n'))
+                stderr.WriteLine($"  {Path.GetRelativePath(Environment.CurrentDirectory, candidate)}");
+            return ExitUsage;
+        }
 
         // Drift check.
         if (!TampCoreVersionIsAtLeast(ctx.TampCoreVersion, template.MinimumTampCoreVersion))
@@ -151,6 +181,9 @@ public static class InitCommand
         // Report probe diagnostics (informational; doesn't fail the run).
         if (ctx.ProbeData.TryGetValue("dotnet.solution.detection", out var msg))
             stdout.WriteLine($"  note: solution probe — {msg}; generated Build.cs will use [Solution] auto-discovery.");
+
+        if (ctx.SolutionAttributePath is { } attributePath)
+            stdout.WriteLine($"  note: Build.cs uses [Solution(\"{attributePath}\")], relative to '{buildRoot.Value}'.");
 
         // Render + run.
         var specs = template.Render(ctx).ToList();
@@ -198,6 +231,19 @@ public static class InitCommand
 
         return ExitOk;
     }
+
+    private static bool IsSolutionFile(AbsolutePath path) => File.Exists(path.Value)
+        && Path.GetExtension(path.Value).ToLowerInvariant() is ".slnx" or ".sln";
+
+    /// <summary>
+    /// What <see cref="TampBuild.RootDirectory"/> will be for a build scaffolded into <paramref name="directory"/>.
+    /// The directory itself when it has a <c>.git</c> of either kind (it is a file in a worktree or submodule, which
+    /// must not send a path relative to the parent repository into a committed file), or when no root exists yet.
+    /// </summary>
+    private static AbsolutePath BuildRootFor(AbsolutePath directory) =>
+        !Path.Exists(Path.Combine(directory.Value, ".git")) && TampBuild.LocateRootDirectory(directory.Value) is { } root
+            ? AbsolutePath.Create(root)
+            : directory;
 
     /// <summary>
     /// Say which Tamp version the scaffold pins and where it came from (#119), plus a
@@ -257,6 +303,7 @@ public static class InitCommand
                 case "--list-templates": opts.ListTemplates = true; break;
                 case "--solution":
                     if (++i >= args.Length) { error = "--solution requires a path."; return opts; }
+                    if (string.IsNullOrWhiteSpace(args[i])) { error = "--solution requires a path."; return opts; }
                     opts.SolutionOverride = AbsolutePath.Create(Path.GetFullPath(args[i]));
                     break;
                 case "--template":
@@ -368,7 +415,10 @@ public static class InitCommand
         w.WriteLine("  --settings-style <style>   Wrapper settings shape in scaffolded Build.cs (fluent | init).");
         w.WriteLine("                              fluent (default) → DotNet.Build(s => s.SetProject(...))");
         w.WriteLine("                              init             → DotNet.Build(new() { Project = ... })");
-        w.WriteLine("  --solution <path>          Explicit .NET solution path (otherwise auto-detected)");
+        w.WriteLine("  --solution <path>          The .slnx or .sln to build, relative to the current directory. Written into");
+        w.WriteLine("                              Build.cs as [Solution(\"path\")], relative to the repository root.");
+        w.WriteLine("                              Without it Build.cs gets a bare [Solution], which finds the only solution");
+        w.WriteLine("                              at run time. Required when the repository has several.");
         w.WriteLine("  --tamp-version <x>         Pin this Tamp version (Tamp.Core, Tamp.NetCli.V10, dotnet-tamp);");
         w.WriteLine("                              skips the NuGet lookup");
         w.WriteLine("  --dry-run                  Print would-write list; touch nothing");
