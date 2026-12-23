@@ -191,10 +191,10 @@ public static class ProcessRunner
         var endTicks = Stopwatch.GetTimestamp();
         var durationNs = (long)((endTicks - cmdStartTicks) * 1_000_000_000.0 / Stopwatch.Frequency);
         var durationMs = durationNs / 1_000_000.0;
-        var outcome = process.ExitCode == 0 ? TampDiagnostics.Tags.OutcomeSuccess : TampDiagnostics.Tags.OutcomeFailure;
+        var outcome = plan.IsSuccess(process.ExitCode) ? TampDiagnostics.Tags.OutcomeSuccess : TampDiagnostics.Tags.OutcomeFailure;
 
         // #66: pair of the tool.invoked above — records the exit on the same command span.
-        BuildEvents.ToolExited(cmdEventSpanId, plan.Executable, process.ExitCode, durationMs);
+        BuildEvents.ToolExitedCore(cmdEventSpanId, plan.Executable, process.ExitCode, durationMs, plan.IsSuccess(process.ExitCode));
 
         if (span is not null)
         {
@@ -245,7 +245,8 @@ public static class ProcessRunner
 
     /// <summary>
     /// Exit-code-safe sibling of <see cref="Execute"/>: dispatch <paramref name="plan"/> and
-    /// <b>throw <see cref="ProcessExecutionException"/> on a non-zero exit</b> instead of returning
+    /// <b>throw <see cref="ProcessExecutionException"/> on a non-zero exit</b> (any code outside
+    /// <see cref="CommandPlan.SuccessExitCodes"/>) instead of returning
     /// the code for the caller to (easily forget to) check.
     /// </summary>
     /// <remarks>
@@ -259,7 +260,7 @@ public static class ProcessRunner
     public static int Run(CommandPlan plan, TextWriter? stdout = null, TextWriter? stderr = null, string? sourceTargetName = null)
     {
         var exit = Execute(plan, stdout, stderr, sourceTargetName);
-        if (exit != 0)
+        if (!plan.IsSuccess(exit))
             throw new ProcessExecutionException(exit, $"{plan.Executable} exited with code {exit}.");
         return exit;
     }

@@ -30,10 +30,10 @@ public abstract class DotNetFormatBaseSettings : DotNetSettingsBase
     /// <summary>Exit non-zero if any file would be reformatted. The CI gate flag. Maps to <c>--verify-no-changes</c>.</summary>
     public bool VerifyNoChanges { get; set; }
 
-    /// <summary>Relative paths to include in formatting. Joined with spaces and emitted as <c>--include &lt;list&gt;</c>.</summary>
+    /// <summary>Relative paths to include in formatting. Emitted as <c>--include</c> followed by one argument per path.</summary>
     public List<string> Include { get; } = [];
 
-    /// <summary>Relative paths to exclude from formatting. Joined with spaces and emitted as <c>--exclude &lt;list&gt;</c>.</summary>
+    /// <summary>Relative paths to exclude from formatting. Emitted as <c>--exclude</c> followed by one argument per path.</summary>
     public List<string> Exclude { get; } = [];
 
     /// <summary>Format SDK-generated source files (typically excluded). Maps to <c>--include-generated</c>.</summary>
@@ -50,12 +50,18 @@ public abstract class DotNetFormatBaseSettings : DotNetSettingsBase
         if (!string.IsNullOrEmpty(Project)) yield return Project!;
         if (NoRestore) yield return "--no-restore";
         if (VerifyNoChanges) yield return "--verify-no-changes";
-        if (Include.Count > 0) { yield return "--include"; yield return string.Join(' ', Include); }
-        if (Exclude.Count > 0) { yield return "--exclude"; yield return string.Join(' ', Exclude); }
+        foreach (var a in EmitList("--include", Include)) yield return a;
+        foreach (var a in EmitList("--exclude", Exclude)) yield return a;
         if (IncludeGenerated) yield return "--include-generated";
         if (!string.IsNullOrEmpty(BinaryLog)) { yield return "--binarylog"; yield return BinaryLog!; }
         if (!string.IsNullOrEmpty(Report)) { yield return "--report"; yield return Report!; }
     }
+
+    // One argument per value. Every plan argument reaches the tool as its own argv element and
+    // dotnet format never splits a value on spaces, so a joined list matches no file and no
+    // diagnostic, and --verify-no-changes then passes without checking anything (#256).
+    private protected static IEnumerable<string> EmitList(string flag, List<string> values)
+        => values.Count == 0 ? [] : values.Prepend(flag);
 }
 
 /// <summary>
@@ -65,10 +71,10 @@ public abstract class DotNetFormatBaseSettings : DotNetSettingsBase
 /// </summary>
 public abstract class DotNetFormatWithDiagnosticsBase : DotNetFormatBaseSettings
 {
-    /// <summary>Diagnostic ids to filter to (e.g. <c>IDE0005</c>, <c>CA1822</c>). Joined with spaces. Maps to <c>--diagnostics</c>.</summary>
+    /// <summary>Diagnostic ids to filter to (e.g. <c>IDE0005</c>, <c>CA1822</c>). Maps to <c>--diagnostics</c> followed by one argument per id.</summary>
     public List<string> DiagnosticIds { get; } = [];
 
-    /// <summary>Diagnostic ids to ignore. Joined with spaces. Maps to <c>--exclude-diagnostics</c>.</summary>
+    /// <summary>Diagnostic ids to ignore. Maps to <c>--exclude-diagnostics</c> followed by one argument per id.</summary>
     public List<string> ExcludeDiagnosticIds { get; } = [];
 
     /// <summary>Severity threshold for fixing. Maps to <c>--severity</c>.</summary>
@@ -76,8 +82,8 @@ public abstract class DotNetFormatWithDiagnosticsBase : DotNetFormatBaseSettings
 
     protected IEnumerable<string> EmitDiagnosticsArguments()
     {
-        if (DiagnosticIds.Count > 0) { yield return "--diagnostics"; yield return string.Join(' ', DiagnosticIds); }
-        if (ExcludeDiagnosticIds.Count > 0) { yield return "--exclude-diagnostics"; yield return string.Join(' ', ExcludeDiagnosticIds); }
+        foreach (var a in EmitList("--diagnostics", DiagnosticIds)) yield return a;
+        foreach (var a in EmitList("--exclude-diagnostics", ExcludeDiagnosticIds)) yield return a;
         if (Severity is { } s) { yield return "--severity"; yield return SeverityToken(s); }
     }
 

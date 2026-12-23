@@ -217,6 +217,14 @@ public sealed record ToolExitedPayload : BuildEventPayload
     public required string Tool { get; init; }
     public required int ExitCode { get; init; }
     public required double DurationMs { get; init; }
+
+    /// <summary>
+    /// In-process only (not on the wire): the exit code is one the plan declared as success. Null
+    /// when the emitter had no plan to ask, in which case only 0 counts.
+    /// </summary>
+    internal bool? PlanAccepted { get; init; }
+
+    internal bool Accepted => PlanAccepted ?? ExitCode == 0;
 }
 
 /// <summary><see cref="BuildEventTypes.SecretAccessRequested"/> — a CommandPlan declared a secret at dispatch. Carries the name + capability, NEVER the value.</summary>

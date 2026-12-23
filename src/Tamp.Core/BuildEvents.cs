@@ -229,6 +229,9 @@ public static class BuildEvents
     /// span. No-op when <paramref name="cmdSpanId"/> is <c>null</c> (i.e. the invoke was inactive or
     /// suppressed).</summary>
     public static void ToolExited(string? cmdSpanId, string tool, int exitCode, double durationMs)
+        => ToolExitedCore(cmdSpanId, tool, exitCode, durationMs, accepted: null);
+
+    internal static void ToolExitedCore(string? cmdSpanId, string tool, int exitCode, double durationMs, bool? accepted)
     {
         var scope = Current.Value;
         if (scope is null || cmdSpanId is null) return;
@@ -237,6 +240,7 @@ public static class BuildEvents
             Tool = tool,
             ExitCode = exitCode,
             DurationMs = durationMs,
+            PlanAccepted = accepted,
         });
     }
 

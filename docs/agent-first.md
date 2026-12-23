@@ -120,6 +120,11 @@ the dispatch now emits canonical `tool.invoked` / `tool.exited` events (a bare
 `ProcessRunner.Execute` used to be invisible on `--events`), and a target that finishes green
 *despite* a non-zero tool exit raises a `tamp.tool.nonzero_ignored` note on the stream.
 
+**A tool whose non-zero exit is a result, not a failure**, declares that on the plan:
+`plan with { SuccessExitCodes = [0, 1] }`. The target succeeds on those codes and fails on every other
+one, `ProcessRunner.Run` does the same, and `tool.exited.exitCode` still carries the real code. The
+security pipeline uses it for `osv-scanner`, which exits `1` when it finds vulnerabilities.
+
 ## Interrupts (Ctrl+C, SIGTERM, SIGHUP)
 
 `tamp` handles interrupts itself, so an interrupted build stops in an orderly way and says so on the stream:
