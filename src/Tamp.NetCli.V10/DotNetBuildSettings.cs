@@ -21,6 +21,10 @@ public sealed class DotNetBuildSettings : DotNetSettingsBase
     public DotNetBuildSettings SetRuntime(string? runtime) { Runtime = runtime; return this; }
     public DotNetBuildSettings SetFramework(string? tfm) { Framework = tfm; return this; }
     public DotNetBuildSettings SetVersionSuffix(string? suffix) { VersionSuffix = suffix; return this; }
+    /// <summary>
+    /// Set an MSBuild property (<c>-p:</c>). Pass the plain value: <c>;</c>, <c>,</c>, quotes, spaces and a trailing
+    /// backslash arrive as written. <c>%XX</c> is an MSBuild escape, so write a literal <c>%41</c> as <c>%2541</c>.
+    /// </summary>
     public DotNetBuildSettings SetProperty(string name, string value) { Properties[name] = value; return this; }
     public DotNetBuildSettings SetVerbosity(DotNetVerbosity v) { Verbosity = v; return this; }
     public DotNetBuildSettings SetWorkingDirectory(string? cwd) { WorkingDirectory = cwd; return this; }
@@ -38,6 +42,6 @@ public sealed class DotNetBuildSettings : DotNetSettingsBase
         if (!string.IsNullOrEmpty(Framework)) { yield return "--framework"; yield return Framework!; }
         if (!string.IsNullOrEmpty(VersionSuffix)) { yield return "--version-suffix"; yield return VersionSuffix!; }
         foreach (var (k, v) in Properties)
-            yield return $"-p:{k}={v}";
+            yield return PropertySwitch(k, v);
     }
 }

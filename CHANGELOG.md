@@ -10,6 +10,12 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
 
 ### Fixed
 
+- **`SetProperty` accepts a value with `;` or `,`** ([#271](https://github.com/tamp-build/tamp/issues/271)). `SetProperty("NoWarn", "CS1591;CS1573")` was passed as `-p:NoWarn=CS1591;CS1573`, which MSBuild rejects with `MSB1006: Property is not valid`. The value is now quoted for MSBuild and arrives as a list. Affects `Build`, `Test`, `Pack` and `Publish` in `Tamp.NetCli.V8`, `V9`, `V10` and `V11`.
+
+  **If you wrote `A%3BB` or `"\"A;B\""` to get around this**, nothing changes: both are passed on as before. Consider the plain `A;B` instead of `A%3BB`, though: MSBuild does not split a list at an escaped semicolon, so `RuntimeIdentifiers` written as `win-x64%3Blinux-x64` is one runtime identifier, not two.
+
+  Double quotes inside a value now also arrive (`say "hi"` used to become `say hi`). A value that is in quotes as a whole still loses them, because that is how quoting was done by hand.
+
 - **A security scan that failed is no longer recorded as "completed, 0 findings"** ([#269](https://github.com/tamp-build/tamp/issues/269)). The pipeline judged a scan by the file it found on disk. osv-scanner without network exits `127` but still writes an empty, valid `cve.sarif`, so the receipt, the build log and the metrics said the scan was clean, `SecurityGate` passed, and the empty report was sent to DefectDojo, **which closes every open finding that is missing from a new report**. A scan that never started was reported with the file an earlier build had left behind. The build itself did fail in both cases, because the scan's target failed. All scans and the SBOM were affected, not only osv-scanner.
 
   An output is now a result only if the target that writes it succeeded in the same build. Otherwise the scan is `failed` (new) or `not_run`, has no findings count, is not sent to DefectDojo or Dependency-Track, and fails `SecurityGate`. If only one of OpenGrep and Roslyn worked, the SAST report is sent without closing old findings. If `Sbom` fails, `SecurityScanCveSbom` fails too instead of scanning an old SBOM. [What each case looks like](https://github.com/tamp-build/tamp/blob/main/docs/security-chain.md#a-failed-scan-is-not-a-clean-one).
