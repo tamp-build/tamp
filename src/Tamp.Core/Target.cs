@@ -183,6 +183,11 @@ public interface ITargetDefinition
     /// <c>Requires</c> aborts the build with the captured expression text,
     /// rather than silently skipping. Multiple calls accumulate.
     /// </summary>
+    /// <remarks>
+    /// Evaluated when the build reaches this target, after the targets before it have run: a value one of them sets
+    /// counts, and a missing parameter is reported only at that point. <c>--dry-run</c> lists every requirement in the
+    /// plan that is unmet at the start, without failing.
+    /// </remarks>
     ITargetDefinition Requires(
         Func<bool> condition,
         [CallerArgumentExpression(nameof(condition))] string expressionText = "");

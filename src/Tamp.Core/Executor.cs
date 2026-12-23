@@ -540,6 +540,7 @@ public sealed class Executor
         _log.WriteRaw("[DRY RUN] No commands will execute.");
         _log.WriteRaw();
         var planCount = 0;
+        var unmet = new List<string>();
         foreach (var spec in order)
         {
             if (IsSkippedByUser(spec, rootSet, out var userSkipReason))
@@ -554,15 +555,34 @@ public sealed class Executor
                 _log.WriteRaw();
                 continue;
             }
-            foreach (var factory in spec.PlanFactories)
+            // #283: report unmet requirements, never fail on them. A target outside a --from slice won't run, so its
+            // requirements don't apply.
+            var unmetHere = _runOnly is null || _runOnly.Contains(spec.Name) ? EnumerateUnmetRequirements(spec).ToList() : [];
+            unmet.AddRange(unmetHere.Select(r => $"{spec.Name}: {r}"));
+            try
             {
-                foreach (var plan in factory())
+                foreach (var factory in spec.PlanFactories)
                 {
-                    _redactionTable.RegisterAll(plan);
-                    ProcessRunner.Print(plan, spec.Name, sourceModule: null, _redactedOutput);
-                    planCount++;
+                    foreach (var plan in factory())
+                    {
+                        _redactionTable.RegisterAll(plan);
+                        ProcessRunner.Print(plan, spec.Name, sourceModule: null, _redactedOutput);
+                        planCount++;
+                    }
                 }
             }
+            catch (Exception ex) when (unmetHere.Count > 0)
+            {
+                // A run would have stopped at the requirement and never built this command from the missing value.
+                _log.WriteRaw($"[not shown] {spec.Name} — a command could not be built while a requirement is unmet ({ex.GetType().Name}: {ex.Message})");
+                _log.WriteRaw();
+            }
+        }
+        if (unmet.Count > 0)
+        {
+            _log.WriteRaw($"Unmet requirements ({unmet.Count}). A run fails on reaching one of these targets, unless an earlier target satisfies it first:");
+            foreach (var line in unmet)
+                _log.WriteRaw($"  {line}");
         }
         _log.Flush();
         return new ExecutionResult { Mode = Mode, ExitCode = 0, TargetsTraversed = order.Count, CommandPlansPrinted = planCount };
@@ -1137,16 +1157,19 @@ public sealed class Executor
     }
 
     /// <summary>Returns the failed expression text when a Requires precondition fails; null when all hold.</summary>
-    private static string? CheckRequirementsFailed(TargetSpec spec)
+    private static string? CheckRequirementsFailed(TargetSpec spec) => EnumerateUnmetRequirements(spec).FirstOrDefault();
+
+    /// <summary>The Requires preconditions that don't hold right now, evaluated one at a time as they are enumerated.</summary>
+    private static IEnumerable<string> EnumerateUnmetRequirements(TargetSpec spec)
     {
         foreach (var c in spec.Requirements)
         {
             bool result;
+            string? error = null;
             try { result = c.Predicate(); }
-            catch (Exception ex) { return $"{c.ExpressionText} threw {ex.GetType().Name}: {ex.Message}"; }
-            if (!result) return c.ExpressionText;
+            catch (Exception ex) { result = false; error = $" threw {ex.GetType().Name}: {ex.Message}"; }
+            if (!result) yield return c.ExpressionText + error;
         }
-        return null;
     }
 
     private IEnumerable<string> DispatchFailureHandlers(string failedTargetName)

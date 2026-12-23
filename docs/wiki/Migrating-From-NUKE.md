@@ -89,7 +89,7 @@ NUKE uses Serilog. Tamp ships a minimal in-house `Logger` with `Trace/Debug/Info
 | `[NuGetPackage("foo")] readonly Tool Foo` | `[NuGetPackage("foo")] readonly Tool Foo` |
 | `Target Compile => _ => _.DependsOn(Restore).Executes(...)` | `Target Compile => _ => _.DependsOn(nameof(Restore)).Executes(...)` |
 | `OnlyWhenStatic / OnlyWhenDynamic` | `OnlyWhen` (single method; expression always captured) |
-| `Requires(() => Solution)` | `Requires(() => Solution != null)` |
+| `Requires(() => Solution)` | `Requires(() => Solution != null)`. Checked when the target is reached, not before the build starts: [details](Build-Script-Authoring#when-requirements-are-checked) |
 | `Triggers(...)` / `TriggeredBy(...)` | same |
 | `AssuredAfterFailure()` | same |
 | `ProceedAfterFailure()` | `FailureMode(FailureMode.Continue)` |

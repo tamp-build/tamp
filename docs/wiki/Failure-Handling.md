@@ -51,6 +51,8 @@ Use `Requires` for "this target *can't possibly run* without X." Use `OnlyWhen` 
 
 A failing `Requires` triggers `OnFailureOf` handlers the same way any other failure does.
 
+It is checked when the build reaches the target, not before the build starts. `--dry-run` lists what is unmet beforehand; see [When requirements are checked](Build-Script-Authoring#when-requirements-are-checked).
+
 ## FailureMode
 
 Three modes, applied per-target:
