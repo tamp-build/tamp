@@ -288,9 +288,13 @@ async Task<int> IngestAsync()
 
     // 5b) SCA vulnerabilities (grype against the SBOM) → /sbom-vulnerabilities/upsert + a Grype
     // scan-run receipt whose Notes carry the advisory-DB provenance. This is what makes "0 CVEs"
-    // mean "scanned clean against grype-db <build>" instead of "no scan ran".
-    var grypePath = Path.Combine(evidence, "grype.json");
-    if (sbomSnapshotId is { } snap && File.Exists(grypePath))
+    // mean "scanned clean against grype-db <build>" instead of "no scan ran". A report that does not show a
+    // finished scan is an error and nothing is posted for it.
+    var grypePath = Path.Combine(evidence, GrypeEvidence.ReportFile);
+    var (cveState, cveDetail) = GrypeEvidence.Read(evidence);
+    if (cveState == CveScanState.Missing) await Console.Error.WriteLineAsync($"SCA      ⚠ {cveDetail}, nothing posted");
+    else if (cveState == CveScanState.Incomplete) { await Console.Error.WriteLineAsync($"SCA      ✗ {cveDetail}: not recording a CVE scan"); errors++; }
+    else if (sbomSnapshotId is { } snap)
         try
         {
             var (vulns, dbNotes, toolVer) = ParseGrype(grypePath, sbomComponents);
@@ -307,8 +311,7 @@ async Task<int> IngestAsync()
             });
         }
         catch (Exception ex) { await Console.Error.WriteLineAsync($"SCA      ✗ {Trunc(ex.Message)}"); errors++; }
-    else if (sbomSnapshotId is null) await Console.Error.WriteLineAsync("SCA      ⚠ no SBOM snapshot id — skipping vuln upsert");
-    else await Console.Error.WriteLineAsync($"SCA      ⚠ missing {grypePath} — no SCA scan to ingest");
+    else await Console.Error.WriteLineAsync("SCA      ⚠ no SBOM snapshot id — skipping vuln upsert");
 
     // 6) Conformance — fetch authoritative ruleset from findings, evaluate HEAD (deterministic), forward.
     // TAMP_CONFORMANCE=0 turns this lane and its usage report (step 8) off, for repos with no ADR rules.
