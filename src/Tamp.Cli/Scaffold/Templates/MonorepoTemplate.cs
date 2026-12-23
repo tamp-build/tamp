@@ -29,142 +29,45 @@ public sealed class MonorepoTemplate : IScaffoldTemplate
     public string Description => "Monorepo scaffold: per-project Test fan-out + Ci aggregate, Pack output dir.";
     public string MinimumTampCoreVersion => "1.3.0";
 
-    public IEnumerable<FileSpec> Render(ScaffoldContext ctx)
-    {
-        yield return new FileSpec(ctx.RepoRoot / "build" / "Build.cs", RenderBuildCs(ctx), WriteMode.Create);
-        yield return new FileSpec(ctx.RepoRoot / "build" / "Build.csproj", MinimalTemplate.RenderBuildCsproj(ctx), WriteMode.Create);
-        yield return new FileSpec(ctx.RepoRoot / ".config" / "dotnet-tools.json", MinimalTemplate.RenderToolsJson(ctx), WriteMode.SkipIfExists);
-        yield return new FileSpec(ctx.RepoRoot / "tamp.sh", MinimalTemplate.RenderTampSh(), WriteMode.SkipIfExists) { Executable = true };
-        yield return new FileSpec(ctx.RepoRoot / "tamp.cmd", MinimalTemplate.RenderTampCmd(), WriteMode.SkipIfExists);
-    }
+    public IEnumerable<FileSpec> Render(ScaffoldContext ctx) => BuildScaffold.Files(ctx, RenderBuildCs(ctx));
 
     internal static string RenderBuildCs(ScaffoldContext ctx)
-        => ctx.SettingsStyle == SettingsStyle.Init
-            ? RenderBuildCsInitStyle()
-            : RenderBuildCsFluentStyle();
+    {
+        var shared = SharedTargets.For(ctx.SettingsStyle);
+        var testProject = ctx.SettingsStyle == SettingsStyle.Init ? TestProjectInit : TestProjectFluent;
+        return BuildScaffold.BuildCs(shared, BuildScaffold.ArtifactsAndNupkgPaths, $$"""
+                // Fan-out: every *.Tests project in the solution gets its own
+                // dotnet test invocation. A single project's failure surfaces in
+                // the per-target output instead of being buried in a giant log.
+                Target Test => _ => _
+                    .DependsOn(Compile)
+                    .Executes(() => Solution.Projects
+                        .Where(project => project.Name.EndsWith(".Tests"))
+            {{testProject}}
 
-    private static string RenderBuildCsFluentStyle() => """
-        using Tamp;
-        using Tamp.NetCli.V10;
+            {{shared.Pack}}
 
-        class Build : TampBuild
-        {
-            public static int Main(string[] args) => Execute<Build>(args);
+                // CI entry point — no .Default() set, so `tamp` with no args picks
+                // the `Ci`-named target by convention. CI runners invoke `tamp Ci`
+                // explicitly; this gives both the same behavior.
+                Target Ci => _ => _
+                    .DependsOn(Compile, Test, Pack);
+            """);
+    }
 
-            [Parameter("Build configuration")]
-            Configuration Configuration = IsLocalBuild ? Configuration.Debug : Configuration.Release;
-
-            [Solution] readonly Solution Solution = null!;
-
-            AbsolutePath Artifacts => RootDirectory / "artifacts";
-            AbsolutePath NupkgOut => Artifacts / "nupkg";
-
-            Target Clean => _ => _.Executes(() => CleanArtifacts());
-
-            Target Restore => _ => _
-                .Internal()
-                .Executes(() => DotNet.Restore(s => s.SetProject(Solution.Path)));
-
-            Target Compile => _ => _
-                .DependsOn(Restore)
-                .Executes(() => DotNet.Build(s => s
-                    .SetProject(Solution.Path)
-                    .SetConfiguration(Configuration)
-                    .SetNoRestore(true)));
-
-            // Fan-out: every *.Tests project in the solution gets its own
-            // dotnet test invocation. A single project's failure surfaces in
-            // the per-target output instead of being buried in a giant log.
-            Target Test => _ => _
-                .DependsOn(Compile)
-                .Executes(() => Solution.Projects
-                    .Where(project => project.Name.EndsWith(".Tests"))
+    private const string TestProjectFluent = """
                     .Select(project => DotNet.Test(s => s
                         .SetProject(project.Path)
                         .SetConfiguration(Configuration)
                         .SetNoBuild(true))));
-
-            Target Pack => _ => _
-                .DependsOn(Compile)
-                .Executes(() => DotNet.Pack(s => s
-                    .SetProject(Solution.Path)
-                    .SetConfiguration(Configuration)
-                    .SetOutput(NupkgOut)
-                    .SetNoBuild(true)));
-
-            // CI entry point — no .Default() set, so `tamp` with no args picks
-            // the `Ci`-named target by convention. CI runners invoke `tamp Ci`
-            // explicitly; this gives both the same behavior.
-            Target Ci => _ => _
-                .DependsOn(Compile, Test, Pack);
-        }
-
         """;
 
-    private static string RenderBuildCsInitStyle() => """
-        using Tamp;
-        using Tamp.NetCli.V10;
-
-        class Build : TampBuild
-        {
-            public static int Main(string[] args) => Execute<Build>(args);
-
-            [Parameter("Build configuration")]
-            Configuration Configuration = IsLocalBuild ? Configuration.Debug : Configuration.Release;
-
-            [Solution] readonly Solution Solution = null!;
-
-            AbsolutePath Artifacts => RootDirectory / "artifacts";
-            AbsolutePath NupkgOut => Artifacts / "nupkg";
-
-            Target Clean => _ => _.Executes(() => CleanArtifacts());
-
-            Target Restore => _ => _
-                .Internal()
-                .Executes(() => DotNet.Restore(new DotNetRestoreSettings
-                {
-                    Project = Solution.Path,
-                }));
-
-            Target Compile => _ => _
-                .DependsOn(Restore)
-                .Executes(() => DotNet.Build(new DotNetBuildSettings
-                {
-                    Project = Solution.Path,
-                    Configuration = Configuration,
-                    NoRestore = true,
-                }));
-
-            // Fan-out: every *.Tests project in the solution gets its own
-            // dotnet test invocation. A single project's failure surfaces in
-            // the per-target output instead of being buried in a giant log.
-            Target Test => _ => _
-                .DependsOn(Compile)
-                .Executes(() => Solution.Projects
-                    .Where(project => project.Name.EndsWith(".Tests"))
+    private const string TestProjectInit = """
                     .Select(project => DotNet.Test(new DotNetTestSettings
                     {
                         Project = project.Path,
                         Configuration = Configuration,
                         NoBuild = true,
                     })));
-
-            Target Pack => _ => _
-                .DependsOn(Compile)
-                .Executes(() => DotNet.Pack(new DotNetPackSettings
-                {
-                    Project = Solution.Path,
-                    Configuration = Configuration,
-                    Output = NupkgOut,
-                    NoBuild = true,
-                }));
-
-            // CI entry point — no .Default() set, so `tamp` with no args picks
-            // the `Ci`-named target by convention. CI runners invoke `tamp Ci`
-            // explicitly; this gives both the same behavior.
-            Target Ci => _ => _
-                .DependsOn(Compile, Test, Pack);
-        }
-
         """;
 }
