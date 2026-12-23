@@ -67,6 +67,10 @@ jobs:
         if: runner.os == 'Linux'
         run: bash .github/scripts/secrets-scan.tests.sh
 
+      - name: Test the cve-scan script
+        if: runner.os == 'Linux'
+        run: bash .github/scripts/cve-scan.tests.sh
+
       - name: Restore
         run: dotnet restore Tamp.slnx
 
