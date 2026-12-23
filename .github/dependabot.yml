@@ -27,6 +27,18 @@ updates:
     groups:
       nuget:
         patterns: ["*"]
+    ignore:
+      # Roslyn is a floor, not a dependency to keep fresh. Tamp.Analyzers ships inside Tamp.Core,
+      # and an analyzer built against Roslyn N is refused (CS8032) by any compiler older than N.
+      # 4.8.0 is the .NET 8 SDK's compiler; raising it silently turns the analyzers off for every
+      # consumer on an older SDK, and CI cannot see that because CI runs the newest one. Raise it
+      # by hand, together with the minimum SDK Tamp supports.
+      - dependency-name: "Microsoft.CodeAnalysis.*"
+      # Microsoft.Extensions.* majors follow the .NET release. Stay on the major of the lowest
+      # target framework (net10.0) so a net10 consumer is not handed 11.x assemblies; take the
+      # minors and patches.
+      - dependency-name: "Microsoft.Extensions.*"
+        update-types: ["version-update:semver-major"]
     commit-message:
       prefix: chore
       include: scope
