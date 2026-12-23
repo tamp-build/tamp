@@ -117,7 +117,6 @@ public sealed class McpMigrationToolsTests : IDisposable
         var parity = Parse(text).GetProperty("parity");
         Assert.Equal("unavailable", parity.GetProperty("status").GetString());
         Assert.Contains("exit code 1", parity.GetProperty("reason").GetString(), StringComparison.Ordinal);
-        Assert.Contains("compile_diagnostics", parity.GetProperty("reason").GetString(), StringComparison.Ordinal);
         Assert.Empty(parity.GetProperty("differences").EnumerateArray());
         Assert.Equal(4, parity.GetProperty("nukeTargets").GetInt32());
         Assert.False(parity.TryGetProperty("tampTargets", out _));
@@ -144,67 +143,33 @@ public sealed class McpMigrationToolsTests : IDisposable
         Assert.Equal(2, status.GetProperty("markers").GetProperty("count").GetInt32());
     }
 
-    /// <summary>
-    /// <c>tamp mcp</c> locates a NUKE <c>_build.csproj</c> too, and a <c>--dry-run</c> records its graph. NUKE runs its
-    /// default target when it is given arguments it does not know, so a read tool must not start it.
-    /// </summary>
+    /// <summary>The build was not started: the reason is the guard's (<see cref="BuildGuardTests"/>), and it is passed on.</summary>
     [Fact]
-    public void A_Build_That_Is_Still_Nukes_Is_Never_Run()
+    public void A_Build_That_Was_Not_Run_Makes_Parity_Unavailable_With_The_Reason()
     {
         var build = Corpus("exact");
-        var project = Path.Combine(_root, "build", "_build.csproj");
-        File.WriteAllText(project, File.ReadAllText(project).Replace("\"Tamp.Core\"", "\"Nuke.Common\"", StringComparison.Ordinal));
+        build.Exit = BuildProjectInvoker.NotRun;
+        build.Stderr = "_build.csproj could not be shown to be a Tamp build, so it was not run: x.";
 
         var parity = Parse(Tools(build).MigrationStatus()).GetProperty("parity");
 
-        Assert.Empty(build.Calls);
         Assert.Equal("unavailable", parity.GetProperty("status").GetString());
-        Assert.Contains("still references Nuke.*", parity.GetProperty("reason").GetString(), StringComparison.Ordinal);
+        Assert.EndsWith(build.Stderr, parity.GetProperty("reason").GetString(), StringComparison.Ordinal);
         Assert.Equal(7, parity.GetProperty("nukeTargets").GetInt32());
-    }
-
-    /// <summary>
-    /// The project file doesn't name NUKE: a props file, a property, another project or another package brings it in.
-    /// Only the resolved graph shows it, and "couldn't resolve it" is not "it isn't NUKE's".
-    /// </summary>
-    [Theory]
-    [InlineData("Nuke.Common", null, "resolves to Nuke.Common")]
-    [InlineData(null, "the build project's packages could not be restored (exit code 1)", "can't be told whether this is still a NUKE build")]
-    public void A_Build_Is_Run_Only_When_Its_Resolved_Packages_Show_It_Is_Not_Nukes(string? package, string? problem, string reason)
-    {
-        var build = Corpus("exact");
-        var packages = new ResolvedPackages(package is null ? [] : ["Acme.Build", package], problem);
-
-        var parity = Parse(Tools(build, packages: packages).MigrationStatus()).GetProperty("parity");
-
-        Assert.Empty(build.Calls);
-        Assert.Equal("unavailable", parity.GetProperty("status").GetString());
-        Assert.Contains(reason, parity.GetProperty("reason").GetString(), StringComparison.Ordinal);
-    }
-
-    /// <summary>The packages say Tamp, the source says NUKE (a half-finished merge, a base class from elsewhere): not run.</summary>
-    [Theory]
-    [InlineData("class Build : NukeBuild { }", true)]
-    [InlineData("class Build\n#if LEGACY\n : LegacyBuild\n#else\n : Nuke.Common.NukeBuild\n#endif\n{ }", true)]
-    [InlineData("// was a NukeBuild\nclass Build : TampBuild { string S = \"NukeBuild\"; }", false)]
-    public void A_Build_Whose_Source_Still_Uses_NukeBuild_Is_Never_Run(string source, bool nuke)
-    {
-        var build = Corpus("exact");
-        File.WriteAllText(Path.Combine(_root, "build", "Build.cs"), source);
-
-        var parity = Parse(Tools(build).MigrationStatus()).GetProperty("parity");
-
-        Assert.Equal(nuke ? 0 : 1, build.Calls.Count);
-        Assert.Equal(nuke ? "unavailable" : "match", parity.GetProperty("status").GetString());
-        if (nuke) Assert.Contains("build/Build.cs still uses NukeBuild", parity.GetProperty("reason").GetString(), StringComparison.Ordinal);
+        Assert.False(parity.TryGetProperty("tampTargets", out _));
     }
 
     /// <summary>No difference found is not "nothing was lost" when part of the NUKE graph could not be read.</summary>
     [Theory]
-    [InlineData("\"unresolved\":[\".DependsOn(Names)\"]", "", ".DependsOn(Names)")]
-    [InlineData("\"line\":3", ",\"inheritedFrom\":[\"ICompile\"]", "MISSING in Tamp is therefore not detected")]
-    [InlineData("\"line\":3", ",\"conditional\":[\"build/Build.cs:9 #if DEBUG\"]", "build/Build.cs:9 #if DEBUG")]
-    [InlineData("\"optional\":[{\"edge\":\"dependsOn\",\"target\":\"Restore\"}]", "", "was a Try* call")]
+    [InlineData("\"unresolved\":[\".DependsOn(Names)\"]", ",\"gaps\":[]", ".DependsOn(Names)")]
+    [InlineData("\"line\":3", ",\"gaps\":[],\"inheritedFrom\":[\"ICompile\"]", "MISSING in Tamp is therefore not detected")]
+    [InlineData("\"line\":3", ",\"gaps\":[\"build/Build.cs:9 is conditional.\"]", "build/Build.cs:9 is conditional.")]
+    // A graph from a version that did not say what it missed, or one with something in it this version doesn't know.
+    [InlineData("\"line\":3", "", "not known")]
+    [InlineData("\"line\":3", ",\"gaps\":[],\"conditional\":[\"build/Build.cs:9 #if DEBUG\"]", "not known")]
+    [InlineData("\"dependsOn\":[7]", ",\"gaps\":[]", "not known")]
+    [InlineData("\"finally\":[\"Report\"]", ",\"gaps\":[]", "not known")]
+    [InlineData("\"optional\":[{\"edge\":\"dependsOn\",\"target\":\"Restore\"}]", ",\"gaps\":[]", "was a Try* call")]
     public void A_Graph_With_Gaps_Never_Reads_As_A_Plain_Match(string onTarget, string onGraph, string caveat)
     {
         var build = Corpus("exact");
@@ -339,7 +304,7 @@ public sealed class McpMigrationToolsTests : IDisposable
     private const string Taken = "2026-12-01T10:30:15Z";
 
     // As the tool records it: the result with the hash of the build it was taken from.
-    private VerifyReport OfThisBuild(VerifyReport verify) => verify with { InputsHash = BuildInputs.Hash(_root, "build"), TakenAt = Taken };
+    private VerifyReport OfThisBuild(VerifyReport verify) => verify with { InputsHash = BuildInputs.Hash(_root, "build"), InputsNotHashed = [], TakenAt = Taken };
 
     private JsonElement VerifyStatusOf(FakeBuild build) => Parse(Tools(build).MigrationStatus()).GetProperty("verify");
 
@@ -365,6 +330,9 @@ public sealed class McpMigrationToolsTests : IDisposable
     [InlineData("props")]
     [InlineData("root-props")]
     [InlineData("global.json")]
+    [InlineData(".editorconfig")]
+    [InlineData("build/.editorconfig")]
+    [InlineData("build/.globalconfig")]
     public void A_Result_Of_A_Build_That_Has_Changed_Since_Is_Stale(string change)
     {
         var build = Corpus("exact");
@@ -379,8 +347,8 @@ public sealed class McpMigrationToolsTests : IDisposable
             "edited" => extra,
             "props" => Path.Combine(_root, "build", "Directory.Build.props"),
             "root-props" => Path.Combine(_root, "Directory.Packages.props"),
-            "global.json" => Path.Combine(_root, "global.json"),
-            _ => null,
+            "deleted" => null,
+            _ => Path.Combine(_root, change.Replace('/', Path.DirectorySeparatorChar)),
         };
         if (written is null) File.Delete(extra);
         else
@@ -422,6 +390,21 @@ public sealed class McpMigrationToolsTests : IDisposable
 
         Assert.Equal("unknown", verify.GetProperty("freshness").GetString());
         Assert.Contains("Run compile_diagnostics again", verify.GetProperty("note").GetString(), StringComparison.Ordinal);
+    }
+
+    /// <summary>The hash is the same, and says nothing about a file it does not cover: "current" would be a guess.</summary>
+    [Fact]
+    public void A_Result_Of_A_Build_That_Reads_Files_Outside_The_Hash_Is_Never_Called_Current()
+    {
+        var build = Corpus("exact");
+        WriteReport(VerifyJson(OfThisBuild(VerifyReport.Compiled("build/_build.csproj", [])) with { InputsNotHashed = ["shared/Helpers.cs"] }));
+
+        var verify = VerifyStatusOf(build);
+        Assert.Equal("unknown", verify.GetProperty("freshness").GetString());
+        Assert.Contains("shared/Helpers.cs", verify.GetProperty("note").GetString(), StringComparison.Ordinal);
+
+        WriteReport(VerifyJson(OfThisBuild(VerifyReport.Compiled("build/_build.csproj", [])) with { InputsNotHashed = null }));
+        Assert.Equal("unknown", VerifyStatusOf(build).GetProperty("freshness").GetString());
     }
 
     // ================================================================== a report that can't be read
@@ -773,13 +756,27 @@ public sealed class McpMigrationToolsTests : IDisposable
     {
         Corpus("exact");
         WriteReport(VerifyJson(VerifyReport.Compiled("build/_build.csproj", [])));
-        var migrate = new FakeMigrate(this, report: null) { Exit = exit, Stderr = "tamp-migrate: unknown or incomplete option '--verify'.\n" };
+        var migrate = new FakeMigrate(this, report: null) { Exit = exit, Stderr = "tamp-migrate: the working tree is not clean.\n  build/hunter2.cs\n" };
 
         var result = Parse(Tools(new FakeBuild(), migrate).CompileDiagnostics());
 
         Assert.Equal("not-run", result.GetProperty("status").GetString());
         Assert.Contains($"exit code {exit}", result.GetProperty("notVerified").GetString(), StringComparison.Ordinal);
-        Assert.Contains("unknown or incomplete option '--verify'", result.GetProperty("notVerified").GetString(), StringComparison.Ordinal);
+        Assert.Contains("the working tree is not clean", result.GetProperty("notVerified").GetString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("hunter2", result.GetProperty("notVerified").GetString(), StringComparison.Ordinal); // only the tool's own messages
+    }
+
+    [Fact]
+    public void A_Published_Tool_Without_Verify_Is_Said_To_Be_Older_Than_This_One()
+    {
+        Corpus("exact");
+        var migrate = new FakeMigrate(this, report: null) { Exit = MigrateExitCodes.Usage, Stderr = "tamp-migrate: unknown or incomplete option '--verify'.\n" };
+
+        var result = Parse(Tools(new FakeBuild(), migrate).CompileDiagnostics());
+
+        Assert.Equal("not-run", result.GetProperty("status").GetString());
+        var why = result.GetProperty("notVerified").GetString()!;
+        Assert.Contains($"The published Tamp.Migrate {MigrateForwarder.PackageVersion} that was fetched is older than this tamp ({MigrateForwarder.CliVersion})", why, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -848,9 +845,8 @@ public sealed class McpMigrationToolsTests : IDisposable
         return document.RootElement.Clone();
     }
 
-    private MigrationTools Tools(IBuildInvoker build, IMigrateInvoker? migrate = null, ResolvedPackages? packages = null) =>
-        new(MigrationWorkspace.For(Path.Combine(_root, "build", "_build.csproj")), build, migrate ?? new FakeMigrate(this, report: null),
-            new FakePackages(packages ?? new ResolvedPackages(["Tamp.Core", "Tamp.NetCli.V10"])));
+    private MigrationTools Tools(IBuildInvoker build, IMigrateInvoker? migrate = null) =>
+        new(MigrationWorkspace.For(Path.Combine(_root, "build", "_build.csproj")), build, migrate ?? new FakeMigrate(this, report: null));
 
     // A migrated build project: only the marker the migration leaves in it matters here.
     private const string MigratedProject = """
@@ -908,11 +904,6 @@ public sealed class McpMigrationToolsTests : IDisposable
         new VerifiedError("build/Build.cs", 31, 30, 31, 34, "CS1061", "'GitRepository' does not contain a definition for 'Tags'", new FlaggedBy(FlaggedVia.Declaration, "injection.git-repository", "build/Build.cs", 12)),
         new VerifiedError("build/Build.cs", 40, 13, 40, 31, "CS0103", "The name 'SharedBuildHelpers' does not exist in the current context", null),
     ]);
-
-    private sealed class FakePackages(ResolvedPackages resolved) : IBuildPackages
-    {
-        public ResolvedPackages Resolve(string project) => resolved;
-    }
 
     private sealed class FakeBuild : IBuildInvoker
     {

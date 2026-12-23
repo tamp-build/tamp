@@ -185,6 +185,8 @@ public sealed class VerifyBuildTests : IDisposable
         Assert.Null(verify.Diagnostics[0].FlaggedBy);
         Assert.Null(verify.Diagnostics[2].FlaggedBy);
         Assert.Equal(MigrateExitCodes.UnflaggedErrors, exit);
+        // Of everything the compile read, the repository's own targets file is the one the hash does not cover.
+        Assert.Equal(["eng/after.targets"], verify.InputsNotHashed);
         // Nothing of the verify run is left: not in its scratch directory, and not in the repository, where
         // only the build's own output and the two reports are new.
         Assert.Empty(Directory.EnumerateFileSystemEntries(scratch));
@@ -210,10 +212,10 @@ public sealed class VerifyBuildTests : IDisposable
     public void A_Nuke_Reference_Behind_A_Props_File_And_Another_Project_Is_Found_And_Nothing_Is_Compiled()
     {
         var real = Repository(Fixed);
-        foreach (var name in new[] { "Shared", "Nuke.Fake" })
+        foreach (var name in new[] { "Shared", "Nuke.Components" })
         {
             Directory.CreateDirectory(Path.Combine(real, name));
-            var reference = name == "Shared" ? "<ItemGroup><ProjectReference Include=\"../Nuke.Fake/Nuke.Fake.csproj\" /></ItemGroup></Project>" : "</Project>";
+            var reference = name == "Shared" ? "<ItemGroup><ProjectReference Include=\"../Nuke.Components/Nuke.Components.csproj\" /></ItemGroup></Project>" : "</Project>";
             File.WriteAllText(Path.Combine(real, name, name + ".csproj"), Project.Replace("</Project>", reference, StringComparison.Ordinal));
         }
         File.WriteAllText(Path.Combine(real, "build", "Directory.Build.props"),
@@ -222,9 +224,38 @@ public sealed class VerifyBuildTests : IDisposable
 
         var result = new DotnetBuildCompiler(scratch).Compile(Path.Combine(real, "build", "_build.csproj"), TimeSpan.FromMinutes(10));
 
-        Assert.Equal("Nuke.Fake", result.NukePackage);
+        Assert.Equal("Nuke.Components", result.NukePackage);
         Assert.False(result.Succeeded);
         Assert.False(Directory.Exists(Path.Combine(real, "build", "bin")));
+    }
+
+    /// <summary>What a task prints, however it is dressed, is not in the report; which error it was and where, is.</summary>
+    [Fact]
+    public void What_The_Builds_Own_Tasks_Print_Is_Not_Repeated()
+    {
+        var real = Repository(Fixed);
+        File.WriteAllText(Path.Combine(real, "build", "Directory.Build.targets"), """
+            <Project>
+              <Target Name="Login" BeforeTargets="CoreCompile">
+                <Exec Command="echo login : error AUTH401: token $(FEED_TOKEN) was rejected" ContinueOnError="true" />
+                <Error Code="ACME1" Text="$(FEED_TOKEN)" ContinueOnError="ErrorAndContinue" />
+                <Exec Command="echo $(FEED_TOKEN) &amp;&amp; exit 3" />
+              </Target>
+              <PropertyGroup><FEED_TOKEN>s3cr3t-value</FEED_TOKEN></PropertyGroup>
+            </Project>
+
+            """);
+        var scratch = Directory.CreateDirectory(Path.Combine(_temp, "scratch")).FullName;
+
+        var exit = Program.Run(["nuke", "--root", real, "--dry-run", "--verify"], new DotnetBuildCompiler(scratch));
+
+        Assert.Equal(MigrateExitCodes.NotVerified, exit);
+        var json = File.ReadAllText(Path.Combine(real, "tamp-migration.json"));
+        Assert.DoesNotContain("s3cr3t", json, StringComparison.Ordinal);
+        Assert.DoesNotContain("s3cr3t", File.ReadAllText(Path.Combine(real, "tamp-migration.md")), StringComparison.Ordinal);
+        var errors = VerifyReport.Read(json)!.BuildErrors;
+        Assert.Contains(errors, e => e.StartsWith("ACME1 (build/Directory.Build.targets, line 4): (message withheld", StringComparison.Ordinal));
+        Assert.Contains(errors, e => e.StartsWith("MSB3073 (build/Directory.Build.targets, line 5): a command the build runs failed", StringComparison.Ordinal));
     }
 
     /// <summary>

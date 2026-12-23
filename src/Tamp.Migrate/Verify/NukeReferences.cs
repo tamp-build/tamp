@@ -1,47 +1,40 @@
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using System.Xml;
 using System.Xml.Linq;
 
 namespace Tamp.Migrate.Verify;
 
-// Is this build still NUKE's? Self-contained like VerifyReport.cs (no Roslyn, nothing else from Tamp.Migrate):
-// `tamp mcp` in Tamp.Cli links it, because a NUKE build that is asked for `--list` runs its default target.
+// Self-contained like VerifyReport.cs (no Roslyn, nothing else from Tamp.Migrate): `tamp mcp` in Tamp.Cli links it.
 
-/// <summary>The cheap signs of a NUKE build, read from text. Neither is proof that a build is not one.</summary>
+/// <summary>
+/// NUKE's own packages, by exact id. Another package or project may well be called <c>Nuke.Something</c>. Finding one
+/// shows that a build is NUKE's; finding none does not show that it is not (see Tamp.Cli's BuildGuard).
+/// </summary>
 internal static class NukeReferences
 {
-    private const string PackagePrefix = "Nuke.";
+    private static readonly HashSet<string> Packages = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Nuke.Build", "Nuke.Build.Shared", "Nuke.CodeGeneration", "Nuke.Common", "Nuke.Components", "Nuke.GlobalTool", "Nuke.MSBuildTasks",
+        "Nuke.ProjectModel", "Nuke.SolutionModel", "Nuke.SourceGenerators", "Nuke.Tooling", "Nuke.Tooling.Generator", "Nuke.Utilities",
+    };
 
-    // Literals and comments first, so that a name inside one is consumed with it.
-    private static readonly Regex NotCode = new(
-        "\"\"\"[\\s\\S]*?\"\"\"|\\$?@\\$?\"(?:[^\"]|\"\")*\"|\"(?:\\\\.|[^\"\\\\\\r\\n])*\"|'(?:\\\\.|[^'\\\\\\r\\n])+'|//[^\\r\\n]*|/\\*[\\s\\S]*?\\*/",
-        RegexOptions.CultureInvariant, TimeSpan.FromSeconds(2));
+    /// <summary>The id is one of NUKE's packages (<c>Nuke.Utilities.*</c> is a family) or the name one of its assemblies.</summary>
+    public static bool IsNuke(string name) =>
+        Packages.Contains(name) || name.StartsWith("Nuke.Utilities.", StringComparison.OrdinalIgnoreCase);
 
-    private static readonly Regex NukeBuildName = new(@"\bNukeBuild\b", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(2));
+    /// <summary>The first NUKE package the project file itself names, or null; null also for a project that isn't XML.</summary>
+    public static string? InProject(string projectText) => PackagesIn(projectText).FirstOrDefault(IsNuke);
 
-    public static bool IsNuke(string package) => package.StartsWith(PackagePrefix, StringComparison.OrdinalIgnoreCase);
-
-    /// <summary>The project file itself names a <c>Nuke.*</c> package. False also for a project that isn't XML.</summary>
-    public static bool InProject(string projectText)
+    /// <summary>The packages a project, props or targets file references; none for one that isn't XML.</summary>
+    public static IReadOnlyList<string> PackagesIn(string projectText)
     {
         try
         {
             return XDocument.Parse(projectText).Descendants()
-                .Where(e => e.Name.LocalName == "PackageReference")
-                .Any(e => IsNuke(e.Attribute("Include")?.Value ?? ""));
+                .Where(e => e.Name.LocalName is "PackageReference" or "GlobalPackageReference")
+                .Select(e => e.Attribute("Include")?.Value).OfType<string>().ToList();
         }
-        catch (XmlException) { return false; }
-    }
-
-    /// <summary>
-    /// The C# names <c>NukeBuild</c> outside a comment or a literal: as a base type, through an alias, or in a
-    /// disabled region. Migrated code that still does would not compile, so nothing is lost by not running it.
-    /// </summary>
-    public static bool InSource(string source)
-    {
-        try { return NukeBuildName.IsMatch(NotCode.Replace(source, " ")); }
-        catch (RegexMatchTimeoutException) { return true; } // can't tell, and the caller is deciding whether to run it
+        catch (XmlException) { return []; }
     }
 }
 
@@ -52,9 +45,10 @@ internal static class NukeReferences
 /// </summary>
 /// <param name="Names">Package and project names in the resolved graph.</param>
 /// <param name="Problem">Why it could not be resolved; null when it was.</param>
-internal sealed record ResolvedPackages(IReadOnlyList<string> Names, string? Problem = null)
+/// <param name="Messages">What NuGet itself recorded of the restore, by code: its own text, not a line someone printed.</param>
+internal sealed record ResolvedPackages(IReadOnlyList<string> Names, string? Problem = null, IReadOnlyList<(string Code, string Text)>? Messages = null)
 {
-    /// <summary>The <c>Nuke.*</c> package in the graph, or null.</summary>
+    /// <summary>The NUKE package in the graph, or null.</summary>
     public string? Nuke => Names.FirstOrDefault(NukeReferences.IsNuke);
 
     /// <summary>
@@ -64,19 +58,27 @@ internal sealed record ResolvedPackages(IReadOnlyList<string> Names, string? Pro
     public static IReadOnlyList<string> Arguments(string project) =>
         ["msbuild", project, "-nologo", "-t:Restore", "-nodeReuse:false", "-getProperty:ProjectAssetsFile"];
 
-    /// <summary>Reads the result of running <see cref="Arguments"/>. What the restore printed is never part of it.</summary>
-    public static ResolvedPackages Read(int exitCode, string stdout, string projectDirectory)
+    /// <summary>The assets file's path in the output of <see cref="Arguments"/>, or null when there is none.</summary>
+    public static string? AssetsFile(string stdout, string projectDirectory)
     {
-        if (exitCode != 0) return Unknown($"the build project's packages could not be restored (exit code {exitCode})");
         var path = stdout.ReplaceLineEndings("\n").Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).LastOrDefault();
-        if (string.IsNullOrEmpty(path)) return Unknown("the build project has no package assets file");
+        try { return string.IsNullOrEmpty(path) ? null : Path.GetFullPath(path, projectDirectory); }
+        catch (ArgumentException) { return null; }
+    }
+
+    public static ResolvedPackages Read(string? assetsFile)
+    {
+        if (string.IsNullOrEmpty(assetsFile)) return Unknown("the build project has no package assets file");
         try
         {
-            using var document = JsonDocument.Parse(File.ReadAllText(Path.GetFullPath(path, projectDirectory)));
-            if (document.RootElement.ValueKind != JsonValueKind.Object
-                || !document.RootElement.TryGetProperty("libraries", out var libraries) || libraries.ValueKind != JsonValueKind.Object)
-                return Unknown("the build project's package assets file has no list of packages");
-            return new ResolvedPackages(libraries.EnumerateObject().Select(l => l.Name.Split('/')[0]).ToList());
+            using var document = JsonDocument.Parse(File.ReadAllText(assetsFile));
+            var root = document.RootElement;
+            var messages = root.ValueKind == JsonValueKind.Object && root.TryGetProperty("logs", out var logs) && logs.ValueKind == JsonValueKind.Array
+                ? logs.EnumerateArray().Select(l => (Code: Text(l, "code"), Message: Text(l, "message"))).Where(l => l.Code.Length > 0).ToList()
+                : [];
+            if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("libraries", out var libraries) || libraries.ValueKind != JsonValueKind.Object)
+                return new ResolvedPackages([], "the build project's package assets file has no list of packages", messages);
+            return new ResolvedPackages(libraries.EnumerateObject().Select(l => l.Name.Split('/')[0]).ToList(), Messages: messages);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or ArgumentException or NotSupportedException)
         {
@@ -85,4 +87,7 @@ internal sealed record ResolvedPackages(IReadOnlyList<string> Names, string? Pro
     }
 
     public static ResolvedPackages Unknown(string problem) => new([], problem);
+
+    private static string Text(JsonElement e, string name) =>
+        e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() ?? "" : "";
 }

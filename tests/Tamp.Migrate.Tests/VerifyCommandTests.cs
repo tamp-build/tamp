@@ -251,7 +251,7 @@ public sealed class VerifyCommandTests : IDisposable
         Assert.Equal(0, compiler.Calls);
         var verify = VerifyReport.Read(File.ReadAllText(Path.Combine(_root, "tamp-migration.json")))!;
         Assert.Equal(VerifyStatus.NotCompiled, verify.Status);
-        Assert.Contains("still references Nuke.*", Assert.Single(verify.BuildErrors), StringComparison.Ordinal);
+        Assert.Contains("still references Nuke.Common", Assert.Single(verify.BuildErrors), StringComparison.Ordinal);
         Assert.Equal(before, Snapshot());
     }
 

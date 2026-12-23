@@ -22,27 +22,6 @@ internal sealed class ForwardingMigrateInvoker : IMigrateInvoker
     public MigrateRun Run(IReadOnlyList<string> args, TimeSpan timeout) => MigrateForwarder.Capture(args, timeout);
 }
 
-/// <summary>What the build project resolves to: the packages and projects of a restore that has just run.</summary>
-internal interface IBuildPackages
-{
-    ResolvedPackages Resolve(string project);
-}
-
-/// <summary>Real <see cref="IBuildPackages"/>: <c>dotnet msbuild -t:Restore</c>, then its assets file.</summary>
-internal sealed class RestoredBuildPackages : IBuildPackages
-{
-    private static readonly TimeSpan Limit = TimeSpan.FromMinutes(5);
-
-    public ResolvedPackages Resolve(string project)
-    {
-        if (ExecutableLocator.Current.ResolveDotnet() is not { } dotnet) return ResolvedPackages.Unknown(BuildProjectInvoker.DotnetNotFound);
-        var run = MigrateForwarder.CaptureProcess(dotnet, ResolvedPackages.Arguments(project), Limit);
-        return run.StartFailure is not null ? ResolvedPackages.Unknown("dotnet could not be started")
-            : run.TimedOut ? ResolvedPackages.Unknown($"restoring the build project's packages took more than {Limit.TotalMinutes:0} minutes")
-            : ResolvedPackages.Read(run.ExitCode, run.Stdout, Path.GetDirectoryName(Path.GetFullPath(project))!);
-    }
-}
-
 /// <summary>Where the migration tools work: the repository root and the build project's directory under it.</summary>
 /// <param name="Root">The repository root (absolute): where <c>tamp-migration.json</c> is.</param>
 /// <param name="BuildDirectory">The build project's directory, relative to <paramref name="Root"/>, with forward slashes.</param>
@@ -71,9 +50,9 @@ internal sealed record MigrationWorkspace(string Root, string BuildDirectory, st
 /// reads what it wrote, through the two contract files linked from Tamp.Migrate.
 /// </para>
 /// <para>
-/// What a child process printed is not passed on as it came: it can carry lines that are not for an agent
-/// (<c>::add-mask::</c>). Of a build, only what is parsed out of its output is returned; of Tamp.Migrate, when it
-/// gave no result, a few lines of its standard error without the runner commands (<see cref="SafeOutput"/>).
+/// What a build printed is not passed on: what is returned of its messages is decided by where they come from
+/// (<see cref="SafeOutput"/>). Of Tamp.Migrate, when it gave no result, its own messages on standard error are; when it could not be
+/// fetched, a few lines of the <c>dotnet</c> command's, with addresses cut to their host.
 /// </para>
 /// </summary>
 internal sealed class MigrationTools
@@ -107,14 +86,12 @@ internal sealed class MigrationTools
     private readonly MigrationWorkspace _where;
     private readonly IBuildInvoker _build;
     private readonly IMigrateInvoker _migrate;
-    private readonly IBuildPackages _packages;
 
-    public MigrationTools(MigrationWorkspace where, IBuildInvoker build, IMigrateInvoker migrate, IBuildPackages packages)
+    public MigrationTools(MigrationWorkspace where, IBuildInvoker build, IMigrateInvoker migrate)
     {
         _where = where ?? throw new ArgumentNullException(nameof(where));
         _build = build ?? throw new ArgumentNullException(nameof(build));
         _migrate = migrate ?? throw new ArgumentNullException(nameof(migrate));
-        _packages = packages ?? throw new ArgumentNullException(nameof(packages));
     }
 
     // ------------------------------------------------------------------ compile_diagnostics
@@ -145,11 +122,15 @@ internal sealed class MigrationTools
         if (MigrateForwarder.DispatchFailed(run.ExitCode))
             return NotRun(unflaggedOnly,
                 Started(run)
-                ? $"The {MigrateForwarder.PackageId} tool crashed (exit code {run.ExitCode}), so there is no result. This says nothing about the build." + Said(run.Stderr)
+                ? $"The {MigrateForwarder.PackageId} tool crashed (exit code {run.ExitCode}), so there is no result. This says nothing about the build." + Said(run.Stderr, ofTheTool: true)
                 : $"The {MigrateForwarder.PackageId} tool could not be fetched or started (`dotnet tool execute {MigrateForwarder.PackageId}@{MigrateForwarder.PackageVersion}` exited {run.ExitCode}), "
                   + "so nothing was compiled. It needs the .NET 10 SDK and that package on a NuGet feed." + Said(run.Stderr));
+        if (run.ExitCode == MigrateExitCodes.Usage && run.Stderr.Contains("unknown or incomplete option '--verify", StringComparison.Ordinal))
+            return NotRun(unflaggedOnly,
+                $"The published {MigrateForwarder.PackageId} {MigrateForwarder.PackageVersion} that was fetched is older than this tamp ({MigrateForwarder.CliVersion}): "
+                + "it has no --verify, so nothing was compiled. Update tamp to a released version whose Tamp.Migrate has it.");
         if (run.ExitCode is MigrateExitCodes.Usage or MigrateExitCodes.DirtyTree or MigrateExitCodes.Report)
-            return NotRun(unflaggedOnly, $"tamp migrate refused the run (exit code {run.ExitCode}), so nothing was compiled." + Said(run.Stderr));
+            return NotRun(unflaggedOnly, $"tamp migrate refused the run (exit code {run.ExitCode}), so nothing was compiled." + Said(run.Stderr, ofTheTool: true));
 
         // Exit 0, 4 or 5: the tool ran --verify and wrote its result into the report. Read it from there.
         var report = OpenReport();
@@ -221,9 +202,8 @@ internal sealed class MigrationTools
     private static bool Started(MigrateRun run) =>
         run.ExitCode != 1 || run.Stdout.Split('\n').Any(l => l.StartsWith("tamp-migrate ", StringComparison.Ordinal));
 
-    private static List<string> Capped(IReadOnlyList<string> all)
+    private static List<string> Capped(IReadOnlyList<string> lines)
     {
-        var lines = all.Where(l => !SafeOutput.IsRunnerCommand(l)).ToList();
         var kept = lines.Take(MaxBuildErrors).Select(Short).ToList();
         if (lines.Count > MaxBuildErrors) kept.Add($"… and {lines.Count - MaxBuildErrors} more in tamp-migration.md.");
         return kept;
@@ -232,12 +212,12 @@ internal sealed class MigrationTools
     // The last lines of what the tool said on standard error, for a run that produced no result. Bounded, and
     // without the lines written for a CI runner. Of an unhandled exception, what it was and not where: the trace is of no
     // use to an agent and names paths on this machine.
-    private static string Said(string stderr)
+    private static string Said(string stderr, bool ofTheTool = false)
     {
         var said = stderr.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0 && !SafeOutput.IsRunnerCommand(l)).ToList();
         var thrown = said.FindIndex(l => l.StartsWith("Unhandled exception", StringComparison.Ordinal));
-        var lines = (thrown >= 0 ? said.Skip(thrown).Take(1) : said.TakeLast(8))
-            .Select(l => Short(SafeOutput.WithoutUrlSecrets(l)))
+        var lines = (thrown >= 0 ? said.Skip(thrown).Take(1) : said.Where(l => !ofTheTool || l.StartsWith("tamp-migrate: ", StringComparison.Ordinal)).TakeLast(8))
+            .Select(l => Short(SafeOutput.HostsOnly(l)))
             .ToList();
         return lines.Count == 0 ? "" : " It said: " + string.Join(" | ", lines);
     }
@@ -254,8 +234,7 @@ internal sealed class MigrationTools
     public string MigrationStatus(int maxMarkers = DefaultMaxMarkers)
     {
         var report = OpenReport();
-        var sources = BuildFiles();
-        var markers = sources.SelectMany(Markers).ToList();
+        var markers = BuildFiles().SelectMany(Markers).ToList();
         var listed = markers.Take(Math.Clamp(maxMarkers, 0, MaxListed)).ToList();
         return JsonSerializer.Serialize(new MigrationStatusResult
         {
@@ -268,7 +247,7 @@ internal sealed class MigrationTools
                 listed,
                 listed.Count < markers.Count),
             Verify = LastVerify(report),
-            Parity = Parity(report, sources),
+            Parity = Parity(report),
         }, Json);
     }
 
@@ -283,7 +262,8 @@ internal sealed class MigrationTools
             return new VerifyInfo { Status = "none", Note = $"{ReportFile.Name} has no verify result: the last run did not verify. Run compile_diagnostics." };
 
         var now = v.InputsHash is null ? null : BuildInputs.Hash(_where.Root, _where.BuildDirectory);
-        var freshness = now is null ? "unknown" : now == v.InputsHash ? "current" : "stale";
+        // "current" only when nothing the compile read is outside the hash.
+        var freshness = now is null ? "unknown" : now != v.InputsHash ? "stale" : v.InputsNotHashed is { Count: 0 } ? "current" : "unknown";
         return new VerifyInfo
         {
             Status = v.Status,
@@ -294,6 +274,8 @@ internal sealed class MigrationTools
             Note = freshness switch
             {
                 "stale" => "The build's files are not the ones this result was taken from, so the counts are those of another build. Run compile_diagnostics for the current ones.",
+                "unknown" when now is not null && v.InputsNotHashed is { Count: > 0 } others =>
+                    $"It can't be told whether this result is of the build as it is now: the build also reads files that are not checked for changes ({string.Join(", ", others.Take(5))}{(others.Count > 5 ? ", …" : "")}). Run compile_diagnostics again.",
                 "unknown" => "It can't be told whether this result is of the build as it is now. Run compile_diagnostics again.",
                 _ => v.ExitCode == MigrateExitCodes.NotVerified
                     ? "That run could not verify the build (the build did not compile at all, or the error list is partial): the unflagged count is not a result."
@@ -302,7 +284,7 @@ internal sealed class MigrationTools
         };
     }
 
-    private ParityInfo Parity(ReportFile report, IReadOnlyList<BuildFile> sources)
+    private ParityInfo Parity(ReportFile report)
     {
         if (!report.Exists)
             return ParityInfo.Unavailable($"There is no {ReportFile.Name} at the repository root, so there is no recorded NUKE target graph to compare against.");
@@ -313,17 +295,13 @@ internal sealed class MigrationTools
                 $"{ReportFile.Name} records no NUKE target graph (nukeGraph): it was written by a Tamp.Migrate that did not record one, or from a build that was not NUKE's. "
                 + "The graph can only be read from the NUKE source: run `tamp migrate nuke --dry-run` on the commit before the migration and keep that report's nukeGraph.");
 
-        // `tamp mcp` also locates a NUKE `_build.csproj`. NUKE ignores arguments it doesn't know and runs the default
-        // target, so asking an unmigrated build for its catalog would run the build. This tool only reads.
-        // So it is run only once its resolved packages show that it is not NUKE's; "can't tell" is not that.
-        if (WhyNotRun(sources) is { } why) return ParityInfo.Unavailable(why) with { NukeTargets = nuke.Targets.Count };
-
-        // The same catalog list_targets returns. Only the graph parsed out of it is used: none of the build's output is passed on.
-        var (exit, stdout, _) = _build.Run(["--list", "--all", "--format", "json"]);
+        // The same catalog list_targets returns, from a build that was shown to be Tamp's (BuildGuard; NUKE would run its
+        // default target). Only the graph parsed out of it is used: none of the build's output is passed on.
+        var (exit, stdout, stderr) = _build.Run(["--list", "--all", "--format", "json"]);
+        if (exit == BuildProjectInvoker.NotRun) return ParityInfo.Unavailable("There is no Tamp graph to compare with: " + stderr) with { NukeTargets = nuke.Targets.Count };
         if (TampTargetGraph.ReadCatalog(stdout) is not { } tamp)
             return ParityInfo.Unavailable(
-                $"Tamp's target graph could not be read: the build project did not list its targets (exit code {exit.ToString(CultureInfo.InvariantCulture)}). "
-                + "It has to compile first; compile_diagnostics says what is in the way.") with { NukeTargets = nuke.Targets.Count };
+                $"Tamp's target graph could not be read: the build ran but did not list its targets (exit code {exit.ToString(CultureInfo.InvariantCulture)}).") with { NukeTargets = nuke.Targets.Count };
 
         var parity = GraphParity.Compare(nuke, tamp);
         return new ParityInfo
@@ -336,24 +314,6 @@ internal sealed class MigrationTools
                 .ToList(),
             Caveats = parity.Caveats,
         };
-    }
-
-    private string? WhyNotRun(IReadOnlyList<BuildFile> sources)
-    {
-        const string StillNuke = "so there is no Tamp graph yet, and it was not run. Finish `tamp migrate nuke` first.";
-        const string CantTell = "so it can't be told whether this is still a NUKE build, and it was not run (NUKE would run its default target).";
-        try
-        {
-            if (sources.FirstOrDefault(s => s.Path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) && NukeReferences.InSource(File.ReadAllText(s.FullPath))) is { } source)
-                return $"{source.Path} still uses NukeBuild, {StillNuke}";
-            if (NukeReferences.InProject(File.ReadAllText(_where.Project)))
-                return $"The build project still references Nuke.* packages, {StillNuke}";
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return $"The build's files could not all be read, {CantTell}"; }
-
-        var packages = _packages.Resolve(_where.Project);
-        if (packages.Problem is { } problem) return $"Parity needs the build's resolved packages, and {problem}, {CantTell} compile_diagnostics says what is in the way.";
-        return packages.Nuke is { } nuke ? $"The build project still resolves to {nuke} (from a props file, a property, or another project or package), {StillNuke}" : null;
     }
 
     // ------------------------------------------------------------------ the source as it is now

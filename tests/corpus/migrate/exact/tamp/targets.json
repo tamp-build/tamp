@@ -81,7 +81,7 @@
         "Test"
       ],
       "produces": [
-        "C:\\Temp\\claude\\2ef16015974796ed\\1388ff5d-9ec2-4e4a-b16d-edfd5c4847ff\\scratchpad\\wt\\b199\\artifacts\\*.nupkg"
+        "artifacts/*.nupkg"
       ],
       "capability": "Safe",
       "order_after": [],

@@ -59,6 +59,10 @@ internal static class MigrateForwarder
         }
     }
 
+    /// <summary>This tool's own version, with the commit it was built from when that is recorded.</summary>
+    internal static string CliVersion =>
+        System.Reflection.CustomAttributeExtensions.GetCustomAttribute<System.Reflection.AssemblyInformationalVersionAttribute>(typeof(MigrateForwarder).Assembly)?.InformationalVersion ?? PackageVersion;
+
     /// <summary>
     /// The same dispatch for a caller that must not share its console with the tool: <c>tamp mcp</c>, whose
     /// standard output is the MCP transport. The tool gets no standard input (ours is the transport's other

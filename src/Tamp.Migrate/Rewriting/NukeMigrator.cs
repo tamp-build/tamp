@@ -130,8 +130,24 @@ public sealed class NukeMigrator
             ChangedFiles = changed.Concat(generated.Select(g => g.Path)).ToList(),
             Sites = ordered,
             CarriedMarkers = carried.OrderBy(c => c.File, StringComparer.Ordinal).ThenBy(c => c.Line).ThenBy(c => c.RuleId, StringComparer.Ordinal).ToList(),
-            NukeGraph = TargetGraphExtractor.Extract(trees),
+            NukeGraph = TargetGraphExtractor.Extract(trees, ProjectFiles(repositoryFiles, readFile)),
         }) { Deleted = deleted, Warnings = warnings };
+    }
+
+    // The build project, and what MSBuild adds to it from its directory up to the root.
+    private List<(string Path, string Text)> ProjectFiles(IEnumerable<string>? repositoryFiles, Func<string, string?>? readFile)
+    {
+        if (readFile is null) return [];
+        var build = _options.BuildDirectory.Trim('/');
+        var paths = (repositoryFiles ?? []).Select(f => f.Replace('\\', '/'))
+            .Where(f => f.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase) && f[..Math.Max(0, f.LastIndexOf('/'))] == build).ToList();
+        for (var at = build; ; at = at[..Math.Max(0, at.LastIndexOf('/'))])
+        {
+            foreach (var name in new[] { "Directory.Build.props", "Directory.Build.targets", "Directory.Packages.props" })
+                paths.Add(at.Length == 0 ? name : $"{at}/{name}");
+            if (at.Length == 0) break;
+        }
+        return paths.Distinct(StringComparer.Ordinal).Select(p => (Path: p, Text: readFile(p))).Where(f => f.Text is not null).Select(f => (f.Path, f.Text!)).ToList();
     }
 
     // The guard behind #211: every `using Nuke.*` the migration leaves must carry a marker. One that doesn't

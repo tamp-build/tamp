@@ -27,18 +27,28 @@ internal static class Verifier
 
         var projectPath = Relative(root, project);
         var projectText = File.ReadAllText(project);
-        if (NukeReferences.InProject(projectText)) return StillNuke(projectPath, "Nuke.*");
+        if (NukeReferences.InProject(projectText) is { } named) return StillNuke(projectPath, named);
 
         var result = compiler.Compile(project, timeout);
         // The project doesn't say so itself: Directory.Build.props, a property, another project or package does.
         if (result.NukePackage is { } package) return StillNuke(projectPath, package);
-        if (result.Succeeded) return VerifyReport.Compiled(projectPath, []);
+        var notHashed = result.Inputs?.Where(i => !BuildInputs.Covers(root, buildDirectory, i) && !BuildInputs.Covers(root, buildDirectory, PhysicalPath.Of(i)))
+            .Select(i => Relative(root, i)).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).Take(20).ToList();
+        if (result.Succeeded) return VerifyReport.Compiled(projectPath, []) with { InputsNotHashed = notHashed };
         if (result.Errors.Count == 0)
-            return VerifyReport.NotCompiled(projectPath, result.BuildErrors.Count > 0 ? result.BuildErrors : ["The build failed without a compiler error."]);
+        {
+            var why = result.BuildErrors
+                .Concat(result.Failures.SelectMany(f => SafeOutput.Explain(f, result.NuGetMessages)
+                    .Select(text => $"{SafeOutput.ShownId(f.Id)}{(f.File is null ? "" : $" ({Relative(root, f.File)}{(f.Line > 0 ? $", line {f.Line}" : "")})")}: {text}")))
+                .Distinct(StringComparer.Ordinal).ToList();
+            return VerifyReport.NotCompiled(projectPath, why.Count > 0 ? why : ["The build failed without a compiler error."]);
+        }
 
         var attributor = new ErrorAttributor(sources, new SourceFile(projectPath, projectText), RuleNames(mapping));
         var errors = result.Errors.Select(e => e with { File = e.File is null ? null : Relative(root, e.File) });
-        return VerifyReport.Compiled(projectPath, attributor.Attribute(errors), result.Complete, result.GeneratedSources, result.GeneratedSourcesIncluded);
+        // Attributed by their text, and only then cut down to what can be repeated.
+        var attributed = attributor.Attribute(errors).Select(e => e with { Id = SafeOutput.ShownId(e.Id), Message = SafeOutput.CompilerText(e.Id, e.Message) }).ToList();
+        return VerifyReport.Compiled(projectPath, attributed, result.Complete, result.GeneratedSources, result.GeneratedSourcesIncluded) with { InputsNotHashed = notHashed };
     }
 
     private static VerifyReport StillNuke(string projectPath, string package) => VerifyReport.NotCompiled(projectPath,

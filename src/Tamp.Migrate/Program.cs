@@ -124,20 +124,11 @@ internal static class Program
         var result = new NukeMigrator(mapping, options)
             .Migrate(files, repositoryFiles, path => File.Exists(Path.Combine(root, path)) ? File.ReadAllText(Path.Combine(root, path)) : null);
 
-        if (!dryRun)
+        var written = new List<string>();
+        if (!dryRun && Rewrite(root, result, written) is { } failed)
         {
-            foreach (var file in result.Files.Where(f => result.Report.ChangedFiles.Contains(f.Path)))
-                File.WriteAllText(Path.Combine(root, file.Path), file.Text);
-            foreach (var gone in result.Deleted)
-                File.Delete(Path.Combine(root, gone));
-            foreach (var g in result.Generated)
-            {
-                var target = Path.Combine(root, g.Path);
-                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-                File.WriteAllText(target, g.Text);
-                if (g.Executable && !OperatingSystem.IsWindows())
-                    File.SetUnixFileMode(target, File.GetUnixFileMode(target) | UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute);
-            }
+            Console.Error.WriteLine($"tamp-migrate: {failed}. {Rewritten(written)} No report was written.");
+            return MigrateExitCodes.Report;
         }
 
         // Every run rewrites the report, and a build that is already migrated has no NUKE graph left in its source.
@@ -146,7 +137,8 @@ internal static class Program
 
         // The rewrite is on disk, so its report goes there before anything else can go wrong: a compile that is
         // interrupted must not leave a migrated tree with no account of what was done to it.
-        if (!WriteReports(root, result.Report)) return MigrateExitCodes.Report;
+        if (!WriteReports(root, result.Report, Rewritten(written)))
+            return MigrateExitCodes.Report;
 
         // With --dry-run nothing was rewritten, so this compiles the build as it stands (a migrated one, re-checked).
         if (verify)
@@ -166,7 +158,8 @@ internal static class Program
                 result.Report.Verify = VerifyReport.NotCompiled(buildDir, [$"--verify failed before it had a result ({ex.GetType().Name}): {ex.Message}"]);
             }
             result.Report.Verify = result.Report.Verify with { InputsHash = inputs, TakenAt = takenAt };
-            if (!WriteReports(root, result.Report)) return MigrateExitCodes.Report;
+            if (!WriteReports(root, result.Report, "That report is this run's, written before the compile. It has no verify result, and the one from this compile is lost: run it again."))
+                return MigrateExitCodes.Report;
         }
 
         // Quartz.NET-style forks (Fallout) or a build that's already Tamp: say so rather than report silence.
@@ -185,7 +178,33 @@ internal static class Program
         return result.Report.Verify is { } verified ? Announce(verified) : MigrateExitCodes.Success;
     }
 
-    private static bool WriteReports(string root, MigrationReport report)
+    // Puts the migrated build on disk. `written` gets each file as it is done; the result says which one failed, if one did.
+    private static string? Rewrite(string root, MigrationResult result, List<string> written)
+    {
+        var steps = result.Files.Where(f => result.Report.ChangedFiles.Contains(f.Path)).Select(f => (f.Path, Do: (Action<string>)(target => File.WriteAllText(target, f.Text))))
+            .Concat(result.Deleted.Select(gone => (Path: gone, Do: (Action<string>)File.Delete)))
+            .Concat(result.Generated.Select(g => (g.Path, Do: (Action<string>)(target =>
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                File.WriteAllText(target, g.Text);
+                if (g.Executable && !OperatingSystem.IsWindows())
+                    File.SetUnixFileMode(target, File.GetUnixFileMode(target) | UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute);
+            }))));
+        foreach (var (path, step) in steps)
+        {
+            try { step(Path.Combine(root, path)); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return $"{path} could not be written ({ex.GetType().Name})"; }
+            written.Add(path);
+        }
+        return null;
+    }
+
+    private static string Rewritten(List<string> written) => written.Count == 0
+        ? "No file of the build was changed."
+        : $"These files had already been changed: {string.Join(", ", written)}. Undo them with git, clear the problem and run again.";
+
+    // `otherwise` is what else there is to know when the report could not be written.
+    private static bool WriteReports(string root, MigrationReport report, string otherwise)
     {
         try
         {
@@ -194,7 +213,7 @@ internal static class Program
         }
         catch (IOException ex)
         {
-            Console.Error.WriteLine($"tamp-migrate: {ex.Message}");
+            Console.Error.WriteLine($"tamp-migrate: {ex.Message}. {otherwise}");
             return false;
         }
     }
@@ -273,7 +292,7 @@ internal static class Program
         w.WriteLine("  4 --verify found unflagged compiler errors, 5 --verify could not verify the build: it did not");
         w.WriteLine("  compile at all (no project, a failed restore, the time limit), or the compiler stopped early");
         w.WriteLine("  (a syntax error) and its partial error list has no unflagged error in it. 5 is not a pass.");
-        w.WriteLine("  6 the tamp-migration.json at the root can't be read or replaced; it is left as it was.");
+        w.WriteLine("  6 a report file at the root can't be read or replaced. Checked before anything is changed.");
     }
 }
 
@@ -312,7 +331,8 @@ internal static class CleanTree
             if (p.ExitCode != 0) return $"{root} isn't a git working tree ({stderr.Result.Trim()})";
             // This tool's own report files don't count: re-running after a migration is normal.
             var changed = stdout.Result.Split('\n', StringSplitOptions.RemoveEmptyEntries)
-                .Count(l => !l.TrimEnd('\r').EndsWith("tamp-migration.json", StringComparison.Ordinal)
+                .Count(l => !ReportWriter.IsTemporary(l.TrimEnd('\r', '"'))
+                         && !l.TrimEnd('\r').EndsWith("tamp-migration.json", StringComparison.Ordinal)
                          && !l.TrimEnd('\r').EndsWith("tamp-migration.md", StringComparison.Ordinal));
             return changed == 0 ? null : $"the working tree has {changed} uncommitted change(s)";
         }

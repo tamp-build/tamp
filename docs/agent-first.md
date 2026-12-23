@@ -233,6 +233,17 @@ your build's own graph. You do **not** run the build exe with an `mcp` argument
 protocol; doing so errors with a pointer here). This keeps the MCP SDK out of `Tamp.Core` and off
 every satellite.
 
+### Which builds are started
+
+`list_targets`, `describe_target`, `plan`, `run_target` and `migration_status` compile the build project, and start it only
+when it is shown to be a Tamp build: it resolves the package `Tamp.Core` and none of NUKE's, and its `Main` goes to
+`TampBuild.Execute<T>`, calling nothing on the way but the build's own code, everyday .NET types and `Tamp.*` packages. A
+NUKE build would ignore Tamp's arguments and run its default target. When it is not shown, nothing is run and the reason
+is returned: `{"error": "_build.csproj could not be shown to be a Tamp build, so it was not run: …"}` (from `run_target`,
+exit code `-1` with the reason in `stderr`; from `migration_status`, parity `unavailable`). If your `Main` does more than
+`Execute<Build>(args)`, move the rest into the build. Of compile errors these tools name the id and the place only;
+`compile_diagnostics` or `dotnet build` shows the messages.
+
 ### The NUKE migration loop
 
 Two read tools let an agent finish what [`tamp migrate nuke`](adr/0021-nuke-to-tamp-migration.md) left marked: resolve
@@ -283,15 +294,16 @@ for the last three statuses), `buildErrors` (for `not-compiled`), and `generated
 for a build that uses source generators (`false` means the counts are an upper bound).
 
 `file` is relative to the repository root; a file elsewhere is `(outside the repository)/` and its name. `buildErrors`
-holds only errors that have an id. Of an error about a command the build ran (`MSB3073`) it gives the exit code and
-not the command.
+names every error by id, with its file and line when it has them. The text of an error is the compiler's (ids `CS`, `CA`,
+`IDE`, `SYSLIB`, `TAMP`) or NuGet's, with addresses cut to scheme and host. For a few well-known MSBuild and SDK errors it is
+a fixed explanation. For everything else, such as an `<Error>` task or a command the build runs, it says that the message was
+withheld: run `dotnet build` yourself to read it.
 
 A `tamp-migration.json` that can't be read (a merge conflict in it, say) stops the run and is left as it is: it may be
 the only record of the NUKE target graph.
 
 **`migration_status`** reads the source and the report. To get Tamp's current graph it builds and lists the build
-project, as `list_targets` does. A build that is still NUKE's is not run: one whose source uses `NukeBuild`, or whose
-restored packages include any `Nuke.*`, however it is referenced. When that can't be determined it is not run either.
+project, as `list_targets` does, and with the same check: [only a Tamp build is started](#which-builds-are-started).
 Argument: `maxMarkers` (default 100).
 
 ```json
@@ -320,16 +332,20 @@ Argument: `maxMarkers` (default 100).
 - `report.problem` says why a report that is there can't be read. `verify.status` is then `unreadable`; it is `none`
   when there is no verify result.
 - `verify.freshness` compares a hash of the build's files with the one recorded when the result was taken: `current`,
-  `stale`, or `unknown` for a result with no hash. It covers the build directory's sources, projects, props and
-  targets, and `Directory.*.props` / `.targets`, `Directory.Packages.props`, `global.json` and `nuget.config` from
-  there up to the root. It does not cover a project elsewhere that the build references.
+  `stale`, or `unknown`. It covers the build directory's C#, project, props and targets files, and `Directory.*.props` /
+  `.targets`, `Directory.Build.rsp`, `global.json`, `nuget.config`, `packages.lock.json`, `.editorconfig` and
+  `.globalconfig` from there up to the root. When the compile read any other file (a linked source, an import from
+  elsewhere, another project), the result is `unknown` and `note` names some of them. It does not see the installed SDK,
+  restored packages, user-level configuration or environment variables.
 - `parity.status` is `match` (everything was compared), `match-with-gaps` (no difference found, but `caveats` names
   what could not be compared), `different`, or `unavailable` (with a `reason`). It compares the NUKE graph recorded in
   the report at migration time with Tamp's graph now. A difference's `kind` is `missing-in-tamp`, `extra-in-tamp` or
   `edges`; an edge is `dependsOn`, `after` or `triggers`. Restating an edge on its other end is not a difference:
   `A.Before(B)` is `B.After(A)`.
-- `parity.caveats` says what could not be compared: targets a component package brought in, an edge the syntax does
-  not name, a target or edge under `#if`, a `Try*` edge Tamp does not have. **One that is missing in Tamp is not
+- `parity.caveats` says what could not be compared: anything in the NUKE source or build project that was not recognised.
+  Examples are a component from a package, a call on a target that is not NUKE's own, any `#if`, a `<Compile>` or
+  `<Import>` in the project, a `Try*` edge Tamp does not have. A report from a version that did not record this has a
+  caveat too. **One that is missing in Tamp is not
   detected**, so check each by hand.
 
 ## Capability tiers — correct-by-default

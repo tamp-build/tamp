@@ -93,7 +93,8 @@ public sealed class MigrationReport
         verify = Verify,
     }, Json);
 
-    // The `nukeGraph` section; NukeTargetGraph.Read is its reader. A list with nothing in it is left out.
+    // The `nukeGraph` section; NukeTargetGraph.Read is its reader. A list with nothing in it is left out, except `gaps`:
+    // that it is there and empty is what says the whole graph was read.
     private static object GraphJson(NukeTargetGraph g) => new
     {
         targets = g.Targets.Select(t => new
@@ -111,7 +112,7 @@ public sealed class MigrationReport
             unresolved = Some(t.Unresolved),
         }),
         inheritedFrom = Some(g.InheritedFrom),
-        conditional = Some(g.Conditional),
+        gaps = g.Gaps,
     };
 
     private static IReadOnlyList<string>? Some(IReadOnlyList<string> names) => names.Count > 0 ? names : null;
@@ -170,9 +171,11 @@ public sealed class MigrationReport
             md.AppendLine().AppendLine(
                 $"The build class also took members from {string.Join(", ", g.InheritedFrom.Select(i => $"`{i}`"))}, declared outside the build's source: "
                 + "targets and edges they brought in are **not** in this graph.");
-        if (g.Conditional.Count > 0)
-            md.AppendLine().AppendLine(
-                $"The source was read with no symbols defined. These regions have a target or an edge in them, so check them by hand: {string.Join(", ", g.Conditional.Select(c => $"`{c}`"))}.");
+        if (g.Gaps.Count > 0)
+        {
+            md.AppendLine().AppendLine("Not everything around these targets could be read, so check these by hand:").AppendLine();
+            foreach (var gap in g.Gaps) md.AppendLine($"- {gap}");
+        }
 
         static string Edges(NukeTarget t)
         {

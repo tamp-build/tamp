@@ -34,8 +34,9 @@ internal static class MigrateExitCodes
     public const int NotVerified = 5;
 
     /// <summary>
-    /// The report at the root can't be replaced: it is there and can't be read (it may hold the only record of the
-    /// NUKE target graph), it is a link out of the repository, or writing it failed.
+    /// A report file at the root can't be replaced: the JSON is there and can't be read (it may hold the only record of
+    /// the NUKE target graph), one is read-only or a link out of the repository. Checked before anything is changed. A write
+    /// that fails later all the same, of a report or of the build, exits with this too, and the message names what had been changed.
     /// </summary>
     public const int Report = 6;
 

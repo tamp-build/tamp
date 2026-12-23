@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using Tamp.Migrate.Mapping;
 using Tamp.Migrate.Verify;
 using Xunit;
 
@@ -349,45 +350,89 @@ public sealed class VerifyCompilerTests
     [Fact]
     public void A_Build_That_Failed_Before_Compiling_Says_Why()
     {
-        var output = """
-            C:\repo\build\_build.csproj : error NU1102: Unable to find package Tamp.Core with version (>= 99.0.0) [C:\repo\build\_build.csproj]
-            C:\repo\build\_build.csproj : error NU1102:   - Found 48 version(s) in nuget.org [ Nearest version: 1.21.2 ] [C:\repo\build\_build.csproj]
-            C:\repo\build\_build.csproj : error NU1102: Unable to find package Tamp.Core with version (>= 99.0.0) [C:\repo\build\_build.csproj]
+        // What NuGet wrote into the assets file, and the ids on the console. The console's text is not used.
+        const string console = """
+            C:\repo\build\_build.csproj : error NU1102: something else [C:\repo\build\_build.csproj]
+            C:\repo\build\_build.csproj : error NU1301: something else [C:\repo\build\_build.csproj]
             """;
+        var why = Shown(console, ("NU1102", "Unable to find package Tamp.Core with version (>= 99.0.0)\n  - Found 48 version(s) in nuget.org [ Nearest version: 1.21.2 ]"),
+            ("NU1301", "Unable to load the service index for source https://me:hunter2@feed.example/hunter2/index.json?sig=hunter2."));
 
-        var why = DotnetBuildCompiler.BuildErrors(output, 1);
+        Assert.Equal(
+        [
+            "NU1102: Unable to find package Tamp.Core with version (>= 99.0.0)   - Found 48 version(s) in nuget.org [ Nearest version: 1.21.2 ]",
+            "NU1301: Unable to load the service index for source https://feed.example/…",
+        ], why);
+    }
 
-        Assert.Equal("NU1102: Unable to find package Tamp.Core with version (>= 99.0.0)", why[0]);
-        Assert.Equal(2, why.Count); // the repeated line once
+    // What a report shows of a build that failed before compiling.
+    private static IReadOnlyList<string> Shown(string console, params (string, string)[] nuget)
+    {
+        var root = Directory.CreateTempSubdirectory("tamp-shown-").FullName;
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(root, "build"));
+            File.WriteAllText(Path.Combine(root, "build", "_build.csproj"), "<Project />\n");
+            var text = console.Replace("{root}", root, StringComparison.Ordinal);
+            return Verifier.Run(root, "build", [], new Fixed(DotnetBuildCompiler.Failed(text, 1, Path.Combine(root, "build"), nuget)), MigrationMapping.LoadEmbedded(), TimeSpan.FromMinutes(1)).BuildErrors;
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    private sealed class Fixed(CompileResult result) : IBuildCompiler
+    {
+        public CompileResult Compile(string projectPath, TimeSpan timeout) => result;
     }
 
     [Fact]
     public void A_Build_That_Failed_Without_Any_Error_Line_Says_So_And_Repeats_Nothing()
     {
-        var why = DotnetBuildCompiler.BuildErrors("MSBUILD : something went wrong\nBuild FAILED.\n", 134);
+        var why = DotnetBuildCompiler.Failed("MSBUILD : something went wrong\nBuild FAILED.\n", 134, ".", []).BuildErrors;
 
         Assert.StartsWith("dotnet build exited 134 with no compiler error in its log", Assert.Single(why), StringComparison.Ordinal);
         Assert.DoesNotContain("something went wrong", why[0], StringComparison.Ordinal);
     }
 
-    /// <summary>A build's output can hold a value on its way to being masked, or the command line it was passed in.</summary>
-    [Fact]
-    public void What_A_Build_Printed_For_The_Runner_And_The_Commands_It_Ran_Are_Not_Repeated()
+    /// <summary>Whatever a line on the console looks like, only its id and the file it names are taken from it.</summary>
+    [Theory]
+    [InlineData("  error AUTH401: hunter2 was rejected", "AUTH401: (message withheld")]
+    [InlineData("Authorization: Bearer hunter2 error HTTP401: hunter2", "HTTP401: (message withheld")]
+    [InlineData("error ACME1: hunter2", "ACME1: (message withheld")]
+    [InlineData("error hunter2: denied", "(id withheld): (message withheld")]
+    [InlineData("error CS0103: hunter2", "CS0103: (message withheld")] // printed, not in the compiler's log
+    [InlineData("error NU1301: hunter2", "NU1301: (message withheld")] // printed, not in NuGet's record
+    [InlineData("error TS2304: Cannot find name 'hunter2'", "TS2304: (message withheld")]
+    [InlineData("curl: (22) error E22: hunter2", "E22")]
+    [InlineData("{root}/build/_build.csproj(9,5): error MSB3073: The command \"login --token hunter2\" exited with code 7. [x]", "MSB3073 (build/_build.csproj, line 9): a command the build runs failed. The command and its output are not shown.")]
+    [InlineData("{root}/hunter2/missing.cs(9,5): error ACME2: x", "ACME2: (message withheld")] // no such file, so not a place
+    [InlineData("  hunter2: error MSB4019: The imported project \"hunter2\" was not found", "MSB4019: a file the project imports was not found.")]
+    [InlineData("{root}/build/_build.csproj : error NETSDK1045: hunter2", "NETSDK1045 (build/_build.csproj): the .NET SDK in use does not support")]
+    [InlineData("multi\nerror X\nhunter2 : error ABC123: a\nhunter2\n", "ABC123: (message withheld")]
+    [InlineData("::add-mask::hunter2\n::error file=x::error ABC1: hunter2", "(id withheld): (message withheld")]
+    public void The_Text_Of_A_Line_On_The_Console_Is_Never_Returned(string console, string shown)
     {
-        var why = DotnetBuildCompiler.BuildErrors("""
-            ::add-mask::hunter2
-            ::error file=x::error ABC1: hunter2
-              /repo/build/_build.csproj(9,5): error MSB3073: The command "login --token hunter2" exited with code 7. [/repo/build/_build.csproj]
-              /repo/build/_build.csproj(9,5): error MSB3073: The command "login --pin 4242
-              /repo/build/_build.csproj : error NU1301: Unable to load the service index for source https://me:hunter2@feed.example/index.json?sig=hunter2. [/repo/build/_build.csproj]
-            """, 1);
+        var why = string.Join("\n", Shown(console));
 
-        Assert.Equal(
-        [
-            "MSB3073: a command the build runs exited with code 7 (the command is left out)",
-            "MSB3073: a command the build runs failed (the command is left out)",
-            "NU1301: Unable to load the service index for source https://feed.example/index.json",
-        ], why);
+        Assert.DoesNotContain("hunter2", why, StringComparison.Ordinal);
+        if (!shown.StartsWith("E22", StringComparison.Ordinal)) Assert.StartsWith(shown, why, StringComparison.Ordinal);
+    }
+
+    /// <summary>In the compiler's log too it is whose error it is that counts: any analyzer or generator can write there.</summary>
+    [Theory]
+    [InlineData("CS0103", true)]
+    [InlineData("CA2000", true)]
+    [InlineData("IDE0005", true)]
+    [InlineData("SYSLIB1045", true)]
+    [InlineData("TAMP001", true)]
+    [InlineData("CS8785", false)] // quotes the exception of a generator
+    [InlineData("ACME001", false)]
+    [InlineData("CSX1", false)]
+    [InlineData("cs0103", false)]
+    [InlineData("CS0103 hunter2", false)]
+    public void The_Text_Of_A_Compile_Error_Is_Returned_Only_For_The_Toolchains_Own(string id, bool shown)
+    {
+        Assert.Equal(shown ? "the text" : SafeOutput.Withheld, SafeOutput.CompilerText(id, "the text"));
+        Assert.DoesNotContain("hunter2", SafeOutput.ShownId(id), StringComparison.Ordinal);
     }
 
     // ------------------------------------------------------------------ is it NUKE's?
@@ -401,13 +446,14 @@ public sealed class VerifyCompilerTests
             var assets = Path.Combine(directory, "project.assets.json");
             File.WriteAllText(assets, """{"libraries":{"Acme.Build/2.0.0":{"type":"package"},"Nuke.Common/9.0.4":{"type":"package"}}}""");
 
-            Assert.Equal("Nuke.Common", ResolvedPackages.Read(0, "warning: x\n" + assets + "\n", directory).Nuke);
+            Assert.Equal(assets, ResolvedPackages.AssetsFile("warning: x\n" + assets + "\n", directory));
+            Assert.Null(ResolvedPackages.AssetsFile("\n", directory));
+            Assert.Equal("Nuke.Common", ResolvedPackages.Read(assets).Nuke);
             // No answer is not "no".
-            Assert.NotNull(ResolvedPackages.Read(1, assets, directory).Problem);
-            Assert.NotNull(ResolvedPackages.Read(0, "", directory).Problem);
-            Assert.NotNull(ResolvedPackages.Read(0, assets + ".none", directory).Problem);
+            Assert.NotNull(ResolvedPackages.Read(null).Problem);
+            Assert.NotNull(ResolvedPackages.Read(assets + ".none").Problem);
             File.WriteAllText(assets, "{}");
-            Assert.NotNull(ResolvedPackages.Read(0, assets, directory).Problem);
+            Assert.NotNull(ResolvedPackages.Read(assets).Problem);
         }
         finally { Directory.Delete(directory, recursive: true); }
     }

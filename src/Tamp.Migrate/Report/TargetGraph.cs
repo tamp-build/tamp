@@ -67,10 +67,10 @@ internal sealed record NukeTargetGraph
     public IReadOnlyList<string> InheritedFrom { get; init; } = [];
 
     /// <summary>
-    /// <c>#if</c> regions with a target or an edge in them, as <c>file:line #if CONDITION</c>. The source was read with
-    /// no symbols defined, so what is in <see cref="Targets"/> from them, or missing, may not be what NUKE compiled.
+    /// What else the extraction could not vouch for, as sentences. Empty only when it recognised everything it met. The
+    /// section always has this list: a graph without it was not checked, and is read as having a gap.
     /// </summary>
-    public IReadOnlyList<string> Conditional { get; init; } = [];
+    public IReadOnlyList<string> Gaps { get; init; } = [];
 
     /// <summary>
     /// Reads the <c>nukeGraph</c> section of a <c>tamp-migration.json</c>. Null when the report has none (it was
@@ -107,10 +107,33 @@ internal sealed record NukeTargetGraph
                         Unresolved = Json.Names(t, "unresolved"),
                     }).ToList(),
                 InheritedFrom = Json.Names(g, "inheritedFrom"),
-                Conditional = Json.Names(g, "conditional"),
+                Gaps = Json.Names(g, "gaps").Concat(Whole(g) ? [] : [NotWhole]).ToList(),
             };
         }
     }
+
+    private const string NotWhole = "The recorded graph is damaged or was written by another version of Tamp.Migrate, so what is missing from it is not known.";
+
+    private static readonly HashSet<string> TargetLists =
+        new(StringComparer.Ordinal) { "dependsOn", "dependentFor", "before", "after", "triggers", "triggeredBy", "unresolved" };
+
+    // Everything in the section is something this version writes, so the reader above dropped nothing.
+    private static bool Whole(JsonElement g) =>
+        g.TryGetProperty("gaps", out _) && g.TryGetProperty("targets", out var targets) && targets.ValueKind == JsonValueKind.Array
+        && g.EnumerateObject().All(p => p.Name switch
+        {
+            "targets" => true,
+            "gaps" or "inheritedFrom" => IsNames(p.Value),
+            _ => false,
+        })
+        && targets.EnumerateArray().All(t => Json.Text(t, "name") is { Length: > 0 } && t.EnumerateObject().All(p =>
+            p.Name is "name" or "file" or "line"
+            || (TargetLists.Contains(p.Name) && IsNames(p.Value))
+            || (p.Name == "optional" && p.Value.ValueKind == JsonValueKind.Array && p.Value.EnumerateArray().All(o => Json.Text(o, "target") is { Length: > 0 }
+                && Json.Text(o, "edge") is "dependsOn" or "dependentFor" or "before" or "after" or "triggers" or "triggeredBy"))));
+
+    private static bool IsNames(JsonElement e) =>
+        e.ValueKind == JsonValueKind.Array && e.EnumerateArray().All(i => i.ValueKind == JsonValueKind.String && Json.String(i) is { Length: > 0 });
 }
 
 /// <summary>One target of the migrated build, as Tamp's own catalog lists it.</summary>
@@ -342,12 +365,10 @@ internal sealed record GraphParity
                 + "check each component's targets by hand. One that Tamp has from the matching component is listed as extra-in-tamp.");
         foreach (var t in nuke.Targets.Where(t => t.Unresolved.Count > 0))
             caveats.Add(
-                $"NUKE target {t.Name}: {string.Join(" ", t.Unresolved)} could not be read as target names from the source, "
+                $"NUKE target {t.Name}: {string.Join(" ", t.Unresolved)} could not be read from the source, "
                 + "so the edges it declared are not in the recorded NUKE graph, and one that is missing in Tamp is not detected.");
-        foreach (var region in nuke.Conditional)
-            caveats.Add(
-                $"{region} (line of the NUKE source) has a target or an edge in it. The source was read with no symbols defined, "
-                + "so what NUKE compiled there may differ from the recorded graph. Compare that region by hand.");
+        foreach (var gap in nuke.Gaps)
+            caveats.Add($"In the NUKE source: {gap} A target or an edge that came from there and is missing in Tamp is not detected.");
         foreach (var (kind, target, other) in notInTamp.All)
             caveats.Add(
                 $"NUKE's {target} {kind} {other} was a Try* call, which counts only when the build has {other}. Tamp has no such edge. "
@@ -395,7 +416,7 @@ file static class Json
         e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.String ? String(p) : null;
 
     // Half of an escaped surrogate pair parses, and throws when it is read (ReportFile.Open says so for a report).
-    private static string? String(JsonElement e)
+    public static string? String(JsonElement e)
     {
         try { return e.GetString(); }
         catch (InvalidOperationException) { return null; }

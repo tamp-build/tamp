@@ -149,19 +149,17 @@ public sealed class MigrateForwarderTests
     [Fact]
     public void The_Build_Is_Run_Captured_And_A_Read_Is_Bounded()
     {
-        var limits = new List<TimeSpan>();
-        var invoker = new Mcp.BuildProjectInvoker("build/Build.csproj", (_, arguments, limit) =>
-        {
-            Assert.Equal(["run", "--project", "build/Build.csproj", "--"], arguments.Take(4));
-            limits.Add(limit);
-            return new MigrateRun(0, "out", "err");
-        });
+        using var build = new GuardedBuild();
+        build.Compile("class Build : Tamp.TampBuild { static int Main(string[] args) => Execute<Build>(args); }", ["Tamp.Core"]);
+        var invoker = build.Invoker();
 
-        Assert.Equal((0, "out", "err"), invoker.Run(["--list", "--all", "--format", "json"]));
+        invoker.Run(["--list", "--all", "--format", "json"]);
         invoker.Run(["Pack", "--plan", "--format", "json"]);
         invoker.Run(["Deploy", "--enforce", "agent"]);
 
-        Assert.Equal([Mcp.BuildProjectInvoker.ReadLimit, Mcp.BuildProjectInvoker.ReadLimit, Timeout.InfiniteTimeSpan], limits);
+        var read = Mcp.BuildProjectInvoker.ReadLimit;
+        // The compile before each is bounded whatever follows it.
+        Assert.Equal([read, read, read, read, read, Timeout.InfiniteTimeSpan], build.Limits);
     }
 
     [Fact]
@@ -172,7 +170,7 @@ public sealed class MigrateForwarderTests
         var (exit, stdout, stderr) = invoker.Run(["--list"]);
 
         Assert.Equal((-1, ""), (exit, stdout));
-        Assert.Contains("did not answer within 10 minutes", stderr, StringComparison.Ordinal);
+        Assert.Contains("did not compile within 10 minutes", stderr, StringComparison.Ordinal);
     }
 
     [Fact]

@@ -94,6 +94,12 @@ internal sealed record VerifyReport
     /// </summary>
     public string? InputsHash { get; init; }
 
+    /// <summary>
+    /// Files the build was compiled from that <see cref="InputsHash"/> does not cover, so a change to one of them would not
+    /// show. Empty when it covers all of them; null when that was not established (the build failed before it compiled).
+    /// </summary>
+    public IReadOnlyList<string>? InputsNotHashed { get; init; }
+
     /// <summary>When the compile started, UTC, as <c>yyyy-MM-ddTHH:mm:ssZ</c>.</summary>
     public string? TakenAt { get; init; }
 
@@ -101,7 +107,7 @@ internal sealed record VerifyReport
 
     public IReadOnlyList<VerifiedError> Diagnostics { get; init; } = [];
 
-    /// <summary>With <see cref="VerifyStatus.NotCompiled"/>: why, in the build's own words.</summary>
+    /// <summary>With <see cref="VerifyStatus.NotCompiled"/>: why. No text a build printed (<see cref="SafeOutput"/>).</summary>
     public IReadOnlyList<string> BuildErrors { get; init; } = [];
 
     /// <summary>Source files the build's own source generators produced. 0 for a build that uses none.</summary>
@@ -192,6 +198,8 @@ internal sealed record VerifyReport
                 Unflagged = Number(v, "unflagged"),
                 InputsHash = Text(v, "inputsHash"),
                 TakenAt = Text(v, "takenAt"),
+                InputsNotHashed = v.TryGetProperty("inputsNotHashed", out var n) && n.ValueKind == JsonValueKind.Array
+                    ? n.EnumerateArray().Select(i => (i.ValueKind == JsonValueKind.String ? String(i) : null) ?? "(unreadable)").ToList() : null,
                 GeneratedSources = Number(v, "generatedSources"),
                 GeneratedSourcesIncluded = v.TryGetProperty("generatedSourcesIncluded", out var g) && g.ValueKind == JsonValueKind.True,
                 Files = Items(v, "files").Select(f => new VerifyFileSummary(

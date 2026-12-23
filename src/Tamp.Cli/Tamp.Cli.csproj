@@ -46,7 +46,7 @@
     The two report contracts are linked the same way, for the `tamp mcp` migration tools (#199): the `verify`
     section of tamp-migration.json and its reader, and the `nukeGraph` section with the parity diff. So are the
     rules both sides have to agree on: what counts as a NUKE build, what the verify result's hash covers, what may
-    be repeated of a child's output, when a report is unreadable. All are written to be linked: the framework and
+    be repeated of a build's messages, when a report is unreadable. All are written to be linked: the framework and
     each other, nothing else from Tamp.Migrate.
   -->
   <ItemGroup>

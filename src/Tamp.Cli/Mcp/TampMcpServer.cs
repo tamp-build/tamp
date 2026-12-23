@@ -27,7 +27,6 @@ internal static class TampMcpServer
         builder.Services.AddSingleton<TampMcpTools>();
         builder.Services.AddSingleton(MigrationWorkspace.For(buildProject));
         builder.Services.AddSingleton<IMigrateInvoker, ForwardingMigrateInvoker>();
-        builder.Services.AddSingleton<IBuildPackages, RestoredBuildPackages>();
         builder.Services.AddSingleton<MigrationTools>();
         builder.Services.AddSingleton<TampMcpToolset>();
         builder.Services
@@ -53,16 +52,21 @@ internal sealed class TampMcpToolset
         _migration = migration;
     }
 
-    [McpServerTool(Name = "list_targets"), Description("List the build's targets with their dependencies, produced artifacts, and capability tier (JSON).")]
+    // One check for every tool that starts the build (BuildGuard).
+    private const string Starts =
+        "Compiles the build project first, and starts it only when it is shown to be a Tamp build (its Main goes to TampBuild.Execute<T> "
+        + "and to no other package); otherwise the reason is returned.";
+
+    [McpServerTool(Name = "list_targets"), Description("List the build's targets with their dependencies, produced artifacts, and capability tier (JSON). " + Starts)]
     public string ListTargets() => _tools.ListTargets();
 
-    [McpServerTool(Name = "describe_target"), Description("Describe one target: inputs/outputs, dependencies, and capability tier (JSON).")]
+    [McpServerTool(Name = "describe_target"), Description("Describe one target: inputs/outputs, dependencies, and capability tier (JSON). " + Starts)]
     public string DescribeTarget([Description("The target name.")] string name) => _tools.DescribeTarget(name);
 
-    [McpServerTool(Name = "plan"), Description("Show the resolved execution order (DAG slice) for a target without running anything (JSON).")]
+    [McpServerTool(Name = "plan"), Description("Show the resolved execution order (DAG slice) for a target without running any target (JSON). " + Starts)]
     public string Plan([Description("The target to plan.")] string target) => _tools.Plan(target);
 
-    [McpServerTool(Name = "run_target"), Description("Run a target under agent capability enforcement (side-effectful work is denied unless allowSideEffects=true). Returns an exit + per-target summary.")]
+    [McpServerTool(Name = "run_target"), Description("Run a target under agent capability enforcement (side-effectful work is denied unless allowSideEffects=true). Returns an exit + per-target summary. " + Starts)]
     public string RunTarget(
         [Description("The target to run.")] string target,
         [Description("Elevate to permit side-effectful work (publish/deploy/secret-reveal). Default false.")] bool allowSideEffects = false)
@@ -94,12 +98,14 @@ internal sealed class TampMcpToolset
     internal const string MigrationStatusDescription =
         "NUKE-to-Tamp migration loop: where the migration stands, from tamp-migration.json plus the source as it is now. Changes "
         + "no source file. To read Tamp's graph it restores, builds and runs the migrated build project to list its targets (bin/, "
-        + "obj/), as list_targets does; a build that is still NUKE's, or can't be shown not to be, is not run. Returns JSON: "
+        + "obj/), as list_targets does; a build that can't be shown to be Tamp's (one that is still NUKE's, say) is not run, and parity is unavailable with the reason. Returns JSON: "
         + "report {path, exists, problem: why it can't be read}; markers {count, byRule[] "
         + "{ruleId, count}, items[] {file, line, ruleId, text}, truncated}: the // TAMP-MIGRATE(rule-id) comments in the "
         + "build's source now (this list decides what is left, not the marker lists in the report, which are one run's); verify {status, unflagged, errors, takenAt, freshness: current | stale | unknown, note}: the last "
         + "compile_diagnostics / --verify result in the report, status \"none\" when there is none; believe it only when freshness is "
-        + "current; parity {status: match | match-with-gaps | different | unavailable, reason, "
+        + "current. That compares a hash of the build directory's C#, project, props and targets files and of the MSBuild, NuGet, SDK "
+        + "and .editorconfig files from there up to the root; it is unknown when the compile read any other file of the repository, and it does not see the "
+        + "installed SDK, restored packages or environment variables; parity {status: match | match-with-gaps | different | unavailable, reason, "
         + "nukeTargets, tampTargets, differences[] {target, kind: missing-in-tamp | extra-in-tamp | edges, edges[] {edge: "
         + "dependsOn | after | triggers, missingInTamp[], extraInTamp[]}}, caveats[]}: the NUKE target graph recorded at "
         + "migration time against Tamp's current graph. Edges are compared in one direction each, so A.Before(B) equals "

@@ -63,7 +63,6 @@ public sealed class McpServerSmokeTests
         services.AddSingleton<TampMcpTools>();
         services.AddSingleton(MigrationWorkspace.For(Path.Combine(repository, "build", "Build.csproj")));
         services.AddSingleton<IMigrateInvoker>(migrate);
-        services.AddSingleton<IBuildPackages, RestoredBuildPackages>(); // never asked: there is no recorded graph
         services.AddSingleton<MigrationTools>();
         services.AddSingleton<TampMcpToolset>();
         services.AddMcpServer().WithTools<TampMcpToolset>();
