@@ -224,7 +224,7 @@ internal sealed partial class FileMigration
         else if (_mapping.Rules.FirstOrDefault(r => r.MatchKind == "identifier" && r.Category == rule.Category && r.Names.Contains(name)) is { } unshipped)
         {
             // The identifier rules skip the right side of a qualified name.
-            Mark(q, unshipped.Id, Outcome.Manual, unshipped.Marker!);
+            Mark(q, unshipped.Id, Outcome.Manual, (q.Parent is SimpleBaseTypeSyntax ? UnshippedText(unshipped, name) : null) ?? unshipped.Marker!);
         }
         else
         {
@@ -333,6 +333,20 @@ internal sealed partial class FileMigration
                 return UnshippedHookText(unshipped, member, hook);
         }
         return null;
+    }
+
+    // What a component Tamp doesn't ship brought to the build, by itself and through the unshipped ones it
+    // inherits: dropping it from the base list drops all of that, and only a missing target shows. Said
+    // there, once; its other uses get the rule's text. Null for a rule, or a component, the mapping has nothing to say about.
+    private string? UnshippedText(MappingRule rule, string name)
+    {
+        if (ComponentRule("components-namespace") is not { } components || rule.Category != components.Category) return null;
+        if (Components.UnshippedInterface(name)?.Contributes is not { } own) return null;
+        var text = new StringBuilder($"{rule.Marker} {name}: {own}");
+        foreach (var inherited in Components.NukeClosure(name).Skip(1).Select(Components.UnshippedInterface))
+            if (inherited?.Contributes is { } more)
+                text.Append(System.Globalization.CultureInfo.InvariantCulture, $" It inherited {inherited.Name}: {more}");
+        return text.ToString();
     }
 
     // `class Build : NukeBuild, IHazGitVersion` where the build declares IHazGitVersion itself (vendored components).
@@ -668,6 +682,25 @@ internal sealed class ComponentIndex
     public bool DeclaresOrInherits(TypeDeclarationSyntax part, string member) =>
         _byPart.TryGetValue(part, out var type) && (Declares(type, member, null) || OwnInterfaces(type, []).Any(o => Declares(o, member, null)));
 
+    /// <summary>
+    /// The component Tamp doesn't ship that a type of the build's own gets a target from; null when it declares
+    /// the target itself, gets it from its own bases, or from a component Tamp has.
+    /// </summary>
+    public string? UnshippedTarget(string simpleName, string target)
+    {
+        if (!_bySimpleName.TryGetValue(simpleName, out var types)) return null;
+        foreach (var type in types)
+        {
+            if (Members(type, []).Any(m => m.Member is PropertyDeclarationSyntax { ExplicitInterfaceSpecifier: null } p && p.Identifier.Text == target)
+                || OwnInterfaces(type, []).Any(o => Declares(o, target, null)))
+                return null;
+            var names = NukeSet(type, includeBaseClasses: true, []);
+            if (names.Any(n => _components.Interface(n)?.Target == target)) return null;
+            if (names.FirstOrDefault(n => _components.UnshippedInterface(n)?.Targets.Contains(target) == true) is { } unshipped) return unshipped;
+        }
+        return null;
+    }
+
     /// <summary>What to add to this declaration: set on the part of a type that first lists a component.</summary>
     public TypePlan? Plan(TypeDeclarationSyntax part) => _plans.GetValueOrDefault(part);
 
@@ -903,6 +936,7 @@ internal static class ComponentSyntax
     public static TypeSyntax? TypedAs(ExpressionSyntax expression) => expression switch
     {
         ParenthesizedExpressionSyntax p => TypedAs(p.Expression),
+        PostfixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.SuppressNullableWarningExpression } s => TypedAs(s.Operand),
         CastExpressionSyntax cast => cast.Type,
         BinaryExpressionSyntax asCast when asCast.IsKind(SyntaxKind.AsExpression) => asCast.Right as TypeSyntax,
         InvocationExpressionSyntax { ArgumentList.Arguments.Count: 0 } inv => inv.Expression switch

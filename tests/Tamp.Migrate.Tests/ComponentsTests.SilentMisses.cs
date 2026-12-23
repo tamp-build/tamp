@@ -388,7 +388,7 @@ public sealed partial class ComponentsTests
     public void A_Carried_Markers_Line_Is_Its_Line_After_The_Run()
     {
         // The second run has something to do above the marker, which moves it.
-        var (output, report) = Run("using Tamp;\n\nclass Build : TampBuild\n{\n    void Log() => Serilog.Log.Information(\"x\");\n    // TAMP-MIGRATE(boilerplate.entrypoint-default): Add .Default().\n    void Other() { }\n}\n");
+        var (output, report) = Run("using Tamp;\n\nclass Build : TampBuild\n{\n    object Mine() => InvokedTargets;\n    // TAMP-MIGRATE(boilerplate.entrypoint-default): Add .Default().\n    void Other() { }\n}\n");
 
         var carried = Assert.Single(report.CarriedMarkers);
         Assert.Equal(7, carried.Line);

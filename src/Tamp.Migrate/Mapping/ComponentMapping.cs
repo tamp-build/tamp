@@ -36,7 +36,17 @@ public sealed record ComponentInterface(
 public sealed record UnshippedHook(string Target, string Call);
 
 /// <summary>One <c>components.unshipped</c> entry: what a <c>components.unshipped</c> interface inherits in NUKE.</summary>
-public sealed record UnshippedComponent(string Name, IReadOnlyList<string> Inherits, IReadOnlyDictionary<string, UnshippedHook> Hooks);
+public sealed record UnshippedComponent(string Name, IReadOnlyList<string> Inherits, IReadOnlyDictionary<string, UnshippedHook> Hooks)
+{
+    /// <summary>The targets it declares.</summary>
+    public IReadOnlyList<string> Targets { get; init; } = [];
+
+    /// <summary>
+    /// What a build that implements it gets from it, in sentences: targets, parameters, injected members, and
+    /// the settings it adds to other components' tool calls.
+    /// </summary>
+    public string? Contributes { get; init; }
+}
 
 /// <summary>
 /// The <c>components</c> section of <c>mapping.yaml</c>: the <c>Nuke.Components</c> interfaces and what a migrated
@@ -138,7 +148,11 @@ public sealed record ComponentMapping(
     private static UnshippedComponent ParseUnshipped(string name, Dictionary<object, object> u) => new(
         name,
         Strings(u, "inherits"),
-        Entries(u, "hooks", m => new UnshippedHook(Str(m, "target")!, Str(m, "call")!)));
+        Entries(u, "hooks", m => new UnshippedHook(Str(m, "target")!, Str(m, "call")!)))
+    {
+        Targets = Strings(u, "targets"),
+        Contributes = Str(u, "contributes"),
+    };
 
     private static Dictionary<string, T> Entries<T>(Dictionary<object, object> d, string key, Func<Dictionary<object, object>, T> parse) =>
         d.TryGetValue(key, out var v)

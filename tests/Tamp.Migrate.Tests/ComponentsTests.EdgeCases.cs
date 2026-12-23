@@ -18,7 +18,7 @@ namespace Tamp.Migrate.Tests;
 public sealed partial class ComponentsTests
 {
     private const string MembersMarker = "// TAMP-MIGRATE(components.members): ";
-    private const string UnshippedMarker = "// TAMP-MIGRATE(components.unshipped): Tamp.Components doesn't ship this component. Write its targets out on the build class.\n";
+    private const string UnshippedMarker = "// TAMP-MIGRATE(components.unshipped): Tamp.Components doesn't ship this component. Restate on the build class what the build used of it, then remove it. ";
 
     // ------------------------------------------------------------------ a member the build's own interface overrides
 
@@ -451,7 +451,8 @@ public sealed partial class ComponentsTests
     {
         var (output, report) = Run(Usings + $"class Build : NukeBuild, {name}\n{{\n}}\n");
 
-        Assert.Contains(UnshippedMarker + "class Build : TampBuild, " + name, output, StringComparison.Ordinal);
+        Assert.Contains(UnshippedMarker + name + ": " + Mapping.Components.UnshippedInterface(name)!.Contributes, output, StringComparison.Ordinal);
+        Assert.Contains("\nclass Build : TampBuild, " + name, output, StringComparison.Ordinal);
         Assert.Contains(report.Sites, s => s.RuleId == "components.unshipped" && s.Outcome == Outcome.Manual);
         Assert.Empty(Unflagged(output));
         AssertStable(output);

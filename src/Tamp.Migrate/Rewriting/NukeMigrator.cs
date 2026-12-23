@@ -21,7 +21,10 @@ public sealed record MigrationResult(IReadOnlyList<SourceFile> Files, IReadOnlyL
     /// <summary>Build files the migration leaves empty (e.g. the template <c>Configuration.cs</c>): delete them.</summary>
     public IReadOnlyList<string> Deleted { get; init; } = [];
 
-    /// <summary>Things the run could not vouch for (an unmarked <c>using Nuke.*</c> left in a file); each is also a site in the report.</summary>
+    /// <summary>
+    /// Things to say outside the report's markers: what the run could not vouch for (an unmarked <c>using Nuke.*</c>
+    /// left in a file, which is also a site), and NUKE's own scripts still beside a finished build (which is not).
+    /// </summary>
     public IReadOnlyList<string> Warnings { get; init; } = [];
 }
 
@@ -60,7 +63,7 @@ public sealed class NukeMigrator
         ("base_type", "rename" or "keep", _) => true,
         ("base_type", "handler", "configuration-class" or "component-bodies" or "component-contracts") => true,
         ("attribute", null or "keep" or "rename", _) => true,
-        ("attribute", "handler", "secret-field" or "from-path") => true,
+        ("attribute", "handler", "secret-field" or "from-path" or "parameter-name") => true,
         ("invocation", null or "keep" or "rename" or "template", _) => true,
         ("generic_invocation", null, _) => true,
         ("generic_invocation", "handler", "component-target") => true,
@@ -110,7 +113,10 @@ public sealed class NukeMigrator
         if (repositoryFiles is not null)
         {
             var scaffolder = new BuildScaffolder(_mapping, _options, repositoryFiles.Select(f => f.Replace('\\', '/')).ToList(), readFile ?? (_ => null));
-            scaffolder.Run(migrations.SelectMany(m => m.Packages).ToHashSet(StringComparer.Ordinal));
+            // Finished in code: a migrated build with no marker left, whether found again or carried over.
+            scaffolder.Run(migrations.SelectMany(m => m.Packages).ToHashSet(StringComparer.Ordinal),
+                finished: build.Migrated && carried.Count == 0 && !sites.Any(s => s.Marker is not null));
+            warnings.AddRange(scaffolder.Warnings);
             generated = scaffolder.Generated;
             sites.AddRange(scaffolder.Sites);
         }
@@ -270,8 +276,53 @@ internal sealed class BuildIndex
     /// <summary>Every identifier any build file writes: what a rule's <c>build_names</c> is checked against.</summary>
     public required HashSet<string> Identifiers { get; init; }
 
+    /// <summary>The files that are still NUKE's (<see cref="IsMigrated(SyntaxTree)"/>), and those that name Tamp.</summary>
+    public required HashSet<SyntaxTree> NukeTrees { get; init; }
+
+    public required HashSet<SyntaxTree> TampTrees { get; init; }
+
+    /// <summary>Names of the members and parameters the build declares.</summary>
+    public required HashSet<string> DeclaredMembers { get; init; }
+
+    /// <summary>
+    /// The file is one a migration has been through: it, or the build when it says neither, names Tamp and nothing
+    /// of NUKE's is left in it but a using a marker is on.
+    /// </summary>
+    public bool IsMigrated(SyntaxTree tree) =>
+        !NukeTrees.Contains(tree) && (TampTrees.Contains(tree) || Migrated);
+
+    /// <summary>The whole build has been through a migration.</summary>
+    public bool Migrated => NukeTrees.Count == 0 && TampTrees.Count > 0;
+
+    /// <summary>The build declares a type (an attribute, by either name) or a member of this name.</summary>
+    public bool DeclaresName(string name) =>
+        DeclaredMembers.Contains(name) || DeclaredTypes.Contains(name) || DeclaredTypes.Contains(name + "Attribute");
+
+    // `NukeBuild` in a base list, or a using of a Nuke namespace that no marker is on.
+    private static bool NamesNuke(SyntaxNode root, MigrationMapping mapping)
+    {
+        var bases = mapping.Rules.Where(r => r.MatchKind == "base_type" && r.RewriteKind == "rename").SelectMany(r => r.Names).ToHashSet(StringComparer.Ordinal);
+        return root.DescendantNodes().Any(n => n switch
+        {
+            SimpleBaseTypeSyntax b => ComponentSyntax.SimpleName(b.Type) is { } name && bases.Contains(name),
+            UsingDirectiveSyntax { Name: { } name } u => In(name, "Nuke") && !u.GetLeadingTrivia().ToFullString().Contains(NukeMigrator.MarkerPrefix + "(", StringComparison.Ordinal),
+            _ => false,
+        });
+    }
+
+    private static bool NamesTamp(SyntaxNode root) => root.DescendantNodes().Any(n => n switch
+    {
+        SimpleBaseTypeSyntax b => ComponentSyntax.SimpleName(b.Type) == nameof(TampBuild),
+        UsingDirectiveSyntax { Name: { } name } => In(name, "Tamp"),
+        _ => false,
+    });
+
+    private static bool In(NameSyntax name, string ns) =>
+        Syntax.WithoutGlobal(name.ToString()) is var text && (text == ns || text.StartsWith(ns + ".", StringComparison.Ordinal));
+
     public static BuildIndex Create(MigrationMapping mapping, IEnumerable<SyntaxTree> trees)
     {
+        trees = trees.ToList();
         var toolAttributes = mapping.Rules.Where(r => r.MatchKind == "field_invocation")
             .SelectMany(r => r.Attributes).ToHashSet(StringComparer.Ordinal);
         var targets = new Dictionary<string, TargetInfo>(StringComparer.Ordinal);
@@ -281,6 +332,7 @@ internal sealed class BuildIndex
         var globalImports = new HashSet<string>(StringComparer.Ordinal);
         var globalAliases = new HashSet<string>(StringComparer.Ordinal);
         var identifiers = new HashSet<string>(StringComparer.Ordinal);
+        var members = new HashSet<string>(StringComparer.Ordinal);
 
         foreach (var root in trees.Select(t => t.GetRoot()))
         {
@@ -290,6 +342,11 @@ internal sealed class BuildIndex
                 switch (node)
                 {
                     case BaseTypeDeclarationSyntax type: declared.Add(type.Identifier.Text); break;
+                    case MethodDeclarationSyntax method: members.Add(method.Identifier.Text); break;
+                    case LocalFunctionStatementSyntax function: members.Add(function.Identifier.Text); break;
+                    case PropertyDeclarationSyntax property: members.Add(property.Identifier.Text); break;
+                    case VariableDeclaratorSyntax variable: members.Add(variable.Identifier.Text); break;
+                    case ParameterSyntax parameter: members.Add(parameter.Identifier.Text); break;
                     case DelegateDeclarationSyntax @delegate: declared.Add(@delegate.Identifier.Text); break;
                     case UsingDirectiveSyntax { GlobalKeyword.RawKind: not 0, Alias: { } alias }: globalAliases.Add(alias.Name.Identifier.Text); break;
                     case UsingDirectiveSyntax { GlobalKeyword.RawKind: not 0, StaticKeyword.RawKind: 0, Name: { } name }: globalImports.Add(Syntax.WithoutGlobal(name.ToString())); break;
@@ -322,6 +379,9 @@ internal sealed class BuildIndex
             ToolFields = fields,
             TemplateConfiguration = templateConfiguration,
             Components = ComponentIndex.Create(mapping, trees),
+            NukeTrees = trees.Where(t => NamesNuke(t.GetRoot(), mapping)).ToHashSet(),
+            TampTrees = trees.Where(t => NamesTamp(t.GetRoot())).ToHashSet(),
+            DeclaredMembers = members,
             DeclaredTypes = declared, GlobalImports = globalImports, GlobalAliases = globalAliases, Identifiers = identifiers,
         };
     }

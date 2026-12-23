@@ -183,14 +183,25 @@ internal sealed partial class FileMigration
         var member = a.FirstAncestorOrSelf<MemberDeclarationSyntax>();
         var siblings = member?.AttributeLists.SelectMany(l => l.Attributes).Select(Syntax.AttributeName).ToList() ?? [];
 
-        foreach (var rule in Rules("attribute").Where(r => r.Names.Contains(name)))
+        // A [Parameter] next to [Secret] is consumed by the secret-field handler.
+        if (name == "Parameter" && siblings.Contains("Secret")) return;
+
+        // What a parameter is called from outside is a site of its own when it changes: the attribute compiles as
+        // written, so "applied" would be the last anyone hears of it.
+        if (Rules("attribute").FirstOrDefault(r => r.Handler == "parameter-name" && r.Names.Contains(name)) is { } naming && ParameterRenamed(a, naming) is { } renamed)
+        {
+            Mark(a, naming.Id, Outcome.Assisted, renamed);
+            return;
+        }
+
+        foreach (var rule in Rules("attribute").Where(r => r.Names.Contains(name) && IsNukes(a, r, name)))
         {
             switch (rule.RewriteKind, rule.Handler)
             {
+                case ("handler", "parameter-name"):
+                    break;
                 case ("keep", _):
-                    // A [Parameter] next to [Secret] is consumed by the secret-field handler.
-                    if (!(rule.Id == "injection.parameter" && siblings.Contains("Secret")))
-                        Resolve(a, rule); // auto: applied; assisted (valid as written, but check): marker
+                    Resolve(a, rule); // auto: applied; assisted (valid as written, but check): marker
                     break;
                 case ("rename", _):
                     Edit(a.Name, n => SyntaxFactory.IdentifierName(rule.RewriteTo!).WithTriviaFrom(n));
@@ -215,7 +226,7 @@ internal sealed partial class FileMigration
         {
             // `x?.Name(..)`: a rule that rewrites nothing can still say so. A rewrite would have to reshape the
             // conditional access, and a receiver can't be read off it.
-            foreach (var rule in Rules("invocation").Where(r => r.RewriteKind is null && r.Receiver is null && r.Names.Contains(binding.Name.Identifier.Text)))
+            foreach (var rule in Rules("invocation").Where(r => r.RewriteKind is null && r.Receiver is null && r.Names.Contains(binding.Name.Identifier.Text) && IsNukes(inv, r, binding.Name.Identifier.Text)))
                 Resolve(inv, rule, rewritten: false);
             return;
         }
@@ -277,7 +288,7 @@ internal sealed partial class FileMigration
             if (generic.Count > 0) return;
         }
 
-        foreach (var rule in Rules("invocation").Where(r => r.Names.Contains(name)))
+        foreach (var rule in Rules("invocation").Where(r => r.Names.Contains(name) && IsNukes(inv, r, name)))
         {
             if (rule.Receiver is not null && rule.Receiver != receiverTail) continue;
             if (rule.Receiver is null && receiverName is not null && BclReceivers.Contains(receiverName)) continue;
@@ -345,6 +356,12 @@ internal sealed partial class FileMigration
         foreach (var rule in Rules("identifier").Where(r => r.Names.Contains(id.Identifier.Text)))
         {
             if (IsOwnComponentName(id, rule)) continue; // the build's own interface that shares a NUKE component's name
+            if (!IsNukes(id, rule, id.Identifier.Text)) continue;
+            if (id.Parent is SimpleBaseTypeSyntax && UnshippedText(rule, id.Identifier.Text) is { } contributed)
+            {
+                Mark(id, rule.Id, Outcome.Manual, contributed);
+                continue;
+            }
             if (rule.RewriteKind == "rename")
                 Edit(id, n => SyntaxFactory.IdentifierName(rule.RewriteTo!).WithTriviaFrom(n));
             Resolve(id, rule, rewritten: rule.RewriteKind is "keep" or "rename");
@@ -355,7 +372,7 @@ internal sealed partial class FileMigration
     private void Member(MemberAccessExpressionSyntax ma)
     {
         if (ma.Parent is InvocationExpressionSyntax inv && inv.Expression == ma) return;
-        foreach (var rule in MemberRules(ma.Name.Identifier.Text))
+        foreach (var rule in MemberRules(ma.Name.Identifier.Text).Where(r => IsNukes(ma, r, ma.Name.Identifier.Text)))
         {
             if (rule.RewriteKind == "rename")
                 Edit(ma, n => ((MemberAccessExpressionSyntax)n).WithName(SyntaxFactory.IdentifierName(rule.RewriteTo!).WithTriviaFrom(((MemberAccessExpressionSyntax)n).Name)));
@@ -367,7 +384,7 @@ internal sealed partial class FileMigration
     private void MemberBinding(MemberBindingExpressionSyntax mb)
     {
         if (mb.Parent is InvocationExpressionSyntax inv && inv.Expression == mb) return;
-        foreach (var rule in MemberRules(mb.Name.Identifier.Text))
+        foreach (var rule in MemberRules(mb.Name.Identifier.Text).Where(r => IsNukes(mb, r, mb.Name.Identifier.Text)))
         {
             if (rule.RewriteKind == "rename")
                 Edit(mb, n => ((MemberBindingExpressionSyntax)n).WithName(SyntaxFactory.IdentifierName(rule.RewriteTo!).WithTriviaFrom(((MemberBindingExpressionSyntax)n).Name)));
@@ -381,7 +398,7 @@ internal sealed partial class FileMigration
         var path = pattern.ExpressionColon?.Expression;
         while (path is MemberAccessExpressionSyntax ma) path = ma.Expression; // the later names are Member's
         if (path is not IdentifierNameSyntax read) return;
-        foreach (var rule in MemberRules(read.Identifier.Text)) Resolve(read, rule, rewritten: false);
+        foreach (var rule in MemberRules(read.Identifier.Text).Where(r => IsNukes(read, r, read.Identifier.Text))) Resolve(read, rule, rewritten: false);
     }
 
     // `member` also matches a declaration of the name (MemberDeclaration); `member_access` is the access only.
@@ -554,6 +571,19 @@ internal sealed partial class FileMigration
         return SyntaxFactory.TriviaList(head);
     }
 
+    // Whether a rule that goes by a name is looking at NUKE's construct. In a build that is still NUKE's it always
+    // is. In a migrated one (no NUKE base class or using left) the name no longer says so where the construct is
+    // Tamp's as well (a rule with `also_tamp`: `Requires(() => X != null)`, `[GitRepository]`), or where the build
+    // declares the name itself (its own `InvokedTargets` parameter, its own `ReportSummary()`): what decides is
+    // whether the marker is still there. Taking it off is how a person says it is settled (#282).
+    private bool IsNukes(SyntaxNode node, MappingRule rule, string name) =>
+        !_build.IsMigrated(Tree)
+        || !(rule.AlsoTamp || (rule.MatchKind != "member" && _build.DeclaresName(name)))
+        || IsMarked(node, rule.Id);
+
+    private static bool IsMarked(SyntaxNode node, string id) =>
+        Anchor(node).GetLeadingTrivia().ToFullString().Contains($"{NukeMigrator.MarkerPrefix}({id})", StringComparison.Ordinal);
+
     // `.DependsOn<ICompile>(x => x.Compile)`, `.Before<IRestore>()`: NUKE's reference to a target that another
     // type declares, which is how a components build names an inherited target. Tamp's DependsOn / Before /
     // After / Triggers / TriggeredBy take targets or names and none is generic, so the lambda form becomes
@@ -614,7 +644,8 @@ internal sealed partial class FileMigration
         // `nameof(I.Target)` compiles only if the migrated build has an `I` with that member: one of its own, or
         // a component Tamp ships under NUKE's name. Any other I (a NUKE-based package's) is not known to exist.
         var shipped = _mapping.Components.Interface(type!);
-        var known = _build.DeclaredTypes.Contains(type!) || (shipped is not null && targets.All(t => shipped.Members.Contains(t!)));
+        var known = _build.DeclaredTypes.Contains(type!)
+            || (shipped is not null && targets.All(t => shipped.Members.Contains(t!)));
         // The output is the plain call, so a marker about it is the plain call's rule: a second run finds it there.
         var older = Rules("invocation").Where(r => r.Since is not null && r.Names.Contains(name)).Any(r => MarkedForOlderTamp(inv, r, name));
         if (!known)
@@ -722,14 +753,22 @@ internal sealed partial class FileMigration
 
     private void SecretField(AttributeSyntax a, MappingRule rule)
     {
-        if (a.FirstAncestorOrSelf<FieldDeclarationSyntax>() is not { } field)
+        // `[Secret] readonly Secret X`, with no [Parameter] beside it, is what Tamp's looks like. NUKE has no Secret type.
+        var member = a.FirstAncestorOrSelf<MemberDeclarationSyntax>();
+        var hasParameter = member?.AttributeLists.SelectMany(l => l.Attributes).Any(x => Syntax.AttributeName(x) == "Parameter") == true;
+        var declared = member switch { FieldDeclarationSyntax f => f.Declaration.Type, PropertyDeclarationSyntax p => p.Type, _ => null };
+        if (declared is not null && ComponentSyntax.SimpleName(declared) == "Secret" && !hasParameter && !IsMarked(a, rule.Id)) return;
+
+        var names = SecretNames(member);
+        if (member is not FieldDeclarationSyntax field)
         {
-            Resolve(a, rule, rewritten: false);
+            Mark(a, rule.Id, Outcome.Manual, $"Left as written, because it is not a field: declare it on the build class as `[Secret] readonly Secret X`. {rule.Marker}{names}");
             return;
         }
 
-        var needsType = field.Declaration.Type is PredefinedTypeSyntax p && p.Keyword.IsKind(SyntaxKind.StringKeyword);
-        var hasParameter = field.AttributeLists.SelectMany(l => l.Attributes).Any(x => Syntax.AttributeName(x) == "Parameter");
+        var nullable = field.Declaration.Type is NullableTypeSyntax;
+        var written = field.Declaration.Type is NullableTypeSyntax { ElementType: var element } ? element : field.Declaration.Type;
+        var needsType = written.ToString() is "string" or "String" or "System.String" or "global::System.String";
         if (needsType || hasParameter)
         {
             Edit(field, n =>
@@ -748,11 +787,83 @@ internal sealed partial class FileMigration
                 var result = f.WithAttributeLists(SyntaxFactory.List(lists));
                 if (needsType)
                     result = result.WithDeclaration(result.Declaration.WithType(
-                        SyntaxFactory.IdentifierName("Secret").WithTriviaFrom(result.Declaration.Type)));
+                        SyntaxFactory.ParseTypeName(nullable ? "Secret?" : "Secret").WithTriviaFrom(result.Declaration.Type)));
                 return lists.Count > 0 ? result : result.WithLeadingTrivia(leading);
             });
         }
-        Resolve(a, rule, rewritten: needsType || hasParameter, anchor: field);
+        Mark(field, rule.Id, needsType || hasParameter ? Outcome.Assisted : Outcome.Manual, rule.Marker + names);
+    }
+
+    // The marker for a parameter Tamp reads under another name than NUKE did; null when the names are the same, or
+    // are settled: EnvironmentVariable is Tamp's own property, and in a migrated build the marker decides.
+    private string? ParameterRenamed(AttributeSyntax a, MappingRule rule)
+    {
+        if (_build.IsMigrated(Tree) && !IsMarked(a, rule.Id)) return null;
+        if (ParameterNames.Argument(a, "EnvironmentVariable").Set && !IsMarked(a, rule.Id)) return null;
+        var lines = new List<string>();
+        foreach (var member in DeclaredNames(a.FirstAncestorOrSelf<MemberDeclarationSyntax>()))
+        {
+            if (Names(a, member, out var computed) is not { } names)
+            {
+                lines.Add($"{member}: its name is computed ({computed}), so the two can't be compared here. NUKE took any spelling that is the same without dashes, in any case; Tamp takes the exact switch, and the variable {ParameterBinder.ToUpperSnakeCase(member)}.");
+                continue;
+            }
+            if (!names.Differ) continue;
+            var ask = new List<string>();
+            if (names.NukeSwitch != names.TampSwitch) ask.Add($"Name = \"{names.NukeSwitch}\"");
+            if (names.NukeVariable != names.TampVariable) ask.Add($"EnvironmentVariable = \"{names.NukeVariable}\"");
+            lines.Add((names.NukeSwitch == names.TampSwitch ? "" : $"NUKE's --{names.NukeSwitch} is --{names.TampSwitch} in Tamp. ")
+                + (names.NukeVariable == names.TampVariable ? "" : $"NUKE's environment variable {names.NukeVariable} is {names.TampVariable} in Tamp. ")
+                + $"To keep NUKE's, write [Parameter(..., {string.Join(", ", ask)})].");
+        }
+        return lines.Count == 0 ? null : $"{string.Join(" ", lines)} {rule.Marker}";
+    }
+
+    // What a secret's marker says about its name. Always something: the switch is gone whatever it was called.
+    private static string SecretNames(MemberDeclarationSyntax? member)
+    {
+        var attributes = member?.AttributeLists.SelectMany(l => l.Attributes).ToList() ?? [];
+        var parameter = attributes.FirstOrDefault(x => Syntax.AttributeName(x) == "Parameter");
+        var secret = attributes.FirstOrDefault(x => Syntax.AttributeName(x) == "Secret");
+        var text = new System.Text.StringBuilder();
+        foreach (var name in DeclaredNames(member))
+        {
+            // Without its [Parameter] the member has been rewritten, and what NUKE called it is in the marker it carries.
+            var explicitly = secret is null ? default : ParameterNames.Argument(secret, "EnvironmentVariable");
+            var names = parameter is null ? ParameterNames.Of(name, null) : Names(parameter, name, out _);
+            var variable = explicitly.Value ?? ParameterBinder.ToUpperSnakeCase(name);
+            text.Append(System.Globalization.CultureInfo.InvariantCulture, $" Its value comes from the environment variable {variable} (exactly that; else the OS keychain or a prompt), never from the command line");
+            text.Append(names is null ? "." : $" (NUKE's --{names.NukeSwitch}).");
+            if (names is not null && !explicitly.Set && names.NukeVariable != names.TampVariable)
+                text.Append(System.Globalization.CultureInfo.InvariantCulture, $" NUKE's variable was {names.NukeVariable}: to keep it, write [Secret(..., EnvironmentVariable = \"{names.NukeVariable}\")].");
+        }
+        return text.Length == 0 ? "" : text.Append(" The migration doesn't read CI files or scripts: update what passes this value.").ToString();
+    }
+
+    private static IEnumerable<string> DeclaredNames(MemberDeclarationSyntax? member) => member switch
+    {
+        FieldDeclarationSyntax f => f.Declaration.Variables.Select(v => v.Identifier.Text),
+        PropertyDeclarationSyntax p => [p.Identifier.Text],
+        _ => [],
+    };
+
+    // A [Parameter] member's names; null, with the expression, when the attribute gives its name as anything but a literal.
+    private static ParameterNames? Names(AttributeSyntax parameter, string member, out string? computed)
+    {
+        computed = null;
+        var (named, name) = ParameterNames.Argument(parameter, "Name");
+        var prefixed = parameter.FirstAncestorOrSelf<TypeDeclarationSyntax>()?.AttributeLists.SelectMany(l => l.Attributes)
+            .FirstOrDefault(x => Syntax.AttributeName(x) == "ParameterPrefix")?.ArgumentList?.Arguments.FirstOrDefault()?.Expression;
+        string? prefix = prefixed switch
+        {
+            null => "",
+            LiteralExpressionSyntax l when l.IsKind(SyntaxKind.StringLiteralExpression) => l.Token.ValueText,
+            InvocationExpressionSyntax { ArgumentList.Arguments: [var of] } nameOf when IsNameof(nameOf) => of.Expression.ToString().Split('.')[^1],
+            _ => null,
+        };
+        if (named && name is null) computed = "Name";
+        if (prefix is null) computed = $"[ParameterPrefix({prefixed})]";
+        return computed is null ? ParameterNames.Of(member, name, prefix!) : null;
     }
 
     private void ToolCall(InvocationExpressionSyntax inv, ToolFamily family, string verb)

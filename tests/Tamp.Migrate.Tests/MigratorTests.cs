@@ -183,7 +183,6 @@ public sealed partial class MigratorTests
     {
         { "boilerplate.ci-generation", "    [GitHubActions(\"ci\")] class Nested { }\n" },
         { "boilerplate.build-attributes", "    [ShutdownDotNetAfterServerBuild] class Nested { }\n" },
-        { "injection.secret", "    [Secret] [Parameter] readonly string Token;\n" },
         { "injection.tool-invocation", "    [PathExecutable] readonly Tool Git;\n    void T() { Git(\"status --short\"); }\n" },
         { "injection.gitversion", "    [GitVersion] readonly GitVersion GitVersion;\n" },
         { "injection.git-repository", "    [GitRepository] readonly GitRepository Repository;\n" },
@@ -200,7 +199,6 @@ public sealed partial class MigratorTests
         { "target_dsl.partition-call", "    Target B => _ => _.Partition(2);\n" },
         { "target_dsl.unmapped", "    Target B => _ => _.TryDependsOn(\"A\");\n" },
         { "logging.serilog", "    void L() { Log.Information(\"x {Y}\", 1); }\n" },
-        { "components.unshipped", "    interface IX : IPublish { }\n" },
         { "boilerplate.lifecycle-hooks", "    protected override void OnBuildInitialized() { }\n" },
         { "boilerplate.configure-delegate", "    Configure<DotNetPackSettings> PackSettings => _ => _;\n" },
         { "boilerplate.report-summary", "    void R() => ReportSummary(_ => _.AddPair(\"Packages\", \"1\"));\n" },
@@ -251,7 +249,8 @@ public sealed partial class MigratorTests
         // that every components rule fires.
         var marked = Mapping.Rules
             .Where(r => r.Tier != Tier.Auto && r.MatchKind is not ("using" or "file" or "component_member")
-                && r.Handler is not ("configuration-class" or "component-bodies" or "component-contracts"))
+                && r.Handler is not ("configuration-class" or "component-bodies" or "component-contracts" or "secret-field" or "parameter-name")
+                && r.Id != "components.unshipped") // markers that say more than the rule's text: MigratorTests.Advice
             .Select(r => r.Id);
         Assert.Empty(marked.Except(covered));
     }

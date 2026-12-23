@@ -580,6 +580,26 @@ public sealed class VerifyAttributionTests
 
     // ------------------------------------------------------------------ helpers
 
+    /// <summary>
+    /// A renamed parameter's marker (#282) is about what CI passes. The code under it compiles as it stands, so an
+    /// error there has another cause, and stays unflagged.
+    /// </summary>
+    [Fact]
+    public void A_Parameter_Name_Marker_Claims_No_Error()
+    {
+        var source = Lines(
+            "class Build",
+            "{",
+            "    // TAMP-MIGRATE(injection.parameter-name): NUKE's --nuget-source is --nu-get-source in Tamp.",
+            "    [Parameter] readonly Missing NuGetSource;",
+            "    object Use => NuGetSource;",
+            "}");
+
+        var errors = Attribute(source, Error(source, "Missing", "CS0246"), Error(source, "NuGetSource", "CS0103", occurrence: 2));
+
+        Assert.All(errors, e => Assert.Null(e.FlaggedBy));
+    }
+
     private static string Lines(params string[] lines) => string.Join("\n", lines) + "\n";
 
     private static IReadOnlyList<VerifiedError> Attribute(string source, params CompilerError[] errors) => Attribute(source, null, errors);

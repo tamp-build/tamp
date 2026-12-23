@@ -397,7 +397,7 @@ public sealed partial class ComponentsTests
             + "}\n");
 
         Assert.Contains("    // TAMP-MIGRATE(components.members): NUKE's IPublish.PushSettings configured IPublish's Publish target, and Tamp.Components doesn't ship IPublish. Write Publish on the build class and put these settings in its DotNet.NuGetPush(s => ...) call.\n", output, StringComparison.Ordinal);
-        Assert.Contains("    // TAMP-MIGRATE(components.members): NUKE's IReportCoverage.ReportGeneratorSettings configured IReportCoverage's ReportCoverage target, and Tamp.Components doesn't ship IReportCoverage. Write ReportCoverage on the build class and put these settings in its ReportGenerator.Run(s => ...) call (Tamp.ReportGenerator.V5).\n", output, StringComparison.Ordinal);
+        Assert.Contains("    // TAMP-MIGRATE(components.members): NUKE's IReportCoverage.ReportGeneratorSettings configured IReportCoverage's ReportCoverage target, and Tamp.Components doesn't ship IReportCoverage. Write ReportCoverage on the build class and put these settings in its ReportGenerator.Run(tool, s => ...) call (Tamp.ReportGenerator.V5; `tool` is a [NuGetPackage(\"dotnet-reportgenerator-globaltool\", Version = \"<v>\", ExecutableName = \"reportgenerator\")] Tool field).\n", output, StringComparison.Ordinal);
         Assert.DoesNotContain("boilerplate.configure-delegate", output, StringComparison.Ordinal);
     }
 
@@ -660,6 +660,8 @@ public sealed partial class ComponentsTests
             Assert.Null(Shapes.GetType($"{Mapping.Components.Namespace}.{u.Name}"));
             Assert.Null(Mapping.Components.Interface(u.Name));
             Assert.Contains(u.Name, unshippedRule.Names); // a use of the name is marked by that rule
+            Assert.False(string.IsNullOrWhiteSpace(u.Contributes), u.Name); // and the marker says what the build got from it
+            Assert.All(u.Targets, t => Assert.Contains(t, u.Contributes, StringComparison.Ordinal));
         }
         foreach (var i in Mapping.Components.Interfaces)
             Assert.All(i.Inherits, b => Assert.NotNull(Mapping.Components.Interface(b)));
