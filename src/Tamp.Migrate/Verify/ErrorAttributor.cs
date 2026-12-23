@@ -46,6 +46,10 @@ internal sealed class ErrorAttributor
     private static readonly Regex Marker = new(
         NukeMigrator.MarkerPrefix + @"\((?<id>[^)\s]+)\)", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(2));
 
+    // Markers about what happens when the build runs (what a parameter is called, the order of a target's bodies).
+    // The code under one compiles as it stands, so no compiler error is ever its doing.
+    private static readonly HashSet<string> AboutNoCode = new(StringComparer.Ordinal) { "injection.parameter-name", "injection.parameter-unbound", "target_dsl.executes-order", "target_dsl.produces-outside-root" };
+
     private static readonly CSharpParseOptions ParseOptions = new(LanguageVersion.Latest);
 
     private readonly Dictionary<string, FileModel> _files = new(StringComparer.Ordinal);
@@ -233,7 +237,7 @@ internal sealed class ErrorAttributor
                 if (anchor is null) continue;
 
                 var line = model.Text.Lines.GetLineFromPosition(trivia.SpanStart).LineNumber + 1;
-                foreach (var id in matches.Select(m => m.Groups["id"].Value))
+                foreach (var id in matches.Select(m => m.Groups["id"].Value).Where(id => !AboutNoCode.Contains(id)))
                 {
                     var names = ruleNames(id);
                     var nested = Own(anchor).Where(n => Nested(anchor, n)).Select(n => n.Span).ToList();

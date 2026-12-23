@@ -111,4 +111,80 @@ public sealed class ComponentDiscoveryTests
         Assert.Contains(nameof(IAlpha), ex.Message);
         Assert.Contains(nameof(IBravo), ex.Message);
     }
+
+    // ── A component's target reached through its interface (#279) ─────────────
+
+    private static T From<T>(object build) => (T)build;
+
+    // One target in the call: its name is read off the source text, and this isn't a name.
+    private sealed class CastReferenceBuild : TampBuild, ICompileComp
+    {
+        public Target Announce => _ => _.DependsOn(((ICompileComp)this).Compile).Executes(() => { });
+    }
+
+    private interface ICastReferenceComp : ICompileComp
+    {
+        Target Announce => _ => _.TriggeredBy((this as ICompileComp).Compile);
+    }
+
+    private sealed class CastReferenceInAComponentBuild : TampBuild, ICastReferenceComp { }
+
+    // Several targets in the call: their names come from the delegates, so the same expressions work.
+    private sealed class SeveralCastReferencesBuild : TampBuild, ITestComp
+    {
+        public Target Clean => _ => _;
+        public Target A => _ => _.DependsOn(((ICompileComp)this).Compile, Clean);
+        public Target B => _ => _.Before(((ICompileComp)this).Compile, From<ITestComp>(this).Test);
+        public Target C => _ => _.After(((ICompileComp)this).Compile, (this as ITestComp).Test);
+        public Target D => _ => _.Triggers(((ICompileComp)this).Compile, Clean);
+        public Target E => _ => _.TriggeredBy(((ICompileComp)this).Compile, Clean);
+    }
+
+    [Fact]
+    public void A_Cast_Target_Reference_Fails_With_The_Target_And_What_To_Write()
+    {
+        var ex = Assert.Throws<ArgumentException>(() => TampBuild.CollectTargets(new CastReferenceBuild()));
+        Assert.Contains("Target 'Announce': DependsOn() expects a simple target reference like 'Restore', got '((ICompileComp)this).Compile'.", ex.Message);
+        Assert.Contains("Name the target instead: DependsOn(nameof(ICompileComp.Compile)).", ex.Message);
+    }
+
+    [Fact]
+    public void A_Cast_Target_Reference_In_A_Component_Fails_With_The_Components_Target()
+    {
+        var ex = Assert.Throws<ArgumentException>(() => TampBuild.CollectTargets(new CastReferenceInAComponentBuild()));
+        Assert.Contains("Target 'Announce': TriggeredBy() expects", ex.Message);
+        Assert.Contains("Name the target instead: TriggeredBy(nameof(ICompileComp.Compile)).", ex.Message);
+    }
+
+    [Theory]
+    [InlineData("From<ICompile>().Compile", "nameof(ICompile.Compile)")]
+    [InlineData("this.From<ICompile>().Compile", "nameof(ICompile.Compile)")]
+    [InlineData("((Tamp.Components.ICompile) this).Compile", "nameof(Tamp.Components.ICompile.Compile)")]
+    public void The_Message_Names_A_Component_Target(string expression, string name)
+    {
+        var ex = Assert.Throws<ArgumentException>(() => TargetDefinition.NormalizeCapturedTargetName(expression, "After", "Pack"));
+        Assert.Contains($"Target 'Pack': After() expects a simple target reference like 'Restore', got '{expression}'. Name the target instead: After({name}).", ex.Message);
+    }
+
+    [Theory]
+    [InlineData("flag ? Restore : Compile")]
+    [InlineData("Pick(x).Compile")]
+    [InlineData("((ICompile)other).Compile")]
+    public void The_Message_Suggests_No_Name_It_Cannot_Read(string expression)
+    {
+        var ex = Assert.Throws<ArgumentException>(() => TargetDefinition.NormalizeCapturedTargetName(expression, "After", "Pack"));
+        Assert.DoesNotContain("Name the target instead", ex.Message);
+        Assert.Contains("Use the (string[]) overload for computed names.", ex.Message);
+    }
+
+    [Fact]
+    public void Several_Cast_Target_References_In_One_Call_Resolve()
+    {
+        var targets = TampBuild.CollectTargets(new SeveralCastReferencesBuild());
+        Assert.Equal(["Compile", "Clean"], targets["A"].Dependencies);
+        Assert.Equal(["Compile", "Test"], targets["B"].OrderBefore);
+        Assert.Equal(["Compile", "Test"], targets["C"].OrderAfter);
+        Assert.Equal(["Compile", "Clean"], targets["D"].Triggers);
+        Assert.Equal(["Compile", "Clean"], targets["E"].TriggeredBy);
+    }
 }

@@ -26,9 +26,11 @@ internal sealed class BuildScaffolder(
 
     public List<GeneratedFile> Generated { get; } = [];
     public List<MigrationSite> Sites { get; } = [];
+    public List<string> Warnings { get; } = [];
 
     /// <param name="packages">The Tamp packages the converted C# needs (Tamp.Core is always added).</param>
-    public void Run(IReadOnlySet<string> packages)
+    /// <param name="finished">The build's C# is migrated and has no marker left.</param>
+    public void Run(IReadOnlySet<string> packages, bool finished = false)
     {
         foreach (var rule in mapping.Rules.Where(r => r.MatchKind == "file"))
         {
@@ -48,7 +50,17 @@ internal sealed class BuildScaffolder(
                     foreach (var project in matched) BuildProject(rule, project, packages);
                     break;
                 case "scaffold-bootstrap":
+                    // A script someone has since pointed at Tamp is the build's own.
+                    matched = matched.Where(f => !CallsTamp(f)).ToList();
+                    if (matched.Count == 0) break;
                     Bootstrap();
+                    if (finished && Generated.Count == 0 && !ProjectMarked())
+                    {
+                        // Nothing is left to migrate: the scripts are an errand, not markers to resolve.
+                        Warnings.Add($"NUKE's own files are still here: {string.Join(", ", matched)}. The migrated build doesn't use them. "
+                            + "Port any custom steps, check that CI no longer calls them, then delete them (and all of .nuke/).");
+                        break;
+                    }
                     foreach (var f in matched)
                         Sites.Add(new MigrationSite(f, 0, rule.Id, Outcome.Assisted, rule.Marker));
                     break;
@@ -102,7 +114,7 @@ internal sealed class BuildScaffolder(
         foreach (var d in project.Elements("ItemGroup").Elements("PackageDownload").ToList())
         {
             var version = (d.Attribute("Version")?.Value ?? "").Trim('[', ']');
-            notes.Add($"PackageDownload {Include(d)} {version} -> a [NuGetPackage(\"{Include(d)}\", Version = \"{version}\")] Tool field");
+            notes.Add($"PackageDownload {Include(d)} {version} -> {DownloadedTool(Include(d), version)}");
             Remove(d);
         }
 
@@ -137,6 +149,30 @@ internal sealed class BuildScaffolder(
         Generated.Add(new GeneratedFile(path, ToText(doc, text), Created: false));
         Sites.Add(new MigrationSite(path, 0, rule.Id, Outcome.Assisted, marker));
     }
+
+    // [NuGetPackage] runs `dotnet tool install`, which takes only a .NET tool package. PackageDownload took any.
+    private string DownloadedTool(string id, string version)
+    {
+        if (mapping.Packages.FirstOrDefault(p => p.Id.Equals(id, StringComparison.OrdinalIgnoreCase)) is not { } known)
+            return $"check whether {id} is a .NET tool package (nuget.org shows a `dotnet tool install` command for one). If it is, a {Field(id, null)} Tool field "
+                + "(add ExecutableName when the command has another name); if not, look for the tool package of the same program";
+        var command = known.Command.Equals(known.Tool, StringComparison.OrdinalIgnoreCase) ? null : known.Command;
+        return known.Tool.Equals(id, StringComparison.OrdinalIgnoreCase)
+            ? $"a {Field(known.Tool, command)} Tool field"
+            : $"{id} is not a .NET tool package, so [NuGetPackage] can't install it; its tool package is {known.Tool}: a {Field(known.Tool, command)} Tool field (check that it has this version)";
+
+        string Field(string package, string? executable) =>
+            $"[NuGetPackage(\"{package}\", Version = \"{version}\"{(executable is null ? "" : $", ExecutableName = \"{executable}\"")})]";
+    }
+
+    private bool CallsTamp(string script) =>
+        !script.StartsWith(".nuke/", StringComparison.Ordinal) && readFile(script) is { } text
+        && System.Text.RegularExpressions.Regex.IsMatch(text, @"\btamp\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+
+    // A build project that still carries a marker.
+    private bool ProjectMarked() => mapping.Rules.Where(r => r.MatchKind == "file" && r.Handler == "build-project").SelectMany(r => r.Globs)
+        .SelectMany(g => repositoryFiles.Where(f => Glob.Matches(Retarget(g), f)))
+        .Any(f => readFile(f)?.Contains(NukeMigrator.MarkerPrefix + "(", StringComparison.Ordinal) == true);
 
     // The text of the project's `<!-- TAMP-MIGRATE(<id>): ... -->` comment; null when there isn't one.
     private static string? ProjectMarker(XElement project, string id)

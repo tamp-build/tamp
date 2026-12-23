@@ -1250,7 +1250,7 @@ public abstract partial class TampBuild
         // method map, so params Target[] calls inside the body can resolve references.
         foreach (var (prop, del) in classTargets)
         {
-            var def = new TargetDefinition(methodMap);
+            var def = new TargetDefinition(methodMap, prop.Name);
             del(def);
             var spec = def.Build(prop.Name);
             if (result.ContainsKey(spec.Name))
@@ -1273,7 +1273,7 @@ public abstract partial class TampBuild
                     + string.Join(", ", distinctInterfaces.Select(i => i.FullName)) + ". "
                     + $"Declare a '{name}' target on {type.FullName} to override it, or rename one component's target.");
 
-            var def = new TargetDefinition(methodMap);
+            var def = new TargetDefinition(methodMap, name);
             contributors[0].Delegate(def);
             var spec = def.Build(name);
             result[spec.Name] = spec;   // name is neither a class target nor duplicated (single interface)

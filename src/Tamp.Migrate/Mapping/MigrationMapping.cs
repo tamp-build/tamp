@@ -44,6 +44,12 @@ public sealed record MappingRule(
     /// </summary>
     public IReadOnlyList<string> BuildNames { get; init; } = [];
 
+    /// <summary>
+    /// <c>also_tamp</c>: what the rule matches is also something a finished Tamp build can contain, so in a
+    /// migrated build it speaks only where its marker still is.
+    /// </summary>
+    public bool AlsoTamp { get; init; }
+
     /// <summary><c>since</c>, when the rewrite relies on Tamp behaviour newer than the mapping's floor.</summary>
     public RuleSince? Since { get; init; }
 }
@@ -83,6 +89,14 @@ public sealed record ToolFamily(
 public sealed record MappingGap(string Id, IReadOnlyList<string> NukeClasses, string Text);
 
 /// <summary>
+/// One <c>packages.&lt;id&gt;</c> entry: a package NUKE builds download, and the .NET tool that provides the same program.
+/// </summary>
+/// <param name="Id">The package a <c>PackageDownload</c> names.</param>
+/// <param name="Tool">The package <c>dotnet tool install</c> takes; the same id when it is one itself.</param>
+/// <param name="Command">The command the tool installs, which <c>[NuGetPackage]</c> needs when it isn't the id.</param>
+public sealed record PackagedTool(string Id, string Tool, string Command);
+
+/// <summary>
 /// The parsed <c>docs/nuke-migration/mapping.yaml</c> (schema 0.2). This is the single source of truth the
 /// rewriter acts on; nothing here re-states a row of the table.
 /// </summary>
@@ -100,6 +114,9 @@ public sealed class MigrationMapping
 
     /// <summary>The <c>Nuke.Components</c> interfaces and what a migrated build implements instead.</summary>
     public ComponentMapping Components { get; init; } = ComponentMapping.Empty;
+
+    /// <summary>The packages a NUKE build downloads whose .NET tool is known.</summary>
+    public IReadOnlyList<PackagedTool> Packages { get; init; } = [];
 
     public MappingRule Rule(string id) => Rules.FirstOrDefault(r => r.Id == id)
         ?? throw new InvalidOperationException($"mapping.yaml has no rule '{id}'.");
@@ -135,6 +152,11 @@ public sealed class MigrationMapping
             Namespaces = root.TryGetValue("namespaces", out var ns)
                 ? Map(ns).ToDictionary(kv => (string)kv.Key, kv => (string)kv.Value, StringComparer.Ordinal)
                 : new Dictionary<string, string>(),
+            Packages = root.TryGetValue("packages", out var packages)
+                ? Map(packages).Select(kv => Map(kv.Value) is var p
+                    ? new PackagedTool((string)kv.Key, Str(p, "tool") ?? (string)kv.Key, Str(p, "command") ?? throw new InvalidDataException($"packages.{kv.Key}: needs a command."))
+                    : null!).ToList()
+                : [],
             Components = root.TryGetValue("components", out var components) ? ComponentMapping.Parse(Map(components)) : ComponentMapping.Empty,
         };
     }
@@ -159,6 +181,7 @@ public sealed class MigrationMapping
             Marker: Str(r, "marker"))
         {
             BuildNames = Strings(match, "build_names"),
+            AlsoTamp = Str(r, "also_tamp") is { } also && bool.Parse(also),
             Since = r.TryGetValue("since", out var s) && Map(s) is var since
                 ? new RuleSince(
                     Str(since, "version") ?? throw new InvalidDataException($"{Str(r, "id")}: since needs a version."),

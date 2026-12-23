@@ -66,7 +66,7 @@ public sealed partial class MigratorTests
     public void Several_Component_Targets_In_A_Fluent_Chain_Keep_Their_Layout()
     {
         var (output, report) = Run(NukeHeader
-            + "    Target B => _ => _\n        .DependsOn<IFoo>(x => x.One, y => y.Two)\n        .After<IFoo>((x) => x.One)\n        .DependsOn(A)\n        .Executes(() => { });\n    interface IFoo { Target One { get; } Target Two { get; } }\n}\n");
+            + "    Target A => _ => _;\n    Target B => _ => _\n        .DependsOn<IFoo>(x => x.One, y => y.Two)\n        .After<IFoo>((x) => x.One)\n        .DependsOn(A)\n        .Executes(() => { });\n    interface IFoo { Target One { get; } Target Two { get; } }\n}\n");
 
         Assert.Contains(
             "    Target B => _ => _\n        .DependsOn(nameof(IFoo.One), nameof(IFoo.Two))\n        .After(nameof(IFoo.One))\n        .DependsOn(A)\n        .Executes(() => { });\n",
@@ -335,9 +335,9 @@ public sealed partial class MigratorTests
         var (output, report) = Run($"using Nuke.Common;\nusing Nuke.Components;\n\nclass Build : NukeBuild, {component}\n{{\n}}\n");
 
         Assert.Contains(
-            "// TAMP-MIGRATE(components.unshipped): Tamp.Components doesn't ship this component. Write its targets out on the build class.\n"
-            + $"class Build : TampBuild, {component}", // IHazReports also brings IHazArtifacts, which NUKE's inherits
+            $"// TAMP-MIGRATE(components.unshipped): Tamp.Components doesn't ship this component. Restate on the build class what the build used of it, then remove it. {component}: ",
             output, StringComparison.Ordinal);
+        Assert.Contains($"\nclass Build : TampBuild, {component}", output, StringComparison.Ordinal); // IHazReports also brings IHazArtifacts, which NUKE's inherits
         Assert.Equal(Outcome.Manual, Assert.Single(report.Sites, s => s.RuleId == "components.unshipped").Outcome);
     }
 

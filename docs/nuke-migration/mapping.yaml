@@ -54,6 +54,10 @@
 #   since     {version, names?, marker}: Tamp behaviour the rewrite relies on that arrived in `version`. When
 #             --tamp-version asks for an older Tamp, a site (of one of `names`, when given) gets the same rewrite
 #             under this marker, as assisted, instead of being counted as applied
+#   also_tamp true when what the rule matches is also something a finished Tamp build can contain (Requires,
+#             [GitRepository], a member that only shares a name). In a build that has been migrated (no NukeBuild
+#             and no unmarked `using Nuke.*` left) such a rule speaks only where its marker still is, so that
+#             deleting the marker settles it. The same goes for a name that is bound to something the migrated build declares itself
 #   note      context for people; not emitted
 #   verify    Tamp-side symbols, `Namespace.Type` or `Namespace.Type.Member`, checked by reflection
 #
@@ -65,6 +69,10 @@
 # namespaces: NUKE namespace -> the Tamp namespace whose types replace it, for the `usings` handler.
 #   Tool namespaces come from tools.<family>.nuke_namespace and Nuke.Components from the components
 #   rule; a Nuke namespace in neither is left in place with a marker.
+#
+# packages: packages a NUKE build downloads (PackageDownload) -> {tool, command}. `tool` is the .NET tool package
+#   that provides the same program: the only kind Tamp's [NuGetPackage] can install. It is left out when the
+#   package is one itself. `command` is what the tool installs. Any other package is marked as one to check.
 #
 # components: the Nuke.Components interfaces, and what a migrated build implements instead (ADR 0020).
 #   The NUKE side was read from nuke-build/nuke at 8.0.0, 9.0.4 and 10.1.0 (source/Nuke.Components; the
@@ -94,8 +102,11 @@
 #                    its own that overrides the default, `was` is NUKE's default and `note` what to check
 #     hooks          NUKE members with no Tamp member -> {was, advice?}. The marker says what the member
 #                    did and names `plan`; `advice` replaces the standard "implement the plan" sentence
-#   unshipped.<NUKE name>      a components.unshipped interface: {inherits, hooks: {member: {target, call}}},
-#                              where the member configured `call` in the interface's `target`
+#   unshipped.<NUKE name>      a components.unshipped interface: {inherits, targets, contributes, hooks: {member:
+#                              {target, call}}}, where the member configured `call` in the interface's `target`.
+#                              `targets` is what it declares, and `contributes` says, for its marker, everything a
+#                              build got from it: targets, parameters, injected members, and the settings it added
+#                              to other components' tool calls. Those go without a compile error when it is dropped
 #
 # gaps: NUKE surface with no Tamp equivalent, surfaced by the inventory before any rewrite.
 
@@ -116,7 +127,11 @@ handlers:
   component-bodies: "In a base list, NUKE's IRestore / ICompile / ITest / IPack become `components.interfaces.<I>.to` (the IDotNet* bodies), with the bodies package and its using. Shipped interfaces the class implemented only through NUKE's inheritance (ITest's IHazArtifacts, an unshipped IPublish's IPack and ITest) are added to the base list."
   component-contracts: "For each `supply` member of an interface the class implements, directly or through another component: generate the declaration when the class has no such member; forward to the build's own member when it has one that can't implement the interface (a field, or not public); mark it when its type differs. A public property of the right type is left alone."
   component-target-override: "`Target I.X => ...` on a build class, where X is the component's target, becomes `[OverridesComponent] public Target X => ...`; a public `Target X` gets the attribute. A body that calls Inherit is left as written under a manual marker: Tamp has no Inherit, and the override would replace what Inherit kept."
-  component-target: "`.DependsOn<I>(x => x.Target)` -> `.DependsOn(nameof(I.Target))`, likewise Before / After / Triggers / TriggeredBy; a single named argument loses its name, and a comment inside the lambda is kept. Applied when `I` is declared in the build or is an interface of `components.interfaces` that declares the target; for any other `I` the rewrite is made and marked. The bare `.Before<I>()`, arguments that aren't `x => x.Target`, several named arguments, a preprocessor directive among the arguments, and an `I` of components.unshipped are marked and left as written."
+  parameter-unbound: "A `[Parameter]` that Tamp doesn't bind gets a marker instead of a name: a member of an interface, a static one, a property without a setter, and what is private in a base class. ParameterBinder takes the instance fields (readonly and private ones too) and the properties with a setter that reflection finds on the build class."
+  executes-order: "A target with several `Executes` whose bodies Tamp runs in another order than they are written gets one marker. Tamp runs plain code first, then async code, then the commands bodies return; NUKE runs them as written. A body that is a tool call (`() => DotNetBuild(...)`) returns a command; one that is a block with tool calls as statements is code. Bodies in branches that exclude each other are not compared."
+  produces-outside-root: "`Produces(RootDirectory.Parent / ...)`, `Produces(RootDirectory / \"..\" / ...)` and `Produces(Path.GetTempPath() ...)` get a marker: Tamp records outputs under the repository root only. A path the call itself doesn't show to be outside is left alone; Tamp warns about it when the target runs."
+  parameter-name: "A `[Parameter]` whose command-line switch or environment variable Tamp derives differently than NUKE gets a marker with both names and the `Name` / `EnvironmentVariable` that keep NUKE's. One with the same names stays injection.parameter, applied. NUKE keeps known words whole (NuGet, GitHub, MSBuild, ...: `NuGetSource` -> `--nuget-source`); Tamp splits them (`--nu-get-source`)."
+  component-target: "`.DependsOn<I>(x => x.Target)`, `.DependsOn(((I)this).Target)`, `.DependsOn((this as I).Target)`, `.DependsOn(From<I>().Target)` and `.DependsOn(i.Target)` with `i` declared as I in the same file -> `.DependsOn(nameof(I.Target))`, likewise Before / After / Triggers / TriggeredBy. Any other single argument is marked unless it is the name of a target the build declares (a local, parameter or field that holds one is not): Tamp reads the name off the argument as written. A call with several non-generic targets stays as written: Tamp finds those by their delegates, as NUKE does. In the generic form a single named argument loses its name, and a comment inside the lambda is kept. Applied when `I` is declared in the build or is an interface of `components.interfaces` that has the target (inherited ones included); for any other `I` the rewrite is made and marked. The bare `.Before<I>()`, arguments that aren't `x => x.Target`, several named arguments, a preprocessor directive among the arguments, and an `I` of components.unshipped are marked and left as written."
 
 namespaces:
   Nuke.Common: Tamp
@@ -125,6 +140,31 @@ namespaces:
   Nuke.Common.Tooling: Tamp
   Nuke.Common.Execution: Tamp
   Nuke.Common.Git: Tamp
+
+packages:
+  # Not .NET tools: the package holds the program, or a library, and the tool is another package.
+  ReportGenerator: { tool: dotnet-reportgenerator-globaltool, command: reportgenerator }
+  GitVersion.CommandLine: { tool: GitVersion.Tool, command: dotnet-gitversion }
+  GitReleaseManager: { tool: GitReleaseManager.Tool, command: dotnet-gitreleasemanager }
+  MSBuild.SonarQube.Runner.Tool: { tool: dotnet-sonarscanner, command: dotnet-sonarscanner }
+  OctopusTools: { tool: Octopus.DotNet.Cli, command: dotnet-octo }
+  JetBrains.ReSharper.CommandLineTools: { tool: JetBrains.ReSharper.GlobalTools, command: jb }
+  ILRepack: { tool: dotnet-ilrepack, command: ilrepack }
+  NSwag.MSBuild: { tool: NSwag.ConsoleCore, command: nswag }
+  docfx.console: { tool: docfx, command: docfx }
+  # .NET tools.
+  GitVersion.Tool: { command: dotnet-gitversion }
+  GitReleaseManager.Tool: { command: dotnet-gitreleasemanager }
+  dotnet-sonarscanner: { command: dotnet-sonarscanner }
+  Octopus.DotNet.Cli: { command: dotnet-octo }
+  JetBrains.ReSharper.GlobalTools: { command: jb }
+  Codecov.Tool: { command: codecov }
+  coverlet.console: { command: coverlet }
+  coveralls.net: { command: csmacnz.Coveralls }
+  minver-cli: { command: minver }
+  nbgv: { command: nbgv }
+  AzureSignTool: { command: azuresigntool }
+  NuGetKeyVaultSignTool: { command: NuGetKeyVaultSignTool }
 
 rules:
   # ---- boilerplate ----
@@ -176,7 +216,7 @@ rules:
     tamp: "the same project, referencing Tamp.Core and the Tamp wrapper packages the build uses"
     match: { kind: file, globs: ["build/*.csproj"] }
     rewrite: { kind: handler, name: build-project }
-    marker: "Review the rewritten build project. Nuke.* references are gone, and so is anything NUKE brought in transitively (Microsoft.Build, for one): add a PackageReference for any of it the build uses. A PackageDownload tool becomes a [NuGetPackage(\"<id>\", Version = \"<v>\")] Tool field in Tamp."
+    marker: "Review the rewritten build project. Nuke.* references are gone, and so is anything NUKE brought in transitively (Microsoft.Build, for one): add a PackageReference for any of it the build uses. A PackageDownload becomes a [NuGetPackage(\"<id>\", Version = \"<v>\")] Tool field in Tamp only if the package is a .NET tool: Tamp installs it with `dotnet tool install`."
   - id: boilerplate.lifecycle-hooks
     category: boilerplate
     tier: manual
@@ -229,6 +269,26 @@ rules:
     match: { kind: attribute, names: [Parameter] }
     rewrite: { kind: keep }
     verify: [Tamp.ParameterAttribute]
+  - id: injection.parameter-unbound
+    category: injection
+    tier: assisted
+    nuke: "interface IHaz : INukeBuild { [Parameter] string Feed => TryGetValue(() => Feed); }"
+    tamp: "class Build : TampBuild, IHaz { [Parameter] public string Feed { get; private set; } }"
+    match: { kind: attribute, names: [Parameter] }
+    rewrite: { kind: handler, name: parameter-unbound }
+    marker: "It keeps its default: Tamp ignores its environment variable, and its switch is an unknown argument. Declare it on the build class, as a field or a property with a setter (an interface can declare the property for the class to implement)."
+    note: "Left as written."
+    verify: [Tamp.ParameterAttribute, Tamp.ParameterBinder.Bind]
+  - id: injection.parameter-name
+    category: injection
+    tier: assisted
+    nuke: "[Parameter] readonly string NuGetSource; (--nuget-source, NUGET_SOURCE)"
+    tamp: "[Parameter(Name = \"nuget-source\", EnvironmentVariable = \"NUGET_SOURCE\")] readonly string NuGetSource; (without them: --nu-get-source, NU_GET_SOURCE)"
+    match: { kind: attribute, names: [Parameter] }
+    rewrite: { kind: handler, name: parameter-name }
+    marker: "If they change, update every CI file, script and document that passes the value (the migration doesn't read them). NUKE also took other spellings (any case, with or without dashes or underscores); Tamp takes exactly these."
+    note: "Only on a parameter whose names differ; the others are injection.parameter. The marker is about the names, so --verify ties no compiler error to it."
+    verify: [Tamp.ParameterAttribute.Name, Tamp.ParameterAttribute.EnvironmentVariable]
   - id: injection.solution
     category: injection
     tier: auto
@@ -245,7 +305,8 @@ rules:
     match: { kind: attribute, names: [Secret] }
     rewrite: { kind: handler, name: secret-field }
     marker: "The field is now a Secret: pass it where a Secret is accepted, or call .Reveal() where the plain value is needed (TAMP004)."
-    verify: [Tamp.SecretAttribute, Tamp.Secret.Reveal]
+    note: "The marker goes on with where the value comes from: the exact environment variable Tamp reads, NUKE's name for it when that differs, and that it is no longer taken from the command line."
+    verify: [Tamp.SecretAttribute, Tamp.SecretAttribute.EnvironmentVariable, Tamp.Secret.Reveal]
   - id: injection.path-executable
     category: injection
     tier: auto
@@ -273,6 +334,7 @@ rules:
   - id: injection.git-repository
     category: injection
     tier: assisted
+    also_tamp: true
     nuke: "[GitRepository] readonly GitRepository Repository;"
     tamp: "[GitRepository] readonly GitRepository Repository;"
     match: { kind: attribute, names: [GitRepository] }
@@ -282,6 +344,7 @@ rules:
   - id: injection.git-repository-members
     category: injection
     tier: manual
+    also_tamp: true
     nuke: "GitRepository.Tags / .Head / .HttpsUrl / .SshUrl / .Identifier / .Endpoint / .Protocol / .LocalDirectory / .RemoteName / .RemoteBranch"
     tamp: "GitRepository.Root / .Branch / .Commit / .RemoteUrl / .IsDetachedHead (nothing else)"
     match: { kind: member_access, names: [Tags, Head, HttpsUrl, SshUrl, Identifier, Endpoint, Protocol, LocalDirectory, RemoteName, RemoteBranch], build_names: [GitRepository] }
@@ -299,6 +362,7 @@ rules:
   - id: injection.git-repository-factory
     category: injection
     tier: manual
+    also_tamp: true
     nuke: "GitRepository.FromLocalDirectory(dir) / GitRepository.FromUrl(url) / repository.SetBranch(name)"
     tamp: "GitRepository.Load(dir) (from disk only)"
     match: { kind: invocation, names: [FromLocalDirectory, FromUrl, SetBranch], build_names: [GitRepository] }
@@ -324,6 +388,7 @@ rules:
   - id: injection.solution-get-project
     category: injection
     tier: manual
+    also_tamp: true
     nuke: "Solution.GetProject(\"App\")"
     tamp: "Solution.GetProject(\"App\") (returns a SolutionProject, or null)"
     match: { kind: invocation, names: [GetProject] }
@@ -449,6 +514,7 @@ rules:
   - id: paths.copy
     category: paths
     tier: assisted
+    also_tamp: true
     nuke: "path.Copy(target, policy)"
     tamp: "path.CopyTo(target, overwrite)"
     match: { kind: invocation, names: [Copy] }
@@ -458,6 +524,7 @@ rules:
   - id: paths.move
     category: paths
     tier: assisted
+    also_tamp: true
     nuke: "path.Move(target, policy)"
     tamp: "path.MoveTo(target, overwrite)"
     match: { kind: invocation, names: [Move] }
@@ -467,6 +534,7 @@ rules:
   - id: paths.copy-to-directory
     category: paths
     tier: assisted
+    also_tamp: true
     nuke: "file.CopyToDirectory(dir, policy)"
     tamp: "file.CopyToDirectory(dir, overwrite)"
     match: { kind: invocation, names: [CopyToDirectory] }
@@ -511,11 +579,11 @@ rules:
   - id: target_dsl.component-target
     category: target_dsl
     tier: auto
-    nuke: ".DependsOn<ICompile>(x => x.Compile) / .Before<T>(x => x.X) / .After<T>(x => x.X) / .Triggers<T>(x => x.X) / .TriggeredBy<T>(x => x.X)"
+    nuke: ".DependsOn<ICompile>(x => x.Compile) / .DependsOn(((ICompile)this).Compile) / .DependsOn(From<ICompile>().Compile) / .Before<T>(x => x.X) / .After<T>(x => x.X) / .Triggers<T>(x => x.X) / .TriggeredBy<T>(x => x.X)"
     tamp: ".DependsOn(nameof(ICompile.Compile)) (and the same for Before / After / Triggers / TriggeredBy)"
     match: { kind: generic_invocation, names: [DependsOn, Before, After, Triggers, TriggeredBy] }
     rewrite: { kind: handler, name: component-target }
-    note: "Tamp's five methods take targets or names; none is generic, so the generic form is never kept as written. The bare form (.Before<IRestore>(), NUKE's shorthand for the one target IRestore declares) can't be named syntactically and is marked."
+    note: "NUKE finds a target by its delegate, so any expression will do; Tamp's one-target overloads read the name off the source text and accept `X` or `this.X` only, at run time. So a cast or From<I>() in one compiles and then stops every run at start-up, --list included. Tamp's five methods take targets or names; none is generic, so the generic form is never kept as written. The bare form (.Before<IRestore>(), NUKE's shorthand for the one target IRestore declares) can't be named syntactically and is marked."
     verify: [Tamp.ITargetDefinition.DependsOn, Tamp.ITargetDefinition.Before, Tamp.ITargetDefinition.After, Tamp.ITargetDefinition.Triggers, Tamp.ITargetDefinition.TriggeredBy]
   - id: target_dsl.inherit
     category: target_dsl
@@ -532,6 +600,17 @@ rules:
     match: { kind: invocation, names: [Executes] }
     rewrite: { kind: keep }
     verify: [Tamp.ITargetDefinition.Executes]
+  - id: target_dsl.executes-order
+    category: target_dsl
+    tier: assisted
+    nuke: ".Executes(() => DotNetBuild(...)).Executes(() => { /* uses what was built */ })"
+    tamp: ".Executes(() => { ProcessRunner.Run(DotNet.Build(...)); /* uses what was built */ })"
+    also_tamp: true
+    match: { kind: invocation, names: [Executes] }
+    rewrite: { kind: handler, name: executes-order }
+    marker: "Tamp runs these bodies in another order than they are written. All plain code of a target runs first, then its async code, then the commands its bodies return; NUKE ran them as written. If the order matters, use one body (.Executes(() => { ProcessRunner.Run(<command>); <code> })), or split the target in two with a DependsOn between them."
+    note: "Only on a target where a body that returns a command, or an async one, comes before a body that Tamp runs earlier. It compiles, so --verify ties no compiler error to the marker."
+    verify: [Tamp.ITargetDefinition.Executes, Tamp.ProcessRunner.Run]
   - id: target_dsl.description
     category: target_dsl
     tier: auto
@@ -547,7 +626,18 @@ rules:
     tamp: ".Produces(ArtifactsDirectory / \"*.nupkg\")"
     match: { kind: invocation, names: [Produces] }
     rewrite: { kind: keep }
-    note: "Tamp's Produces takes one glob; chain a call per pattern."
+    note: "Tamp's Produces takes one glob; chain a call per pattern. An absolute path under the root is read as the root-relative glob (tamp-build/tamp#280)."
+    verify: [Tamp.ITargetDefinition.Produces]
+  - id: target_dsl.produces-outside-root
+    category: target_dsl
+    tier: assisted
+    nuke: ".Produces(RootDirectory.Parent / \"out\" / \"*.zip\")"
+    tamp: ".Produces(RootDirectory / \"out\" / \"*.zip\")"
+    also_tamp: true
+    match: { kind: invocation, names: [Produces] }
+    rewrite: { kind: handler, name: produces-outside-root }
+    marker: "This path is outside the repository root, and Tamp records outputs by their path under it: nothing is recorded, and the run warns. Write the file under the root, or remove the Produces."
+    note: "Only where the call shows it. Left as written, and it compiles."
     verify: [Tamp.ITargetDefinition.Produces]
   - id: target_dsl.assured-after-failure
     category: target_dsl
@@ -569,6 +659,7 @@ rules:
   - id: target_dsl.requires
     category: target_dsl
     tier: assisted
+    also_tamp: true
     nuke: ".Requires(() => Field)"
     tamp: ".Requires(() => Field != null)"
     match: { kind: invocation, names: [Requires] }
@@ -578,6 +669,7 @@ rules:
   - id: target_dsl.consumes
     category: target_dsl
     tier: assisted
+    also_tamp: true
     nuke: ".Consumes(X)"
     tamp: ".DependsOn(X) (+ .Produces on X)"
     match: { kind: invocation, names: [Consumes] }
@@ -625,15 +717,16 @@ rules:
   - id: target_dsl.unmapped
     category: target_dsl
     tier: manual
-    nuke: ".WhenSkipped(...) / .DependentFor(...) / .TryDependsOn(...) / .TryBefore(...) / .TryAfter(...) / .TryTriggers(...)"
+    nuke: ".WhenSkipped(...) / .DependentFor(...) / .TryDependsOn(...) / .TryBefore(...) / .TryAfter(...) / .TryTriggers(...) / .TryTriggeredBy(...) / .TryDependentFor(...)"
     tamp: null
-    match: { kind: invocation, names: [WhenSkipped, DependentFor, TryDependsOn, TryBefore, TryAfter, TryTriggers, TryTriggeredBy] }
+    match: { kind: invocation, names: [WhenSkipped, DependentFor, TryDependsOn, TryBefore, TryAfter, TryTriggers, TryTriggeredBy, TryDependentFor] }
     marker: "No direct Tamp equivalent. Restate it with DependsOn / Before / After / TriggeredBy."
 
   # ---- logging ----
   - id: logging.serilog
     category: logging
     tier: assisted
+    also_tamp: true
     nuke: "Log.Information(\"Built {Project}\", p) / Log.Warning / Log.Error / Log.Debug / Log.Verbose"
     tamp: "Console.WriteLine($\"Built {p}\") / Console.Error.WriteLine(...)"
     match: { kind: invocation, receiver: Log, names: [Verbose, Debug, Information, Warning, Error, Fatal] }
@@ -689,7 +782,7 @@ rules:
     nuke: "IPublish, IReportCoverage, IReportIssues, IReportDuplicates, IHazReports, ISignPackages, ICreateGitHubRelease, IGlobalTool, IHazGitVersion, IHazGitRepository, IHazChangelog, IHazNerdbankGitVersioning, IHazTwitterCredentials"
     tamp: null
     match: { kind: identifier, names: [IPublish, IReportCoverage, IReportTestCount, IReportIssues, ISignPackages, IHazGitVersion, IHazGitRepository, IHazChangelog, IHazNerdbankGitVersioning, IHazTwitterCredentials, IReportDuplicates, IHazReports, ICreateGitHubRelease, IGlobalTool] }
-    marker: "Tamp.Components doesn't ship this component. Write its targets out on the build class."
+    marker: "Tamp.Components doesn't ship this component. Restate on the build class what the build used of it, then remove it."
   - id: components.nuke-build-constraint
     category: components
     tier: auto
@@ -802,21 +895,51 @@ components:
   unshipped:
     IPublish:
       inherits: [IPack, ITest]
+      targets: [Publish]
+      contributes: "It declared the target Publish (after Test and Pack; required NuGetApiKey), which pushed packages/*.nupkg to NuGetSource, up to five at a time and going on after a failure; the parameter NuGetSource (--nuget-source, default https://api.nuget.org/v3/index.json); and the secret NuGetApiKey (NUGET_API_KEY)."
       hooks:
         PushSettings: { target: Publish, call: "its DotNet.NuGetPush(s => ...) call" }
         PackagePushSettings: { target: Publish, call: "its DotNet.NuGetPush(s => ...) call" }
     IReportCoverage:
       inherits: [ITest, IHazReports, IHazGitRepository]
+      targets: [ReportCoverage]
+      contributes: "It declared the target ReportCoverage (after Test), which wrote an HTML report with ReportGenerator, zipped it to reports/coverage-report.zip and uploaded to Codecov, as CreateCoverageHtmlReport and ReportToCodecov said; the secret CodecovToken; and it made Test collect coverlet coverage in a run that included ReportCoverage."
       hooks:
-        ReportGeneratorSettings: { target: ReportCoverage, call: "its ReportGenerator.Run(s => ...) call (Tamp.ReportGenerator.V5)" }
+        ReportGeneratorSettings: { target: ReportCoverage, call: "its ReportGenerator.Run(tool, s => ...) call (Tamp.ReportGenerator.V5; `tool` is a [NuGetPackage(\"dotnet-reportgenerator-globaltool\", Version = \"<v>\", ExecutableName = \"reportgenerator\")] Tool field)" }
         CodecovSettings: { target: ReportCoverage, call: "its Codecov upload" }
     IReportIssues:
       inherits: [IRestore, IHazReports]
+      targets: [ReportIssues]
+      contributes: "It declared the target ReportIssues (after Restore), which ran ReSharper's inspectcode on the solution and failed on what it found."
       hooks:
         InspectCodeSettings: { target: ReportIssues, call: "its ReSharper inspectcode run" }
-    IReportDuplicates: { inherits: [IHazReports, IHazSolution] }
-    IHazReports: { inherits: [IHazArtifacts] }
-    ICreateGitHubRelease: { inherits: [IHazGitRepository, IHazChangelog] }
+    IReportDuplicates:
+      inherits: [IHazReports, IHazSolution]
+      targets: [ReportDuplicates]
+      contributes: "It declared the target ReportDuplicates, which ran ReSharper's dupfinder on the solution into reports/dupfinder.xml."
+    IHazReports:
+      inherits: [IHazArtifacts]
+      contributes: "It has no target. It declared ReportDirectory (ArtifactsDirectory / \"reports\")."
+    ISignPackages:
+      targets: [SignPackages]
+      contributes: "It declared the target SignPackages (after Pack, before Publish), which signed the packages with SignPath on AppVeyor, and the parameters and secrets for it, whose names start with SignPath."
+    ICreateGitHubRelease:
+      inherits: [IHazGitRepository, IHazChangelog]
+      targets: [CreateGitHubRelease]
+      contributes: "It declared the target CreateGitHubRelease, which created the GitHub release Name with the changelog's notes and uploaded AssetFiles to it, and the secret GitHubReleaseGitHubToken (else the token of the GitHub Actions run)."
+    IGlobalTool:
+      targets: [PackGlobalTool, InstallGlobalTool, UninstallGlobalTool]
+      contributes: "It declared the targets PackGlobalTool, InstallGlobalTool and UninstallGlobalTool (unlisted), which packed the build as a .NET global tool and installed or removed it."
+    IHazGitRepository:
+      contributes: "It has no target, so nothing fails without it. It injected GitRepository, and made Compile, its publish step and Pack pass RepositoryUrl (the https form of the remote): without it the assemblies and packages lose their repository URL. Declare [GitRepository] on the build class and set RepositoryUrl in the plans that need it."
+    IHazGitVersion:
+      contributes: "It has no target, so nothing fails without it. It injected the GitVersion result as Versioning, and made Compile and its publish step set AssemblyVersion, FileVersion and InformationalVersion, and Pack the package Version: without it they fall back to the projects' own (1.0.0 when they have none). Run GitVersion (Tamp.GitVersion.V6) and set the versions in those plans."
+    IHazNerdbankGitVersioning:
+      contributes: "It has no target, so nothing fails without it. It injected the Nerdbank.GitVersioning result as Versioning, and made Compile and its publish step set AssemblyVersion, FileVersion and InformationalVersion, and Pack the package Version. Set them in those plans, unless the projects reference Nerdbank.GitVersioning, which sets them itself."
+    IHazChangelog:
+      contributes: "It has no target, so nothing fails without it. It made Pack set PackageReleaseNotes from ChangelogFile (CHANGELOG.md in the root): without it the packages have no release notes. Set PackageReleaseNotes in the pack plan."
+    IHazTwitterCredentials:
+      contributes: "It has no target. It declared the secrets TwitterConsumerKey, TwitterConsumerSecret, TwitterAccessToken and TwitterAccessTokenSecret."
 
 tools:
   dotnet:
@@ -908,6 +1031,7 @@ tools:
     facade: ReportGenerator
     tier: assisted
     verbs: { ReportGenerator: Run }
+    notes: "Run takes the tool first: ReportGenerator.Run(tool, s => ...), where tool is a [NuGetPackage(\"dotnet-reportgenerator-globaltool\", Version = \"<v>\", ExecutableName = \"reportgenerator\")] Tool field. NUKE's package, ReportGenerator, is not a .NET tool and can't be installed that way."
   sonarscanner:
     id: tool.sonarscanner
     nuke_class: SonarScannerTasks

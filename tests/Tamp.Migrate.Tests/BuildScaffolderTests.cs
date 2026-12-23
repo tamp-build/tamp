@@ -78,7 +78,63 @@ public sealed class BuildScaffolderTests
         var site = Assert.Single(result.Report.Sites, s => s.RuleId == "boilerplate.build-project");
         Assert.Equal(Outcome.Assisted, site.Outcome);
         Assert.Equal(TampCsproj.Replace("{marker}", site.Marker, StringComparison.Ordinal), project.Text);
-        Assert.Contains("PackageDownload GitVersion.Tool 5.12.0 -> a [NuGetPackage(\"GitVersion.Tool\", Version = \"5.12.0\")] Tool field", site.Marker);
+        Assert.Contains("PackageDownload GitVersion.Tool 5.12.0 -> a [NuGetPackage(\"GitVersion.Tool\", Version = \"5.12.0\", ExecutableName = \"dotnet-gitversion\")] Tool field", site.Marker);
+    }
+
+    // #282: `dotnet tool install` takes only .NET tool packages, and most of what a NUKE build downloads isn't one.
+    [Theory]
+    [InlineData("ReportGenerator", "ReportGenerator is not a .NET tool package, so [NuGetPackage] can't install it; its tool package is dotnet-reportgenerator-globaltool: a [NuGetPackage(\"dotnet-reportgenerator-globaltool\", Version = \"5.2.0\", ExecutableName = \"reportgenerator\")] Tool field (check that it has this version)")]
+    [InlineData("reportgenerator", "reportgenerator is not a .NET tool package")] // package ids have no case
+    [InlineData("nbgv", "a [NuGetPackage(\"nbgv\", Version = \"5.2.0\")] Tool field")]
+    [InlineData("xunit.runner.console", "check whether xunit.runner.console is a .NET tool package")]
+    public void The_Note_On_A_Downloaded_Package_Says_Whether_Tamp_Can_Install_It(string package, string note)
+    {
+        var (result, _) = Run(new() { ["build/_build.csproj"] = NukeCsproj.Replace("GitVersion.Tool", package, StringComparison.Ordinal).Replace("5.12.0", "5.2.0", StringComparison.Ordinal) });
+
+        var marker = Assert.Single(result.Report.Sites, s => s.RuleId == "boilerplate.build-project").Marker!;
+        Assert.Contains($"PackageDownload {package} 5.2.0 -> {note}", marker, StringComparison.Ordinal);
+        Assert.Contains("only if the package is a .NET tool", marker, StringComparison.Ordinal);
+    }
+
+    private const string FinishedBuild = "using Tamp;\n\nclass Build : TampBuild\n{\n    public static int Main(string[] args) => Execute<Build>(args);\n    Target A => _ => _.Default();\n}\n";
+    private const string FinishedCsproj = "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <ItemGroup>\n    <PackageReference Include=\"Tamp.Core\" Version=\"1.19.0\" />\n  </ItemGroup>\n</Project>\n";
+
+    // #282: the report of a finished build listed NUKE's leftover scripts as markers, with nothing left to migrate.
+    [Fact]
+    public void A_Finished_Build_Has_No_Markers_In_Its_Report()
+    {
+        var repo = new Dictionary<string, string> { ["build/_build.csproj"] = FinishedCsproj, ["build.sh"] = "dotnet run --project build", ["build.cmd"] = "x", [".nuke/parameters.json"] = "{}", ["tamp.sh"] = "x", ["tamp.cmd"] = "x", ["dotnet-tools.json"] = "{}", [".config/dotnet-tools.json"] = "{}" };
+        var (first, _) = Run(repo, FinishedBuild);
+        foreach (var g in first.Generated) repo[g.Path] = g.Text;
+
+        var (result, _) = Run(repo, FinishedBuild);
+        Assert.Empty(result.Generated);
+        Assert.Equal(FinishedBuild, Assert.Single(result.Files).Text);
+        Assert.Empty(result.Report.Markers);
+        var warning = Assert.Single(result.Warnings);
+        Assert.Contains("NUKE's own files are still here", warning, StringComparison.Ordinal);
+        Assert.Contains("build.sh", warning, StringComparison.Ordinal);
+        Assert.Contains(".nuke/parameters.json", warning, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_Build_With_A_Marker_Left_Still_Lists_The_Leftover_Scripts()
+    {
+        var repo = new Dictionary<string, string> { ["build/_build.csproj"] = FinishedCsproj, ["build.sh"] = "dotnet run --project build" };
+        var (result, _) = Run(repo, FinishedBuild.Replace("    Target A", "    // TAMP-MIGRATE(target_dsl.requires): check\n    Target A", StringComparison.Ordinal));
+
+        Assert.Contains(result.Report.Sites, s => s.RuleId == "boilerplate.bootstrap-scripts" && s.File == "build.sh");
+        Assert.DoesNotContain(result.Warnings, w => w.Contains("NUKE's own files", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void A_Bootstrap_Script_That_Calls_Tamp_Is_Not_Nukes()
+    {
+        var repo = new Dictionary<string, string> { ["build/_build.csproj"] = FinishedCsproj, ["build.sh"] = "exec ./tamp.sh \"$@\"" };
+        var (result, _) = Run(repo, FinishedBuild);
+
+        Assert.DoesNotContain(result.Report.Sites, s => s.RuleId == "boilerplate.bootstrap-scripts" && s.File == "build.sh");
+        Assert.DoesNotContain(result.Warnings, w => w.Contains("build.sh", StringComparison.Ordinal));
     }
 
     [Fact]

@@ -224,7 +224,7 @@ internal sealed partial class FileMigration
         else if (_mapping.Rules.FirstOrDefault(r => r.MatchKind == "identifier" && r.Category == rule.Category && r.Names.Contains(name)) is { } unshipped)
         {
             // The identifier rules skip the right side of a qualified name.
-            Mark(q, unshipped.Id, Outcome.Manual, unshipped.Marker!);
+            Mark(q, unshipped.Id, Outcome.Manual, (q.Parent is SimpleBaseTypeSyntax ? UnshippedText(unshipped, name) : null) ?? unshipped.Marker!);
         }
         else
         {
@@ -333,6 +333,20 @@ internal sealed partial class FileMigration
                 return UnshippedHookText(unshipped, member, hook);
         }
         return null;
+    }
+
+    // What a component Tamp doesn't ship brought to the build, by itself and through the unshipped ones it
+    // inherits: dropping it from the base list drops all of that, and only a missing target shows. Said
+    // there, once; its other uses get the rule's text. Null for a rule, or a component, the mapping has nothing to say about.
+    private string? UnshippedText(MappingRule rule, string name)
+    {
+        if (ComponentRule("components-namespace") is not { } components || rule.Category != components.Category) return null;
+        if (Components.UnshippedInterface(name)?.Contributes is not { } own) return null;
+        var text = new StringBuilder($"{rule.Marker} {name}: {own}");
+        foreach (var inherited in Components.NukeClosure(name).Skip(1).Select(Components.UnshippedInterface))
+            if (inherited?.Contributes is { } more)
+                text.Append(System.Globalization.CultureInfo.InvariantCulture, $" It inherited {inherited.Name}: {more}");
+        return text.ToString();
     }
 
     // `class Build : NukeBuild, IHazGitVersion` where the build declares IHazGitVersion itself (vendored components).
@@ -513,6 +527,7 @@ internal sealed class ComponentIndex
     private readonly Dictionary<TypeDeclarationSyntax, BuildType> _byPart = [];
     private readonly Dictionary<SyntaxTree, HashSet<string>> _aliases = [];
     private readonly HashSet<SyntaxTree> _importing = [];
+    private readonly Dictionary<(SyntaxTree? File, string Alias), TypeSyntax> _typeAliases = [];
     private readonly Dictionary<TypeDeclarationSyntax, TypePlan> _plans = [];
     private readonly Dictionary<MemberDeclarationSyntax, Supply> _mismatches = [];
     private bool _importedGlobally;
@@ -563,6 +578,8 @@ internal sealed class ComponentIndex
             var aliases = index._aliases[root.SyntaxTree] = new HashSet<string>(StringComparer.Ordinal);
             foreach (var u in root.DescendantNodes(n => n is not TypeDeclarationSyntax).OfType<UsingDirectiveSyntax>())
             {
+                if (u is { Alias: { } alias, Name: { } aliased } && !index.IsComponentsNamespace(aliased.ToString()))
+                    index._typeAliases[(u.GlobalKeyword == default ? root.SyntaxTree : null, alias.Name.Identifier.Text)] = aliased;
                 if (u.Name is null || u.StaticKeyword != default || !index.IsComponentsNamespace(u.Name.ToString())) continue;
                 var nuke = u.Name.ToString() == index._nukeNamespace;
                 var legacy = index.IsLegacyUsing(u);
@@ -667,6 +684,60 @@ internal sealed class ComponentIndex
     /// <summary>As <see cref="Declares(TypeDeclarationSyntax, string, MemberDeclarationSyntax?)"/>, or an interface of the build's own that it extends does.</summary>
     public bool DeclaresOrInherits(TypeDeclarationSyntax part, string member) =>
         _byPart.TryGetValue(part, out var type) && (Declares(type, member, null) || OwnInterfaces(type, []).Any(o => Declares(o, member, null)));
+
+    /// <summary>What a name is once a <c>using X = ...;</c> of its file, or a global one, is followed.</summary>
+    public TypeSyntax Unaliased(TypeSyntax type) =>
+        type is IdentifierNameSyntax id && !_bySimpleName.ContainsKey(id.Identifier.Text)
+            && (_typeAliases.GetValueOrDefault((type.SyntaxTree, id.Identifier.Text)) ?? _typeAliases.GetValueOrDefault((null, id.Identifier.Text))) is { } aliased
+            ? aliased : type;
+
+    /// <summary>
+    /// Whether a type of the build's own has a target, declared or inherited; when it doesn't, the component Tamp
+    /// doesn't ship that it had it from in NUKE. Null when the build declares no such type.
+    /// </summary>
+    public (bool Found, string? Unshipped)? TargetOf(TypeDeclarationSyntax from, TypeSyntax type, string target) =>
+        Own(from, type) is { } own ? TargetOf(own, target) : null;
+
+    public (bool Found, string? Unshipped)? TargetOf(TypeDeclarationSyntax part, string target) =>
+        _byPart.TryGetValue(part, out var type) ? TargetOf(type, target) : null;
+
+    /// <summary>Some class of the build is the type, derives from it or implements it.</summary>
+    public bool HasImplementation(TypeDeclarationSyntax from, TypeSyntax type)
+    {
+        var component = NukeName(type);
+        var own = component is null ? Own(from, type) : null;
+        return _types.Values.Where(t => !t.IsInterface).Select(Reach)
+            .Any(r => component is not null ? r.Components.Contains(component) : own is not null && r.Own.Contains(own));
+    }
+
+    private (bool, string?) TargetOf(BuildType type, string target)
+    {
+        var (own, components) = Reach(type);
+        var declared = own.SelectMany(o => o.Parts).SelectMany(p => p.Members).OfType<PropertyDeclarationSyntax>()
+            .Any(p => p.ExplicitInterfaceSpecifier is null && p.Identifier.Text == target && ComponentSyntax.SimpleName(p.Type) == "Target");
+        return (declared || components.Any(c => _components.Interface(c)?.Target == target),
+            components.FirstOrDefault(c => _components.UnshippedInterface(c)?.Targets.Contains(target) == true));
+    }
+
+    // The build's own types a type is made of, itself included, and the components (by NUKE name). Read off the base
+    // lists, so also for a build that is not being migrated (whose Bases are not filled in).
+    private (HashSet<BuildType> Own, HashSet<string> Components) Reach(BuildType type)
+    {
+        var own = new HashSet<BuildType>();
+        var components = new HashSet<string>(StringComparer.Ordinal);
+        var next = new Stack<BuildType>([type]);
+        while (next.TryPop(out var t))
+        {
+            if (!own.Add(t)) continue;
+            foreach (var part in t.Parts.Where(p => p.BaseList is not null))
+                foreach (var b in part.BaseList!.Types.Select(b => Unaliased(b.Type)))
+                {
+                    if (NukeName(b) is { } component) components.UnionWith(_components.NukeClosure(component));
+                    else if (Own(part, b) is { } inherited) next.Push(inherited);
+                }
+        }
+        return (own, components);
+    }
 
     /// <summary>What to add to this declaration: set on the part of a type that first lists a component.</summary>
     public TypePlan? Plan(TypeDeclarationSyntax part) => _plans.GetValueOrDefault(part);
@@ -903,6 +974,7 @@ internal static class ComponentSyntax
     public static TypeSyntax? TypedAs(ExpressionSyntax expression) => expression switch
     {
         ParenthesizedExpressionSyntax p => TypedAs(p.Expression),
+        PostfixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.SuppressNullableWarningExpression } s => TypedAs(s.Operand),
         CastExpressionSyntax cast => cast.Type,
         BinaryExpressionSyntax asCast when asCast.IsKind(SyntaxKind.AsExpression) => asCast.Right as TypeSyntax,
         InvocationExpressionSyntax { ArgumentList.Arguments.Count: 0 } inv => inv.Expression switch
