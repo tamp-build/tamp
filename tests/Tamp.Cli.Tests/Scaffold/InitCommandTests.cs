@@ -473,6 +473,80 @@ public sealed class InitCommandTests : IDisposable
         Assert.False(Directory.Exists(Path.Combine(_root, "build")), "nothing may be written");
     }
 
+    // ─── #284: a project whose globbing takes in build/ ──────────────────
+
+    private const string ExcludeBuild = "<DefaultItemExcludes>$(DefaultItemExcludes);build/**</DefaultItemExcludes>";
+
+    [Theory]
+    [InlineData("<Project Sdk=\"Microsoft.NET.Sdk\" />")]
+    [InlineData("<Project><Sdk Name=\"Microsoft.NET.Sdk\" /></Project>")]
+    [InlineData("<Project><Import Project=\"Sdk.props\" Sdk=\"Microsoft.NET.Sdk\" /></Project>")]
+    [InlineData("<Project Sdk=\"Microsoft.NET.Sdk\"><ItemGroup><Compile Remove=\"tests/**\" /></ItemGroup></Project>")]
+    [InlineData("<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><DefaultItemExcludes>$(DefaultItemExcludes);tests/**</DefaultItemExcludes></PropertyGroup></Project>")]
+    public void Init_Says_What_To_Add_To_A_Project_That_Would_Compile_The_Build(string project)
+    {
+        var path = AddProject(project, "App.csproj");
+
+        Assert.Equal(InitCommand.ExitOk, Run());
+
+        Assert.Contains("warning: App.csproj", _stdout.ToString());
+        Assert.Contains(ExcludeBuild, _stdout.ToString());
+        Assert.Equal(project, File.ReadAllText(path));
+    }
+
+    [Theory]
+    [InlineData("<Project><ItemGroup><Compile Include=\"A.cs\" /></ItemGroup></Project>")]
+    [InlineData("<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><EnableDefaultCompileItems>false</EnableDefaultCompileItems></PropertyGroup></Project>")]
+    [InlineData("<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><EnableDefaultItems>False</EnableDefaultItems></PropertyGroup></Project>")]
+    [InlineData("<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup>" + ExcludeBuild + "</PropertyGroup></Project>")]
+    [InlineData("<Project Sdk=\"Microsoft.NET.Sdk\"><ItemGroup><Compile Remove=\"build\\**\" /></ItemGroup></Project>")]
+    [InlineData("<Project Sdk=\"Microsoft.NET.Sdk\"><ItemGroup><Compile Remove=\"obj/**;./build/**/*.cs\" /></ItemGroup></Project>")]
+    [InlineData("not xml")]
+    public void Init_Is_Silent_About_A_Project_That_Does_Not_Compile_The_Build(string project)
+    {
+        AddProject(project, "App.csproj");
+
+        Assert.Equal(InitCommand.ExitOk, Run());
+
+        Assert.DoesNotContain("warning:", _stdout.ToString());
+    }
+
+    // MSBuild reads .props before it collects the files and .targets after it, so a Remove works in the second only.
+    [Theory]
+    [InlineData("Directory.Build.props", "<Project><PropertyGroup>" + ExcludeBuild + "</PropertyGroup></Project>", false)]
+    [InlineData("Directory.Build.targets", "<Project><ItemGroup><Compile Remove=\"build/**\" /></ItemGroup></Project>", false)]
+    [InlineData("Directory.Build.props", "<Project><ItemGroup><Compile Remove=\"build/**\" /></ItemGroup></Project>", true)]
+    public void Init_Takes_The_Directory_Build_Files_Into_Account(string file, string content, bool warns)
+    {
+        AddProject("<Project Sdk=\"Microsoft.NET.Sdk\" />", "App.csproj");
+        AddProject(content, file);
+
+        Assert.Equal(InitCommand.ExitOk, Run());
+
+        Assert.Equal(warns, _stdout.ToString().Contains("warning:", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Init_In_A_Subdirectory_Finds_The_Project_At_The_Repository_Root_But_Not_Above_It()
+    {
+        AddProject("<Project Sdk=\"Microsoft.NET.Sdk\" />", "Outside.csproj");
+        AddProject("<Project Sdk=\"Microsoft.NET.Sdk\" />", "repo", "App.csproj");
+        Directory.CreateDirectory(Path.Combine(_root, "repo", ".git"));
+        var service = Directory.CreateDirectory(Path.Combine(_root, "repo", "svc")).FullName;
+
+        InitCommand.Run(["--dry-run", service], _stdout, _stderr, _feed);
+
+        Assert.Contains("<DefaultItemExcludes>$(DefaultItemExcludes);svc/build/**</DefaultItemExcludes>", _stdout.ToString());
+        Assert.DoesNotContain("Outside.csproj", _stdout.ToString());
+    }
+
+    private string AddProject(string content, params string[] path)
+    {
+        var file = AddFile(path);
+        File.WriteAllText(file, content);
+        return file;
+    }
+
     [Fact]
     public void Drift_Gate_Helper_Compares_SemVer_Coarsely()
     {

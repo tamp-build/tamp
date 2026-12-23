@@ -99,6 +99,10 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
 
   A worktree whose main repository is not there (one mounted alone into a container, for example) has no commit to read: `[GitRepository]` fails and names the missing path.
 
+- **`tamp init` says what to do when a project beside `build/` would compile `build/Build.cs`** ([#284](https://github.com/tamp-build/tamp/issues/284)). In a repository with a project file at its root, that project takes in every `.cs` file below it, so after `tamp init` your own code stopped compiling with CS0246 and nothing said why. `tamp init` still scaffolds the build and exits `0`, and now ends with a warning that names the project and the lines to add. It does not edit the project.
+
+  **If this has already happened to you**, add `<DefaultItemExcludes>$(DefaultItemExcludes);build/**</DefaultItemExcludes>` to a `<PropertyGroup>` of the project at the root. If you used `<Compile Remove="build/**" />` in a web project, change it to this: with `Remove`, `dotnet publish` copies files from `build/bin` and `build/obj` to the output.
+
 ### Added
 
 - **Docs: an agent playbook for finishing a NUKE migration, and a second dogfood** ([#200](https://github.com/tamp-build/tamp/issues/200), [#201](https://github.com/tamp-build/tamp/issues/201), part of [#58](https://github.com/tamp-build/tamp/issues/58)). The [playbook](docs/nuke-migration/agent-playbook.md) is what to do after `tamp migrate nuke`: what to record from NUKE first, the order to resolve markers in, what to run, and when to stop and ask. The [write-up](docs/nuke-migration/dogfood-ntfycator.md) follows a `Nuke.Components` build to green and says what is missing before the preview label can come off.
