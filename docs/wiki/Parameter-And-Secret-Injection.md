@@ -199,6 +199,8 @@ Override the discovery with an explicit path:
 
 Reads `.git/HEAD`, `.git/refs/heads/*`, and `.git/config` directly — no shell-out to `git`. Works on machines without git installed, as long as the working tree was cloned.
 
+In a linked worktree (`git worktree add`) or a submodule, the values are the worktree's or submodule's own, not those of the checkout around it. The repository it belongs to must be there too: a worktree mounted alone into a container has no `HEAD` to read, and the error says which path is missing. `GIT_DIR` and `GIT_WORK_TREE` are not read. If `build/` itself is a submodule shared between repositories, `[GitRepository]` describes the build scripts; for the product's branch and commit, declare `GitRepository Repo => GitRepository.Load(RootDirectory.Parent);` instead.
+
 ```csharp
 [GitRepository] readonly GitRepository Git;
 

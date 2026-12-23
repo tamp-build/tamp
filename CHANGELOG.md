@@ -93,6 +93,18 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
   - A `[Secret]` declared as `String` or `string?` is converted too. One that is a property, which the migrator leaves alone, is no longer said to have been converted.
   - **Running the migrator on a finished build changes nothing and reports no markers.** It put markers back on `[GitRepository]`, `[Secret]` and `.Requires(() => X != null)`. In a build with nothing of NUKE's left, a construct that is Tamp's as well is now reported only while its marker is still there. NUKE's leftover scripts are a warning instead of markers.
 
+- **A build in a linked git worktree or a submodule now uses its own root, branch and commit** ([#244](https://github.com/tamp-build/tamp/issues/244)). There `.git` is a file, and Tamp only looked for a directory, so it went on to a parent. In a worktree inside the main checkout, `[GitRepository]` reported **the main checkout's branch and commit**, so versions and tags could name the wrong commit; in one beside it, the build stopped with "No .git directory found". `RootDirectory` was wrong in the same way when the worktree had no solution file at its root, and with it `artifacts/`, `.tamp/`, `Produces` and a `[Solution("a/A.slnx")]` written by `tamp init`. An ordinary clone is not affected.
+
+  **If your build runs inside a submodule and has no solution file at the submodule's root**, `RootDirectory` is now the submodule and no longer the repository around it. That is what you want when your whole project is checked out as a submodule.
+
+  **You have to act if only a shared `build/` folder is the submodule.** `RootDirectory` is then `build/` itself: `artifacts/` and `.tamp/` go under it, and `[GitRepository]` gives the branch and commit of the build scripts, not of your product, so a version taken from it names the wrong commit. Write `[Solution("../App.slnx")]`, use `RootDirectory.Parent` where you used `RootDirectory`, and replace `[GitRepository]` with `GitRepository.Load(RootDirectory.Parent)`.
+
+  A worktree whose main repository is not there (one mounted alone into a container, for example) has no commit to read: `[GitRepository]` fails and names the missing path.
+
+- **`tamp init` says what to do when a project beside `build/` would compile `build/Build.cs`** ([#284](https://github.com/tamp-build/tamp/issues/284)). In a repository with a project file at its root, that project takes in every `.cs` file below it, so after `tamp init` your own code stopped compiling with CS0246 and nothing said why. `tamp init` still scaffolds the build and exits `0`, and now ends with a warning that names the project and the lines to add. It does not edit the project.
+
+  **If this has already happened to you**, add `<DefaultItemExcludes>$(DefaultItemExcludes);build/**</DefaultItemExcludes>` to a `<PropertyGroup>` of the project at the root. If you used `<Compile Remove="build/**" />` in a web project, change it to this: with `Remove`, `dotnet publish` copies files from `build/bin` and `build/obj` to the output.
+
 ### Added
 
 - **Docs: an agent playbook for finishing a NUKE migration, and a second dogfood** ([#200](https://github.com/tamp-build/tamp/issues/200), [#201](https://github.com/tamp-build/tamp/issues/201), part of [#58](https://github.com/tamp-build/tamp/issues/58)). The [playbook](docs/nuke-migration/agent-playbook.md) is what to do after `tamp migrate nuke`: what to record from NUKE first, the order to resolve markers in, what to run, and when to stop and ask. The [write-up](docs/nuke-migration/dogfood-ntfycator.md) follows a `Nuke.Components` build to green and says what is missing before the preview label can come off.

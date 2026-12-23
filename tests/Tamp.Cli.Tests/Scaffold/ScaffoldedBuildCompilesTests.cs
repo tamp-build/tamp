@@ -26,7 +26,7 @@ namespace Tamp.Cli.Tests.Scaffold;
 public sealed class ScaffoldedBuildCompilesTests : IDisposable
 {
     /// <summary>What the repo looks like, and whether <c>--solution</c> is passed.</summary>
-    public enum Repo { NoSolution, OneSolution, TwoSolutionsAndFlag, OwnMSBuildSettings }
+    public enum Repo { NoSolution, OneSolution, TwoSolutionsAndFlag, OwnMSBuildSettings, ProjectAtRoot }
 
     // #272: settings a repository makes for its own projects. Each file breaks the scaffolded project on its own
     // if the project reads it: NU1008 for a version on a PackageReference, NU1015 for the analyzer that has none.
@@ -156,6 +156,17 @@ public sealed class ScaffoldedBuildCompilesTests : IDisposable
         }
     }
 
+    /// <summary>#244: in a linked worktree <c>.git</c> is a file, and the build went on to a root further up.</summary>
+    [Fact]
+    public void Scaffolded_Build_Uses_The_Solution_It_Was_Given_In_A_Linked_Worktree()
+    {
+        Init("minimal", SettingsStyle.Fluent, Repo.TwoSolutionsAndFlag, linkedWorktree: true);
+
+        var build = Assert.Single(PlannedCommands("Compile"), l => l.Contains(" build "));
+
+        Assert.Contains(Path.Combine(_root, "a", "App.slnx"), build);
+    }
+
     /// <summary>
     /// #272. The other tests compile with Roslyn and never see what MSBuild and NuGet make of the project,
     /// so this one runs the real <c>dotnet build</c>, against packages made from the assemblies in this repo.
@@ -165,16 +176,36 @@ public sealed class ScaffoldedBuildCompilesTests : IDisposable
     public void Scaffolded_Project_Restores_And_Builds_Whatever_The_Repository_Sets_For_Its_Own_Projects(string template, SettingsStyle style)
     {
         Init(template, style, Repo.OwnMSBuildSettings);
-        // The in-tree assemblies are built for the framework this test runs on, so the project has to target it too.
-        var framework = $"net{Environment.Version.Major}.0";
-        var project = Path.Combine(_root, "build", "Build.csproj");
-        File.WriteAllText(project, File.ReadAllText(project)
-            .Replace("<TargetFramework>net10.0<", $"<TargetFramework>{framework}<", StringComparison.Ordinal));
-        WritePackages(framework);
 
-        RunDotnet(_root, "build", project, "-p:UseAppHost=false", "-p:UseSharedCompilation=false", "-nodeReuse:false", "-tl:off");
+        BuildWithMSBuild();
 
-        Assert.True(File.Exists(Path.Combine(_root, "build", "bin", "Debug", framework, "Build.dll")));
+        Assert.True(File.Exists(Path.Combine(_root, "build", "bin", "Debug", Framework, "Build.dll")));
+    }
+
+    /// <summary>
+    /// #284: the default globbing of a project at the root takes in <c>build/</c>. After <c>tamp init</c> it does not
+    /// build, and adding what <c>tamp init</c> printed, and nothing else, makes it build and keeps out the rest of <c>build/</c>.
+    /// </summary>
+    [Fact]
+    public void A_Project_At_The_Root_Builds_Once_It_Has_The_Lines_Init_Printed()
+    {
+        var printed = Init("minimal", SettingsStyle.Fluent, Repo.ProjectAtRoot);
+        BuildWithMSBuild(); // Its bin/ and obj/ are in the way as well.
+        var app = Path.Combine(_root, "App.csproj");
+        string[] build = ["build", app, .. MSBuildFlags];
+
+        var (exitCode, output) = TryDotnet(_root, build);
+        Assert.NotEqual(0, exitCode);
+        Assert.Contains("CS0246", output);
+
+        // The project is a web project, where <Compile Remove> is not enough: `dotnet publish` copies build/obj.
+        var lines = printed[printed.IndexOf("<PropertyGroup>", StringComparison.Ordinal)..];
+        File.WriteAllText(app, File.ReadAllText(app).Replace("</Project>", lines + "</Project>", StringComparison.Ordinal));
+
+        RunDotnet(_root, build);
+        var items = RunDotnet(_root, "msbuild", app, "-getItem:Compile,Content,None,EmbeddedResource", "-nodeReuse:false");
+        Assert.Contains("Program.cs", items);
+        Assert.DoesNotContain("Build.", items);
     }
 
     [Theory]
@@ -208,7 +239,24 @@ public sealed class ScaffoldedBuildCompilesTests : IDisposable
 
     // ------------------------------------------------------------------ helpers
 
-    private void Init(string template, SettingsStyle style, Repo repo)
+    // The in-tree assemblies are built for the framework this test runs on, so the projects have to target it too.
+    private static readonly string Framework = $"net{Environment.Version.Major}.0";
+
+    private static readonly string[] MSBuildFlags = ["-p:UseAppHost=false", "-p:UseSharedCompilation=false", "-nodeReuse:false", "-tl:off"];
+
+    /// <summary>The real <c>dotnet build</c> of the scaffolded project.</summary>
+    private void BuildWithMSBuild()
+    {
+        var project = Path.Combine(_root, "build", "Build.csproj");
+        File.WriteAllText(project, File.ReadAllText(project)
+            .Replace("<TargetFramework>net10.0<", $"<TargetFramework>{Framework}<", StringComparison.Ordinal));
+        WritePackages(Framework);
+
+        RunDotnet(_root, ["build", project, .. MSBuildFlags]);
+    }
+
+    /// <summary>Runs <c>tamp init</c> and returns what it printed.</summary>
+    private string Init(string template, SettingsStyle style, Repo repo, bool linkedWorktree = false)
     {
         const string solution = """
             <Solution>
@@ -218,7 +266,9 @@ public sealed class ScaffoldedBuildCompilesTests : IDisposable
             </Solution>
             """;
         // With no solution at the root, .git is what tells the build where the root is.
-        Directory.CreateDirectory(Path.Combine(_root, ".git"));
+        var git = Path.Combine(_root, ".git");
+        if (linkedWorktree) File.WriteAllText(git, "gitdir: ../app/.git/worktrees/feature\n");
+        else Directory.CreateDirectory(git);
         var app = Path.Combine(_root, repo == Repo.TwoSolutionsAndFlag ? "a" : "", "App.slnx");
         if (repo == Repo.TwoSolutionsAndFlag)
         {
@@ -231,13 +281,27 @@ public sealed class ScaffoldedBuildCompilesTests : IDisposable
         if (repo == Repo.OwnMSBuildSettings)
             foreach (var (name, content) in OwnMSBuildSettings) File.WriteAllText(Path.Combine(_root, name), content);
 
+        if (repo == Repo.ProjectAtRoot)
+        {
+            File.WriteAllText(Path.Combine(_root, "App.csproj"), $"""
+                <Project Sdk="Microsoft.NET.Sdk.Web">
+                  <PropertyGroup>
+                    <TargetFramework>{Framework}</TargetFramework>
+                  </PropertyGroup>
+                </Project>
+                """);
+            File.WriteAllText(Path.Combine(_root, "Program.cs"), "class Program { static void Main() { } }");
+        }
+
         List<string> args = ["--template", template, "--settings-style", style.ToString()];
         if (repo == Repo.TwoSolutionsAndFlag) args.AddRange(["--solution", app]);
         args.Add(_root);
 
+        var stdout = new StringWriter();
         var stderr = new StringWriter();
-        var exit = InitCommand.Run([.. args], new StringWriter(), stderr, new FakeVersionFeed(InitCommand.ResolveCliVersion()));
+        var exit = InitCommand.Run([.. args], stdout, stderr, new FakeVersionFeed(InitCommand.ResolveCliVersion()));
         Assert.True(exit == InitCommand.ExitOk, stderr.ToString());
+        return stdout.ToString();
     }
 
     // A feed with the Tamp packages the scaffolded project references, and a package cache of its own: the
@@ -328,6 +392,13 @@ public sealed class ScaffoldedBuildCompilesTests : IDisposable
 
     private string RunDotnet(string workingDirectory, params string[] args)
     {
+        var (exitCode, output) = TryDotnet(workingDirectory, args);
+        Assert.True(exitCode == 0, output);
+        return output;
+    }
+
+    private (int ExitCode, string Output) TryDotnet(string workingDirectory, params string[] args)
+    {
         var start = new ProcessStartInfo("dotnet", args)
         {
             WorkingDirectory = workingDirectory,
@@ -347,8 +418,6 @@ public sealed class ScaffoldedBuildCompilesTests : IDisposable
             process.Kill(entireProcessTree: true);
             Assert.Fail($"`{string.Join(' ', args)}` did not finish within three minutes.");
         }
-        var output = stdout.GetAwaiter().GetResult();
-        Assert.True(process.ExitCode == 0, output + stderr.GetAwaiter().GetResult());
-        return output;
+        return (process.ExitCode, stdout.GetAwaiter().GetResult() + stderr.GetAwaiter().GetResult());
     }
 }

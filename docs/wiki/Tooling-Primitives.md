@@ -128,7 +128,7 @@ Static properties on `TampBuild` (so any subclass and any target's lambda can us
 
 The root of the consumer repository. Resolved by walking up from the build assembly's location, stopping at the first directory containing any of:
 
-1. `.git/`
+1. `.git` (a directory; in a linked worktree or a submodule, a file)
 2. `.tamp/` (a Tamp-specific marker; more on this below)
 3. `*.slnx`
 4. `*.sln`

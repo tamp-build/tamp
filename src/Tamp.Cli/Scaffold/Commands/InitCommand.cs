@@ -229,7 +229,23 @@ public static class InitCommand
             stdout.WriteLine("Docs: https://github.com/tamp-build/tamp/wiki/Getting-Started");
         }
 
+        // Last, so that it is what the user sees: until it is done, their own project does not compile (#284).
+        foreach (var finding in EnclosingProjects.ThatCompileTheBuild(repoRoot, buildRoot))
+            ReportEnclosingProject(finding, stdout);
+
         return ExitOk;
+    }
+
+    private static void ReportEnclosingProject(EnclosingProjects.Finding finding, TextWriter stdout)
+    {
+        var project = Path.GetFileName(finding.ProjectPath);
+        stdout.WriteLine();
+        stdout.WriteLine($"warning: {project} compiles every .cs file below its directory, so it will also compile");
+        stdout.WriteLine($"{finding.BuildCs} and fail (CS0246). tamp init does not edit your projects. Add this to");
+        stdout.WriteLine($"{finding.ProjectPath}:");
+        stdout.WriteLine();
+        foreach (var line in finding.Fix.ToString().Split('\n'))
+            stdout.WriteLine("  " + line.TrimEnd('\r'));
     }
 
     private static bool IsSolutionFile(AbsolutePath path) => File.Exists(path.Value)
@@ -237,13 +253,10 @@ public static class InitCommand
 
     /// <summary>
     /// What <see cref="TampBuild.RootDirectory"/> will be for a build scaffolded into <paramref name="directory"/>.
-    /// The directory itself when it has a <c>.git</c> of either kind (it is a file in a worktree or submodule, which
-    /// must not send a path relative to the parent repository into a committed file), or when no root exists yet.
+    /// The directory itself when no root exists yet.
     /// </summary>
-    private static AbsolutePath BuildRootFor(AbsolutePath directory) =>
-        !Path.Exists(Path.Combine(directory.Value, ".git")) && TampBuild.LocateRootDirectory(directory.Value) is { } root
-            ? AbsolutePath.Create(root)
-            : directory;
+    private static AbsolutePath BuildRootFor(AbsolutePath directory)
+        => TampBuild.LocateRootDirectory(directory.Value) is { } root ? AbsolutePath.Create(root) : directory;
 
     /// <summary>
     /// Say which Tamp version the scaffold pins and where it came from (#119), plus a
@@ -409,6 +422,10 @@ public static class InitCommand
         w.WriteLine("   than this CLI; this CLI's own version if NuGet can't be reached within 5s)");
         w.WriteLine("  .config/dotnet-tools.json    registers dotnet-tamp as a local tool (if absent)");
         w.WriteLine("  tamp.sh + tamp.cmd           shims that `dotnet tool restore` on first run");
+        w.WriteLine();
+        w.WriteLine("A PROJECT BESIDE build/:");
+        w.WriteLine("  A .csproj in the directory that gets build/, or in a parent directory, also compiles build/Build.cs");
+        w.WriteLine("  and fails. init does not edit your projects: it prints the lines to add to each one it finds.");
         w.WriteLine();
         w.WriteLine("FLAGS:");
         w.WriteLine("  --template <name>          Pick a non-minimal template (minimal | library | monorepo)");

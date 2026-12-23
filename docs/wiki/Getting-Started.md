@@ -165,6 +165,18 @@ All three Tamp pins — `Tamp.Core`, `Tamp.NetCli.V10` and `dotnet-tamp` in the 
 - To share one of those files with the build project after all, remove its `<ImportDirectory…>false</…>` line at the top of `Build.csproj`.
 - `nuget.config`, `global.json` and `.editorconfig` still apply. An `.editorconfig` that raises analyzer rules to `error` therefore applies to the code you add to `Build.cs`.
 
+### A project at the root of the repository
+
+An SDK-style C# project compiles every `.cs` file below its directory. If you have `App.csproj` at the root, beside `build/`, it compiles `build/Build.cs` too and stops building, with CS0246 for every Tamp type. `tamp init` finds such a project, in the directory that gets `build/` or in a parent directory up to the repository root, and prints what to add to it. It does not edit your projects:
+
+```xml
+<PropertyGroup>
+  <DefaultItemExcludes>$(DefaultItemExcludes);build/**</DefaultItemExcludes>
+</PropertyGroup>
+```
+
+`<Compile Remove="build/**" />` makes the project compile as well, but `build/bin` and `build/obj` stay among its other items, and `dotnet publish` of a web project then copies JSON files from them to the output. If your project turns off the default items and includes `**/*.cs` itself, `tamp init` does not notice, and you exclude `build/**` from that include.
+
 ### Template availability
 
 All three embedded templates (`minimal`, `library`, `monorepo`) ship inside the CLI binary and need no network. NuGet-distributed templates (e.g. `Tamp.Templates.AspNet`) are resolved at scaffold time when you pass their name and the package is restorable. `--template-source <pkg>`, for pinning a specific template package, is parsed but not yet implemented.
