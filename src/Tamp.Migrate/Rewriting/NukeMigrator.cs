@@ -20,6 +20,9 @@ public sealed record MigrationResult(IReadOnlyList<SourceFile> Files, IReadOnlyL
 {
     /// <summary>Build files the migration leaves empty (e.g. the template <c>Configuration.cs</c>): delete them.</summary>
     public IReadOnlyList<string> Deleted { get; init; } = [];
+
+    /// <summary>Things the run could not vouch for (an unmarked <c>using Nuke.*</c> left in a file); each is also a site in the report.</summary>
+    public IReadOnlyList<string> Warnings { get; init; } = [];
 }
 
 /// <summary>
@@ -84,12 +87,14 @@ public sealed class NukeMigrator
         var output = new List<SourceFile>();
         var deleted = new List<string>();
         var changed = new List<string>();
+        var warnings = new List<string>();
         for (var i = 0; i < files.Count; i++)
         {
             var text = migrations[i].Apply();
             if (migrations[i].EmptiedByMigration) deleted.Add(files[i].Path);
             if (text != files[i].Text) changed.Add(files[i].Path);
             output.Add(new SourceFile(files[i].Path, text));
+            UnmarkedUsings(files[i].Path, text, sites, warnings);
         }
 
         var generated = new List<GeneratedFile>();
@@ -108,7 +113,29 @@ public sealed class NukeMigrator
             Files = files.Select(f => f.Path).ToList(),
             ChangedFiles = changed.Concat(generated.Select(g => g.Path)).ToList(),
             Sites = ordered,
-        }) { Deleted = deleted };
+        }) { Deleted = deleted, Warnings = warnings };
+    }
+
+    // The guard behind #211: every `using Nuke.*` the migration leaves must carry a marker. One that doesn't
+    // was never read by the usings rewrite, and then what depends on it (the tool calls, `using Tamp;`, the
+    // package references) may not have been converted either, with the run still reporting success. Reads the
+    // text that will be written, wherever its usings sit, rather than trusting the rewrite's own bookkeeping.
+    private void UnmarkedUsings(string path, string text, List<MigrationSite> sites, List<string> warnings)
+    {
+        var rule = _mapping.Rules.FirstOrDefault(r => r.MatchKind == "using" && r.Handler == "usings");
+        var ns = rule?.Namespace ?? "Nuke";
+        foreach (var u in CSharpSyntaxTree.ParseText(text, ParseOptions, path).GetRoot().DescendantNodes().OfType<UsingDirectiveSyntax>())
+        {
+            var name = u.Name?.ToString() ?? "";
+            if (name.StartsWith("global::", StringComparison.Ordinal)) name = name["global::".Length..];
+            if (name != ns && !name.StartsWith(ns + ".", StringComparison.Ordinal)) continue;
+            if (u.GetLeadingTrivia().ToFullString().Contains(MarkerPrefix + "(", StringComparison.Ordinal)) continue;
+
+            var line = u.GetLocation().GetLineSpan().StartLinePosition.Line + 1; // in the migrated file
+            sites.Add(new MigrationSite(path, line, rule?.Id ?? "boilerplate.usings", Outcome.Unmapped,
+                $"`{u.ToString().Trim()}` was left in place with no marker: the usings rewrite did not read it. What this file uses from it may be unconverted and unmarked; check the file by hand, then remove the using."));
+            warnings.Add($"{path}:{line}: `{u.ToString().Trim()}` was left in place with no {MarkerPrefix} marker; what this file uses from it may be unconverted and unmarked.");
+        }
     }
 
     // `Main() => Execute<Build>(x => x.Compile)` -> `Main(string[] args) => Execute<Build>(args)` plus
@@ -227,6 +254,37 @@ internal static class Syntax
                 default: return e;
             }
         }
+    }
+
+    /// <summary>
+    /// The nodes that hold using directives: the compilation unit, then every namespace declaration under it
+    /// (file-scoped or block), outermost first.
+    /// </summary>
+    public static IEnumerable<SyntaxNode> UsingContainers(CompilationUnitSyntax root) =>
+        root.DescendantNodesAndSelf(n => n is CompilationUnitSyntax or BaseNamespaceDeclarationSyntax)
+            .Where(n => n is CompilationUnitSyntax or BaseNamespaceDeclarationSyntax);
+
+    /// <summary>The using directives declared directly on a <see cref="UsingContainers"/> node.</summary>
+    public static SyntaxList<UsingDirectiveSyntax> UsingsOf(SyntaxNode container) => container switch
+    {
+        CompilationUnitSyntax cu => cu.Usings,
+        BaseNamespaceDeclarationSyntax ns => ns.Usings,
+        _ => default,
+    };
+
+    /// <summary>Replace a <see cref="UsingContainers"/> node's usings; <paramref name="carried"/> goes above its first member.</summary>
+    public static SyntaxNode WithUsings(SyntaxNode container, IEnumerable<UsingDirectiveSyntax> usings, SyntaxTriviaList carried)
+    {
+        MemberDeclarationSyntax Carry(MemberDeclarationSyntax m) => m.WithLeadingTrivia(carried.AddRange(m.GetLeadingTrivia()));
+        var carry = carried.Count > 0;
+        return container switch
+        {
+            CompilationUnitSyntax cu => (carry && cu.Members.Count > 0 ? cu.WithMembers(cu.Members.Replace(cu.Members[0], Carry(cu.Members[0]))) : cu)
+                .WithUsings(SyntaxFactory.List(usings)),
+            BaseNamespaceDeclarationSyntax ns => (carry && ns.Members.Count > 0 ? ns.WithMembers(ns.Members.Replace(ns.Members[0], Carry(ns.Members[0]))) : ns)
+                .WithUsings(SyntaxFactory.List(usings)),
+            _ => container,
+        };
     }
 
     /// <summary>The simple name an invocation calls: <c>Name</c> in <c>x.Name(..)</c>, <c>Name(..)</c> or <c>Name&lt;T&gt;(..)</c>.</summary>
