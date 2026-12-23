@@ -20,7 +20,7 @@ name: Satellite nightly (reusable)
 #     nightly:
 #       uses: tamp-build/tamp/.github/workflows/satellite-nightly.yml@<sha>
 #       with:
-#         tamp-ref: <sha>          # same sha: the findings-ingest tool comes from it
+#         tamp-ref: <sha>          # same sha: the findings-ingest tool and the secrets-scan script come from it
 #       secrets:
 #         SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
 #         FINDINGS_TOKEN: ${{ secrets.FINDINGS_TOKEN }}
@@ -183,26 +183,16 @@ jobs:
           tar -xzf "$tarball" grype
           ./grype "sbom:$EVIDENCE_DIR/sbom.cdx.json" -o json --file "$EVIDENCE_DIR/grype.json"
 
-      - name: Evidence — secrets (trufflehog; fails on VERIFIED secrets)
+      # The script comes from the tamp checkout (tamp-ref), like the findings-ingest tool. It fails the lane on
+      # a verified secret and when the scan did not complete; an incomplete scan leaves no evidence, so the
+      # ingest below records no secrets result instead of a clean one (tamp#270).
+      - name: Evidence — secrets (trufflehog; fails on VERIFIED secrets or an incomplete scan)
         id: secrets
         if: ${{ !cancelled() }}
         continue-on-error: true
         env:
           TRUFFLEHOG_VERSION: '3.97.9'
-        run: |
-          set -euo pipefail
-          base="https://github.com/trufflesecurity/trufflehog/releases/download/v${TRUFFLEHOG_VERSION}"
-          tarball="trufflehog_${TRUFFLEHOG_VERSION}_linux_amd64.tar.gz"
-          (cd "$RUNNER_TEMP" \
-            && curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --retry-delay 2 -o "$tarball" "${base}/${tarball}" \
-            && curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --retry-delay 2 -o th_checksums.txt "${base}/trufflehog_${TRUFFLEHOG_VERSION}_checksums.txt" \
-            && grep " ${tarball}\$" th_checksums.txt | sha256sum -c - \
-            && tar -xzf "$tarball" trufflehog)
-          "$RUNNER_TEMP/trufflehog" filesystem . --json --no-update > "$RUNNER_TEMP/trufflehog.json" 2>/dev/null || true
-          mv "$RUNNER_TEMP/trufflehog.json" "$EVIDENCE_DIR/trufflehog.json"
-          if grep -q '"Verified":true' "$EVIDENCE_DIR/trufflehog.json"; then
-            echo "::error::trufflehog found VERIFIED secrets"; exit 1
-          fi
+        run: bash "$RUNNER_TEMP/tamp/.github/scripts/secrets-scan.sh" "$EVIDENCE_DIR"
 
       - name: Check for a findings token
         id: token

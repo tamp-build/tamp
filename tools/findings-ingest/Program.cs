@@ -234,16 +234,13 @@ async Task<int> IngestAsync()
         catch (Exception ex) { await Console.Error.WriteLineAsync($"SAST     ✗ {Trunc(ex.Message)}"); errors++; }
     else await Console.Error.WriteLineAsync($"SAST     ⚠ missing {sastPath}");
 
-    // 3) Secrets (trufflehog). Only a scan that actually ran and found no verified secret may be recorded as
-    // "scanned clean": the empty findings batch and the receipt are what findings reads as clean. A missing
-    // trufflehog.json means the scan never ran (download or verify failed), so nothing is posted. Verified
-    // secrets already fail the workflow step upstream; posting a clean receipt beside them would contradict it.
-    var secretsPath = Path.Combine(evidence, "trufflehog.json");
-    var verifiedSecrets = File.Exists(secretsPath)
-        ? File.ReadLines(secretsPath).Count(l => l.Contains("\"Verified\":true", StringComparison.Ordinal))
-        : -1;
-    if (verifiedSecrets < 0) await Console.Error.WriteLineAsync($"SECRETS  ⚠ missing {secretsPath}: the scan did not run, nothing posted");
-    else if (verifiedSecrets > 0) { await Console.Error.WriteLineAsync($"SECRETS  ✗ {verifiedSecrets} VERIFIED secret(s): not recording a clean scan"); errors++; }
+    // 3) Secrets (trufflehog). Only a scan that completed and found no verified secret may be recorded as
+    // "scanned clean": the empty findings batch and the receipt are what findings reads as clean. Without
+    // proof of that nothing is posted. Verified secrets already fail the workflow step upstream; posting a
+    // clean receipt beside them would contradict it.
+    var (secretsState, secretsDetail) = SecretsEvidence.Read(evidence);
+    if (secretsState == SecretsScanState.Missing) await Console.Error.WriteLineAsync($"SECRETS  ⚠ {secretsDetail}, nothing posted");
+    else if (secretsState != SecretsScanState.Clean) { await Console.Error.WriteLineAsync($"SECRETS  ✗ {secretsDetail}: not recording a clean scan"); errors++; }
     else
         try
         {
