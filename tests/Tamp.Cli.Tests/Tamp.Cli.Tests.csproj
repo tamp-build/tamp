@@ -38,6 +38,7 @@
 
   <ItemGroup>
     <Compile Include="..\Tamp.Migrate.Tests\DirectoryLink.cs" Link="DirectoryLink.cs" />
+    <Compile Include="..\Shared\TempDirectory.cs" Link="TempDirectory.cs" />
   </ItemGroup>
 
 </Project>

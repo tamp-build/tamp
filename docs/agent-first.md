@@ -281,6 +281,49 @@ of date or incomplete. **They are not a sandbox against a repository that sets o
 already executes that repository's MSBuild targets, analyzers and source generators. Point these tools only at a
 repository whose build you would run yourself.
 
+### When the build fails
+
+`list_targets`, `describe_target` and `plan` return the build's JSON and nothing else: text that the build prints before
+or after it is left out. When there is no such JSON, they return an error object:
+
+```json
+{"error": "The build ended with exit code 1 when it was asked to plan 'Deploy'. stderr has what it said.",
+ "exitCode": 1, "stderr": "tamp: Target 'Deploy' not found. Known: Ci, Pack, Test", "stdout": null}
+```
+
+- **The build ended with another exit code than 0**: an unknown target, an injected value that can't be resolved, an
+  exception in the build class's constructor. The answer is an error even if the build had printed its JSON.
+- **It ended with 0 but printed something else.** `stdout` has what it printed.
+- `stderr` and `stdout` are what the build wrote, or null for nothing. Each is cut to its first and last 2,000 characters
+  when it is longer than 4,000, with a note of how many were left out.
+- **When the build was not run**, or was stopped, there is only `error`, with the reason (see above). `describe_target` for
+  a target that is not in the list, and `get_result` and `get_log` without a run to read from, have only `error` too.
+
+Every answer with an `error` is also marked `isError: true` in the MCP result. A failed build is not an error of
+`run_target`: read its `exitCode` and `status`. Its `stdout` field is null unless the build failed without a single event,
+and then has what the build printed, cut in the same way.
+
+### Cancelling a run
+
+A build does not outlive the wish for it. `run_target`'s build is interrupted when
+
+- the client cancels the request (`notifications/cancelled`, which many clients also send when **their own time limit** for
+  a tool call is over);
+- the client goes away, which closes the server's standard input;
+- the server gets SIGTERM, SIGINT or, on Windows, Ctrl+C.
+
+It gets the [first signal](#interrupts-ctrlc-sigterm-sighup) of an ordinary interrupt: the running target is cancelled,
+cleanup targets run within the grace period (10 s, or `TAMP_SHUTDOWN_TIMEOUT`), and the build ends. If it is still there
+5 seconds after the grace period, its process tree is killed. The server exits once the build has ended. Further signals
+to the server are not passed on, because clients end a server with several in a row. If the client kills the server before
+the build has ended, the interrupted build finishes its cleanup on its own.
+
+After a cancelled request the server goes on. `get_result` and `get_log` show how far the run got, with status `cancelled`.
+A compile, a list, a plan or `compile_diagnostics` has nothing to clean up and is killed at once.
+
+What this does not cover: a server that is killed outright (SIGKILL, Task Manager) can't pass anything on, so its build runs
+to the end.
+
 ### The NUKE migration loop
 
 Two read tools let an agent finish what [`tamp migrate nuke`](adr/0021-nuke-to-tamp-migration.md) left marked: resolve

@@ -16,6 +16,8 @@ internal static class Program
 
     public static int Main(string[] args)
     {
+        if (OperatingSystem.IsWindows() && args is [ConsoleInterrupt.Verb, var processId]) return ConsoleInterrupt.Run(processId);
+
         // Built-in informational flags handled here, not delegated.
         if (args.Length == 1 && (args[0] == "--version" || args[0] == "-v"))
         {

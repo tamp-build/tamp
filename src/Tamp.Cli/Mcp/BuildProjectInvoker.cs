@@ -16,11 +16,15 @@ internal sealed class BuildProjectInvoker : IBuildInvoker
     internal const int NotRun = -1;
 
     private readonly string _buildProject;
-    private readonly Func<string, IReadOnlyList<string>, TimeSpan, MigrateRun> _run;
+    private readonly Func<string, IReadOnlyList<string>, TimeSpan, StopRequest, MigrateRun> _run;
 
-    public BuildProjectInvoker(string buildProject) : this(buildProject, MigrateForwarder.CaptureProcess) { }
+    public BuildProjectInvoker(string buildProject)
+        : this(buildProject, (executable, arguments, limit, stop) => MigrateForwarder.CaptureProcess(executable, arguments, limit, stop)) { }
 
     internal BuildProjectInvoker(string buildProject, Func<string, IReadOnlyList<string>, TimeSpan, MigrateRun> run)
+        : this(buildProject, (executable, arguments, limit, _) => run(executable, arguments, limit)) { }
+
+    internal BuildProjectInvoker(string buildProject, Func<string, IReadOnlyList<string>, TimeSpan, StopRequest, MigrateRun> run)
     {
         _buildProject = MigrationWorkspace.For(buildProject).Project; // with the links above the repository resolved
         _run = run;
@@ -30,13 +34,31 @@ internal sealed class BuildProjectInvoker : IBuildInvoker
         "couldn't find dotnet: not the running host, not under DOTNET_ROOT, and not on PATH "
         + "(entries that are relative or inside the working directory are not searched).";
 
-    public (int ExitCode, string Stdout, string Stderr) Run(IReadOnlyList<string> args)
+    /// <summary>
+    /// How long a run that has to stop gets, from the interrupt to the kill. The build ends itself when its own grace
+    /// period is over (the default, or TAMP_SHUTDOWN_TIMEOUT); the kill is for one that does not.
+    /// </summary>
+    internal static TimeSpan StopGrace
+    {
+        get
+        {
+            TimeSpan own;
+            try { own = TampBuild.ResolveShutdownTimeout([], Environment.GetEnvironmentVariable); }
+            catch (InvalidOperationException) { own = BuildInterrupt.DefaultGracePeriod; } // the build says so itself
+            return (own < LongestGrace ? own : LongestGrace) + BuildInterrupt.ForcedExitSlack + TimeSpan.FromSeconds(3);
+        }
+    }
+
+    private static readonly TimeSpan LongestGrace = TimeSpan.FromHours(1);
+
+    public (int ExitCode, string Stdout, string Stderr) Run(IReadOnlyList<string> args, CancellationToken cancel = default)
     {
         if (ExecutableLocator.Current.ResolveDotnet() is not { } dotnet)
             return (NotRun, string.Empty, DotnetNotFound);
         // Every tool that starts the build comes through here, so this is the one place it is checked.
-        var built = _run(dotnet, BuildGuard.Arguments(_buildProject), ReadLimit);
+        var built = _run(dotnet, BuildGuard.Arguments(_buildProject), ReadLimit, new StopRequest(cancel));
         if (built.StartFailure is { } notStarted) return (NotRun, string.Empty, notStarted);
+        if (built.Stopped) return (NotRun, string.Empty, "The request was cancelled, or the server is stopping: compiling the build project was stopped. Nothing was run.");
         if (built.TimedOut) return (NotRun, string.Empty, $"the build project did not compile within {ReadLimit.TotalMinutes:0} minutes and was stopped. Nothing was run.");
         if (built.OutputIncomplete) return (NotRun, string.Empty, $"the build project was compiled, but {MigrateRun.IncompleteOutput} Nothing was run.");
         if (BuildGuard.Problem(_buildProject, built.ExitCode, built.Stdout, built.Stderr) is { } refused)
@@ -47,10 +69,17 @@ internal sealed class BuildProjectInvoker : IBuildInvoker
         var read = args.Contains("--list") || args.Contains("--plan");
         var limit = read ? ReadLimit : Timeout.InfiniteTimeSpan;
         // No launch profile: it can name another program to start.
-        var run = _run(dotnet, ["run", "--no-build", "--no-launch-profile", "--project", _buildProject, "--", .. args], limit);
+        var run = _run(dotnet, ["run", "--no-build", "--no-launch-profile", "--project", _buildProject, "--", .. args], limit,
+            new StopRequest(cancel, read ? TimeSpan.Zero : StopGrace)); // nothing to clean up after a list or a plan
         if (run.StartFailure is { } unstarted) return (NotRun, string.Empty, unstarted);
         if (run.TimedOut)
             return (NotRun, string.Empty, $"the build project did not answer within {limit.TotalMinutes:0} minutes and was stopped.");
+        if (run.Stopped)
+        {
+            const string why = "the request was cancelled, or the server is stopping, so the build was";
+            return read ? (NotRun, string.Empty, $"{why} stopped.") : (run.ExitCode, run.Stdout, $"{run.Stderr}{Environment.NewLine}tamp mcp: {why} "
+                + (run.Killed ? "interrupted, and killed because it did not end. Its cleanup targets may not have run." : "interrupted. It ended by itself."));
+        }
         if (run.OutputIncomplete)
         {
             var why = $"the build project ended with exit code {run.ExitCode}, but {MigrateRun.IncompleteOutput}";
@@ -59,6 +88,9 @@ internal sealed class BuildProjectInvoker : IBuildInvoker
             return read ? (NotRun, string.Empty, why) : (run.ExitCode, run.Stdout, $"{run.Stderr}{Environment.NewLine}tamp mcp: {why} This text may be cut short.");
         }
 
+        // A build can end with -1 itself. For a list or a plan that has to say so, or it would pass for one that was not run.
+        if (read && run.ExitCode == NotRun)
+            return (NotRun, string.Empty, $"the build ended with exit code {run.ExitCode}. {TampMcpTools.Excerpt(run.Stderr)}");
         return (run.ExitCode, run.Stdout, run.Stderr);
     }
 }

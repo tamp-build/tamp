@@ -998,7 +998,7 @@ public sealed class McpMigrationToolsTests : IDisposable
         public string Stderr { get; set; } = "";
         public List<IReadOnlyList<string>> Calls { get; } = [];
 
-        public (int ExitCode, string Stdout, string Stderr) Run(IReadOnlyList<string> args)
+        public (int ExitCode, string Stdout, string Stderr) Run(IReadOnlyList<string> args, CancellationToken cancel = default)
         {
             Calls.Add(args);
             return (Exit, Catalog, Stderr);
@@ -1031,7 +1031,7 @@ public sealed class McpMigrationToolsTests : IDisposable
         public List<IReadOnlyList<string>> Calls { get; } = [];
         public TimeSpan Timeout { get; private set; }
 
-        public MigrateRun Run(IReadOnlyList<string> args, TimeSpan timeout)
+        public MigrateRun Run(IReadOnlyList<string> args, TimeSpan timeout, CancellationToken cancel = default)
         {
             Calls.Add(args);
             Timeout = timeout;

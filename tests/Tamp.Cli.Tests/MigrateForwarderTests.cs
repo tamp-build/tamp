@@ -232,7 +232,113 @@ public sealed class MigrateForwarderTests
         Assert.True(run is { TimedOut: false, OutputIncomplete: false, StartFailure: null, Stdout: "" }, report);
     }
 
+    /// <summary>Something that runs for a minute, and with <paramref name="deaf"/> (Unix) takes no notice of SIGTERM.</summary>
+    private static (string Program, string[] Arguments) Minute(bool deaf) => OperatingSystem.IsWindows()
+        ? (Path.Combine(Environment.SystemDirectory, "ping.exe"), ["-n", "60", "127.0.0.1"])
+        : ("/bin/sh", ["-c", (deaf ? "trap '' TERM; " : "") + "sleep 60 & wait; sleep 60"]);
+
+    [Theory]
+    [InlineData(false)] // no grace: killed at once
+    [InlineData(true)]
+    public void A_Process_That_Has_To_Stop_Is_Killed_When_Its_Grace_Is_Over(bool grace)
+    {
+        if (grace && OperatingSystem.IsWindows()) return; // nothing at hand there that ignores Ctrl+C
+        var (program, arguments) = Minute(deaf: true);
+        using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var (run, report) = ProcessReport.Of(() => MigrateForwarder.CaptureProcess(program, arguments, Timeout.InfiniteTimeSpan,
+            new StopRequest(cancel.Token, TimeSpan.FromSeconds(grace ? 1 : 0))));
+
+        Assert.True(run is { Stopped: true, Killed: true, TimedOut: false, ExitCode: MigrateForwarder.KilledExitCode }, report);
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(30), report);
+    }
+
+    [Fact]
+    public void A_Process_With_A_Grace_Period_Is_Interrupted_And_Not_Killed()
+    {
+        if (OperatingSystem.IsWindows()) Assert.True(SetConsoleCtrlHandler(0, false)); // "ignore Ctrl+C" is inherited
+        var (program, arguments) = Minute(deaf: false);
+        using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+
+        var (run, report) = ProcessReport.Of(() => MigrateForwarder.CaptureProcess(program, arguments, Timeout.InfiniteTimeSpan,
+            new StopRequest(cancel.Token, TimeSpan.FromSeconds(30))));
+
+        Assert.True(run is { Stopped: true, Killed: false }, report);
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetConsoleCtrlHandler(nint handler, bool add);
+
+    [Fact]
+    public void Nothing_Is_Started_For_A_Request_That_Is_Cancelled_Already()
+    {
+        var run = MigrateForwarder.CaptureProcess(Dotnet, ["--version"], TimeSpan.FromMinutes(5), new StopRequest(new CancellationToken(canceled: true)));
+
+        Assert.Contains("Nothing was run", run.StartFailure, StringComparison.Ordinal);
+    }
+
     // ------------------------------------------------------------------ the build project behind `tamp mcp`
+
+    /// <summary>Only a real run has anything to clean up; the compile, a list and a plan are killed.</summary>
+    [Theory]
+    [InlineData("Deploy", true)]
+    [InlineData("--list", false)]
+    [InlineData("--plan", false)]
+    public void What_The_Build_Is_Asked_For_Decides_How_It_Is_Stopped(string argument, bool interrupted)
+    {
+        using var build = new GuardedBuild();
+        using var cancel = new CancellationTokenSource();
+        List<StopRequest> stops = [];
+        var invoker = Compiled(build, (_, stop) =>
+        {
+            stops.Add(stop);
+            return new MigrateRun(130, "", "said") { Stopped = true };
+        });
+
+        var (exit, _, stderr) = invoker.Run([argument], cancel.Token);
+
+        Assert.Equal([cancel.Token, cancel.Token], stops.Select(s => s.Token));
+        Assert.Equal([TimeSpan.Zero, interrupted ? Mcp.BuildProjectInvoker.StopGrace : TimeSpan.Zero], stops.Select(s => s.Grace));
+        Assert.Equal(interrupted ? 130 : Mcp.BuildProjectInvoker.NotRun, exit);
+        Assert.Contains("the request was cancelled, or the server is stopping", stderr, StringComparison.Ordinal);
+    }
+
+    /// <summary>The build forces its own exit after 12 seconds (10, and 2 to unwind); the kill is for one that does not.</summary>
+    [Fact]
+    public void The_Kill_Comes_After_The_Builds_Own_Forced_Exit() =>
+        Assert.True(Mcp.BuildProjectInvoker.StopGrace > TimeSpan.FromSeconds(12));
+
+    /// <summary>The invoker for a build that compiles, where <paramref name="run"/> stands for <c>dotnet run</c>.</summary>
+    private static Mcp.BuildProjectInvoker Compiled(GuardedBuild build, Func<IReadOnlyList<string>, StopRequest, MigrateRun> run)
+    {
+        build.Compile("class Build : Tamp.TampBuild { static int Main(string[] args) => Execute<Build>(args); }", ["Tamp.Core"]);
+        var properties = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            Properties = new
+            {
+                TargetPath = build.Target,
+                RunCommand = "dotnet",
+                RunArguments = $"exec \"{build.Target}\"",
+                ProjectAssetsFile = Path.Combine(build.Directory, "project.assets.json"),
+            },
+        });
+        return new(build.Project, (_, arguments, _, stop) =>
+        {
+            var answer = run(arguments, stop);
+            return arguments[0] == "build" ? new MigrateRun(0, properties, "") : answer;
+        });
+    }
+
+    /// <summary>-1 is also "not run": a list or a plan that ended with it still has to say what happened.</summary>
+    [Fact]
+    public void A_Build_That_Ends_With_Minus_One_Says_So()
+    {
+        using var build = new GuardedBuild();
+        var tools = new Mcp.TampMcpTools(Compiled(build, (_, _) => new MigrateRun(-1, "", "no license")));
+
+        Assert.Contains("ended with exit code -1. no license", tools.ListTargets(), StringComparison.Ordinal);
+    }
 
     /// <summary>The invoker goes through the captured run (no standard input), and a read has a time limit; a real run has none.</summary>
     [Fact]

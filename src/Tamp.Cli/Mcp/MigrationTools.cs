@@ -13,13 +13,13 @@ namespace Tamp.Cli.Mcp;
 /// </summary>
 internal interface IMigrateInvoker
 {
-    MigrateRun Run(IReadOnlyList<string> args, TimeSpan timeout);
+    MigrateRun Run(IReadOnlyList<string> args, TimeSpan timeout, CancellationToken cancel = default);
 }
 
 /// <summary>Real <see cref="IMigrateInvoker"/>: the separate Tamp.Migrate tool, through <c>dotnet tool execute</c>.</summary>
 internal sealed class ForwardingMigrateInvoker : IMigrateInvoker
 {
-    public MigrateRun Run(IReadOnlyList<string> args, TimeSpan timeout) => MigrateForwarder.Capture(args, timeout);
+    public MigrateRun Run(IReadOnlyList<string> args, TimeSpan timeout, CancellationToken cancel = default) => MigrateForwarder.Capture(args, timeout, cancel);
 }
 
 /// <summary>Where the migration tools work: the repository root and the build project's directory under it.</summary>
@@ -110,16 +110,19 @@ internal sealed class MigrationTools
     /// <param name="unflaggedOnly">Return only the errors no marker accounts for. The counts still cover all of them.</param>
     /// <param name="maxDiagnostics">The most errors to return; the rest are counted, and <c>truncated</c> says so.</param>
     /// <param name="timeoutSeconds">How long the compile may take before it is stopped and reported as not verified.</param>
-    public string CompileDiagnostics(bool unflaggedOnly = false, int maxDiagnostics = DefaultMaxDiagnostics, int timeoutSeconds = DefaultTimeoutSeconds)
+    /// <param name="cancel">The answer is not needed any more: stop the process.</param>
+    public string CompileDiagnostics(bool unflaggedOnly = false, int maxDiagnostics = DefaultMaxDiagnostics, int timeoutSeconds = DefaultTimeoutSeconds, CancellationToken cancel = default)
     {
         var limit = Math.Clamp(timeoutSeconds, 10, 3600);
         var seconds = limit.ToString(CultureInfo.InvariantCulture);
         string[] args = ["nuke", "--dry-run", "--verify", "--verify-timeout", seconds, "--root", _where.Root, "--build-dir", _where.BuildDirectory];
 
-        var run = _migrate.Run(args, TimeSpan.FromSeconds(limit) + Grace);
+        var run = _migrate.Run(args, TimeSpan.FromSeconds(limit) + Grace, cancel);
 
         if (run.StartFailure is { } why)
             return NotRun(unflaggedOnly, $"tamp migrate could not be started, so nothing was compiled: {why}");
+        if (run.Stopped)
+            return NotRun(unflaggedOnly, "The request was cancelled, or the server is stopping: tamp migrate was stopped. Nothing was verified: this is not a pass.");
         if (run.TimedOut)
             return NotRun(unflaggedOnly,
                 $"tamp migrate did not finish within {seconds} s (plus {Grace.TotalSeconds.ToString(CultureInfo.InvariantCulture)} s to fetch the tool and write the report) and was stopped. "
@@ -248,7 +251,8 @@ internal sealed class MigrationTools
     /// the graph-parity diff (the NUKE graph the report recorded against Tamp's current graph).
     /// </summary>
     /// <param name="maxMarkers">The most markers to list; all of them are counted.</param>
-    public string MigrationStatus(int maxMarkers = DefaultMaxMarkers)
+    /// <param name="cancel">The answer is not needed any more: stop the process.</param>
+    public string MigrationStatus(int maxMarkers = DefaultMaxMarkers, CancellationToken cancel = default)
     {
         var report = OpenReport();
         var markers = BuildFiles().SelectMany(Markers).ToList();
@@ -264,7 +268,7 @@ internal sealed class MigrationTools
                 listed,
                 listed.Count < markers.Count),
             Verify = LastVerify(report),
-            Parity = Parity(report),
+            Parity = Parity(report, cancel),
         }, Json);
     }
 
@@ -303,7 +307,7 @@ internal sealed class MigrationTools
         };
     }
 
-    private ParityInfo Parity(ReportFile report)
+    private ParityInfo Parity(ReportFile report, CancellationToken cancel)
     {
         if (!report.Exists)
             return ParityInfo.Unavailable($"There is no {ReportFile.Name} at the repository root, so there is no recorded NUKE target graph to compare against.");
@@ -316,7 +320,7 @@ internal sealed class MigrationTools
 
         // The same catalog list_targets returns, from a build that was shown to be Tamp's (BuildGuard; NUKE would run its
         // default target). Only the graph parsed out of it is used: none of the build's output is passed on.
-        var (exit, stdout, stderr) = _build.Run(["--list", "--all", "--format", "json"]);
+        var (exit, stdout, stderr) = _build.Run(["--list", "--all", "--format", "json"], cancel);
         if (exit == BuildProjectInvoker.NotRun) return ParityInfo.Unavailable("There is no Tamp graph to compare with: " + stderr) with { NukeTargets = nuke.Targets.Count };
         if (TampTargetGraph.ReadCatalog(stdout) is not { } tamp)
             return ParityInfo.Unavailable(

@@ -2,6 +2,7 @@ using System.ComponentModel;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 
 namespace Tamp.Cli.Mcp;
@@ -23,6 +24,9 @@ internal static class TampMcpServer
         builder.Logging.ClearProviders();
         builder.Logging.AddConsole(o => o.LogToStandardErrorThreshold = Microsoft.Extensions.Logging.LogLevel.Trace);
 
+        // A running build is interrupted when the server has to stop, and gets its time to clean up.
+        builder.Services.Configure<HostOptions>(o => o.ShutdownTimeout = BuildProjectInvoker.StopGrace + TimeSpan.FromSeconds(10));
+
         builder.Services.AddSingleton<IBuildInvoker>(new BuildProjectInvoker(buildProject));
         builder.Services.AddSingleton<TampMcpTools>();
         builder.Services.AddSingleton(MigrationWorkspace.For(buildProject));
@@ -34,7 +38,12 @@ internal static class TampMcpServer
             .WithStdioServerTransport()
             .WithTools<TampMcpToolset>();
 
-        await builder.Build().RunAsync();
+        using var host = builder.Build();
+        // The end of our input is the client gone. The SDK then waits for the tool calls that are still running, and drops
+        // their answers. Stopping the host cancels them.
+        var lifetime = host.Services.GetRequiredService<IHostApplicationLifetime>();
+        _ = host.Services.GetRequiredService<ITransport>().MessageReader.Completion.ContinueWith(_ => lifetime.StopApplication(), TaskScheduler.Default);
+        await host.RunAsync();
         return 0;
     }
 }
@@ -52,31 +61,39 @@ internal sealed class TampMcpToolset
         _migration = migration;
     }
 
+    // The text is the tool's JSON either way; an error object is marked as an error for a client that does not read it.
+    private static CallToolResult Reply(string answer) => new()
+    {
+        Content = [new TextContentBlock { Text = answer }],
+        IsError = TampMcpTools.IsError(answer) ? true : null,
+    };
+
     // One check for every tool that starts the build (BuildGuard).
     private const string Starts =
         "Compiles the build project first, and starts it only when no NUKE package is resolved and its Main can be followed to "
         + "TampBuild.Execute<T> through code this tool can read; otherwise the reason is returned.";
 
     [McpServerTool(Name = "list_targets"), Description("List the build's targets with their dependencies, produced artifacts, and capability tier (JSON). " + Starts)]
-    public string ListTargets() => _tools.ListTargets();
+    public CallToolResult ListTargets(CancellationToken cancel) => Reply(_tools.ListTargets(cancel));
 
     [McpServerTool(Name = "describe_target"), Description("Describe one target: inputs/outputs, dependencies, and capability tier (JSON). " + Starts)]
-    public string DescribeTarget([Description("The target name.")] string name) => _tools.DescribeTarget(name);
+    public CallToolResult DescribeTarget([Description("The target name.")] string name, CancellationToken cancel) => Reply(_tools.DescribeTarget(name, cancel));
 
     [McpServerTool(Name = "plan"), Description("Show the resolved execution order (DAG slice) for a target without running any target (JSON). " + Starts)]
-    public string Plan([Description("The target to plan.")] string target) => _tools.Plan(target);
+    public CallToolResult Plan([Description("The target to plan.")] string target, CancellationToken cancel) => Reply(_tools.Plan(target, cancel));
 
-    [McpServerTool(Name = "run_target"), Description("Run a target under agent capability enforcement (side-effectful work is denied unless allowSideEffects=true). Returns an exit + per-target summary. " + Starts)]
-    public string RunTarget(
+    [McpServerTool(Name = "run_target"), Description("Run a target under agent capability enforcement (side-effectful work is denied unless allowSideEffects=true). Returns an exit + per-target summary. Cancelling the request interrupts the build, which runs its cleanup targets and ends. " + Starts)]
+    public CallToolResult RunTarget(
         [Description("The target to run.")] string target,
-        [Description("Elevate to permit side-effectful work (publish/deploy/secret-reveal). Default false.")] bool allowSideEffects = false)
-        => _tools.RunTarget(target, allowSideEffects);
+        [Description("Elevate to permit side-effectful work (publish/deploy/secret-reveal). Default false.")] bool allowSideEffects = false,
+        CancellationToken cancel = default)
+        => Reply(_tools.RunTarget(target, allowSideEffects, cancel));
 
     [McpServerTool(Name = "get_result"), Description("The typed result of a target from the last run_target: status, outputs (path/hash/kind), inputsHash, remedy (JSON).")]
-    public string GetResult([Description("The target name.")] string target) => _tools.GetResult(target);
+    public CallToolResult GetResult([Description("The target name.")] string target) => Reply(_tools.GetResult(target));
 
     [McpServerTool(Name = "get_log"), Description("The per-target log from the last run_target: tool invocations and, on failure, the captured output tail (JSON).")]
-    public string GetLog([Description("The target name.")] string target) => _tools.GetLog(target);
+    public CallToolResult GetLog([Description("The target name.")] string target) => Reply(_tools.GetLog(target));
 
     internal const string CompileDiagnosticsDescription =
         "NUKE-to-Tamp migration loop: compile the build project as it stands and return its compiler errors, each tied to the "
@@ -124,11 +141,13 @@ internal sealed class TampMcpToolset
     public string CompileDiagnostics(
         [Description("Return only the errors no marker accounts for. The counts still cover every error. Default false.")] bool unflaggedOnly = false,
         [Description("The most errors to return (default 50); the rest are counted and `truncated` is true.")] int maxDiagnostics = MigrationTools.DefaultMaxDiagnostics,
-        [Description("How long the compile and the start may take together, in seconds (default 300). Past it the build is stopped and nothing is verified.")] int timeoutSeconds = MigrationTools.DefaultTimeoutSeconds)
-        => _migration.CompileDiagnostics(unflaggedOnly, maxDiagnostics, timeoutSeconds);
+        [Description("How long the compile and the start may take together, in seconds (default 300). Past it the build is stopped and nothing is verified.")] int timeoutSeconds = MigrationTools.DefaultTimeoutSeconds,
+        CancellationToken cancel = default)
+        => _migration.CompileDiagnostics(unflaggedOnly, maxDiagnostics, timeoutSeconds, cancel);
 
     [McpServerTool(Name = "migration_status"), Description(MigrationStatusDescription)]
     public string MigrationStatus(
-        [Description("The most markers to list (default 100); all of them are counted and `truncated` says when some are not listed.")] int maxMarkers = MigrationTools.DefaultMaxMarkers)
-        => _migration.MigrationStatus(maxMarkers);
+        [Description("The most markers to list (default 100); all of them are counted and `truncated` says when some are not listed.")] int maxMarkers = MigrationTools.DefaultMaxMarkers,
+        CancellationToken cancel = default)
+        => _migration.MigrationStatus(maxMarkers, cancel);
 }
