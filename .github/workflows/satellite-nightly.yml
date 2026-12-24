@@ -20,7 +20,7 @@ name: Satellite nightly (reusable)
 #     nightly:
 #       uses: tamp-build/tamp/.github/workflows/satellite-nightly.yml@<sha>
 #       with:
-#         tamp-ref: <sha>          # same sha: the findings-ingest tool and the secrets-scan script come from it
+#         tamp-ref: <sha>          # same sha: the findings-ingest tool and the scan scripts come from it
 #       secrets:
 #         SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
 #         FINDINGS_TOKEN: ${{ secrets.FINDINGS_TOKEN }}
@@ -29,7 +29,7 @@ on:
   workflow_call:
     inputs:
       tamp-ref:
-        description: tamp commit to take tools/findings-ingest from. Use the sha this workflow is pinned to.
+        description: tamp commit to take tools/findings-ingest and the scan scripts from. Use the sha this workflow is pinned to.
         required: true
         type: string
       project:
@@ -165,23 +165,16 @@ jobs:
         continue-on-error: true
         run: dotnet CycloneDX "$SOLUTION" --output "$EVIDENCE_DIR" --filename sbom.cdx.json --output-format Json
 
-      # Pinned version + HTTPS-only + checksum verify — never execute an unverified binary.
-      - name: Evidence — CVEs (grype)
+      # The script comes from the tamp checkout (tamp-ref), like the findings-ingest tool. CVEs do not fail the
+      # lane; a scan that did not complete does, and so does an SBOM without packages, which grype itself would
+      # report as "no CVEs" (tamp#291). It then leaves no evidence, so no CVE result is recorded.
+      - name: Evidence — CVEs (grype; fails on an incomplete scan)
         id: sca
         if: ${{ !cancelled() }}
         continue-on-error: true
         env:
           GRYPE_VERSION: '0.119.0'
-        run: |
-          set -euo pipefail
-          base="https://github.com/anchore/grype/releases/download/v${GRYPE_VERSION}"
-          tarball="grype_${GRYPE_VERSION}_linux_amd64.tar.gz"
-          cd "$RUNNER_TEMP"
-          curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --retry-delay 2 -o "$tarball" "${base}/${tarball}"
-          curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --retry-delay 2 -o grype_checksums.txt "${base}/grype_${GRYPE_VERSION}_checksums.txt"
-          grep " ${tarball}\$" grype_checksums.txt | sha256sum -c -
-          tar -xzf "$tarball" grype
-          ./grype "sbom:$EVIDENCE_DIR/sbom.cdx.json" -o json --file "$EVIDENCE_DIR/grype.json"
+        run: bash "$RUNNER_TEMP/tamp/.github/scripts/cve-scan.sh" "$EVIDENCE_DIR/sbom.cdx.json" "$EVIDENCE_DIR"
 
       # The script comes from the tamp checkout (tamp-ref), like the findings-ingest tool. It fails the lane on
       # a verified secret and when the scan did not complete; an incomplete scan leaves no evidence, so the

@@ -109,21 +109,15 @@ jobs:
           GRYPE_VERSION: '0.119.0'
         run: bash .github/scripts/cve-scan.sh "$EVIDENCE_DIR/sbom.cdx.json" "$EVIDENCE_DIR"
 
-      # Pinned version + HTTPS-only + SHA256 verify — never execute an unverified binary.
-      - name: SAST (opengrep, best-effort)
+      # Same rule as SCA: findings do not fail the step, a scan that did not complete does (tamp#291).
+      - name: SAST (opengrep — fails on an incomplete scan)
+        id: sast
         continue-on-error: true
+        timeout-minutes: 10
         env:
           OPENGREP_VERSION: '1.30.0'
           OPENGREP_SHA256: '35779bdd72e92129c8df2a77f0c55e8c08356801ea92591ef32108d6b28d564c'
-        run: |
-          set -uo pipefail
-          if curl --proto '=https' --tlsv1.2 -fsSL -o opengrep "https://github.com/opengrep/opengrep/releases/download/v${OPENGREP_VERSION}/opengrep_manylinux_x86" \
-             && echo "${OPENGREP_SHA256}  opengrep" | sha256sum -c -; then
-            chmod +x opengrep
-            ./opengrep scan --config auto --sarif --output "$EVIDENCE_DIR/opengrep.sarif" . || echo "opengrep scan non-zero — continuing"
-          else
-            echo "opengrep download/verify failed — skipping SAST"
-          fi
+        run: bash .github/scripts/sast-scan.sh "$EVIDENCE_DIR"
 
       # The script fails the step on a verified secret, and also when the scan did not complete, so that a
       # crash or a failed download never reads as "no secrets" (tamp#270). Only in the second case (output
@@ -152,10 +146,12 @@ jobs:
         run: dotnet run --project tools/findings-ingest/FindingsIngest.csproj -c Release -- gate
 
       # Last, so everything above has run. Red here does not block `publish`.
-      - name: Fail if the CVE scan did not complete
-        if: ${{ !cancelled() && steps.sca.outcome == 'failure' }}
+      - name: Fail if the CVE or SAST scan did not complete
+        if: ${{ !cancelled() && (steps.sca.outcome == 'failure' || steps.sast.outcome == 'failure') }}
+        env:
+          OUTCOMES: sca=${{ steps.sca.outcome }} sast=${{ steps.sast.outcome }}
         run: |
-          echo "::error::The CVE scan did not complete, so this release has no CVE result. See the SCA step's log."
+          echo "::error::A scan did not complete ($OUTCOMES), so this release has no result from it. See that step's log."
           exit 1
 
   publish:
