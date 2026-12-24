@@ -1,5 +1,3 @@
-using System.Text.RegularExpressions;
-
 namespace Tamp;
 
 /// <summary>
@@ -15,7 +13,12 @@ namespace Tamp;
 /// <para>
 /// A linked worktree (<c>git worktree add</c>) and a submodule, where <c>.git</c> is a file that names the
 /// git directory, are repositories of their own: root, branch and commit are theirs, not those of the
-/// checkout around them. <c>GIT_DIR</c> and <c>GIT_WORK_TREE</c> are not read, and a bare repository is not found.
+/// checkout around them.
+/// </para>
+/// <para>
+/// What it can't read is an error that says why, never a guess: a repository that stores its refs in the reftable
+/// format, and a bare repository, which has no working tree. <c>GIT_DIR</c> and <c>GIT_WORK_TREE</c> are not
+/// followed: the answer is about the directory asked for.
 /// </para>
 /// </remarks>
 public sealed class GitRepository
@@ -34,31 +37,39 @@ public sealed class GitRepository
     /// <summary>Current branch name, or null if HEAD is detached.</summary>
     public string? Branch { get; }
 
-    /// <summary>40-char SHA-1 of the current commit.</summary>
+    /// <summary>Id of the current commit: 40 hexadecimal digits, or 64 in a repository created with <c>--object-format=sha256</c>.</summary>
     public string Commit { get; }
 
-    /// <summary>Origin remote URL, or null if no <c>origin</c> remote is configured.</summary>
+    /// <summary>
+    /// Origin remote URL, or null if no <c>origin</c> remote is configured. The value in the repository's own config
+    /// file, with quotes and escapes decoded; <c>[include]</c> and <c>url.*.insteadOf</c> are not applied.
+    /// </summary>
     public string? RemoteUrl { get; }
 
     public bool IsDetachedHead => Branch is null;
 
     /// <summary>
     /// Load by walking up from <paramref name="startDirectory"/> looking for
-    /// a <c>.git</c> directory, or the <c>.git</c> file of a linked worktree or submodule. Throws if none is found.
+    /// a <c>.git</c> directory, or the <c>.git</c> file of a linked worktree or submodule. Throws if none is found, or if
+    /// the repository is in a format this type can't read.
     /// </summary>
     public static GitRepository Load(AbsolutePath startDirectory)
+        => Load(startDirectory, Environment.GetEnvironmentVariable);
+
+    internal static GitRepository Load(AbsolutePath startDirectory, Func<string, string?> getEnv)
     {
         var root = LocateGitRoot(startDirectory.Value);
         if (root is null)
             throw new InvalidOperationException(
-                $"No .git found above '{startDirectory}'.");
+                $"No .git found above '{startDirectory}'.{GitDirHint(getEnv("GIT_DIR"))}");
 
         var rootPath = AbsolutePath.Create(root);
         var gitDir = ResolveGitDirectory(rootPath / ".git");
         var commonDir = ResolveCommonDirectory(gitDir);
 
-        var (branch, commit) = ReadHead(gitDir, commonDir);
-        var remoteUrl = ReadOriginUrl(commonDir);
+        var config = GitConfigFile.Read(commonDir / "config");
+        var (branch, commit) = ReadHead(gitDir, commonDir, ReadFormat(config, commonDir));
+        var remoteUrl = ReadOriginUrl(config);
 
         return new GitRepository(rootPath, branch, commit, remoteUrl);
     }
@@ -69,10 +80,26 @@ public sealed class GitRepository
         while (current is not null)
         {
             if (HasGit(current.FullName)) return current.FullName;
+            // Going on from here would find the checkout around it, and report that one's commit.
+            if (current.Name != ".git" && IsGitDirectory(current.FullName))
+                throw new InvalidOperationException(
+                    $"'{current.FullName}' is a git directory without a working tree (a bare repository, for example), and " +
+                    "[GitRepository] describes a working tree. Use a clone of it, or 'git worktree add'.");
             current = current.Parent;
         }
         return null;
     }
+
+    /// <summary>The same three names git looks for.</summary>
+    private static bool IsGitDirectory(string directory)
+        => File.Exists(Path.Combine(directory, "HEAD"))
+            && Directory.Exists(Path.Combine(directory, "objects"))
+            && Directory.Exists(Path.Combine(directory, "refs"));
+
+    private static string GitDirHint(string? gitDir) => string.IsNullOrEmpty(gitDir)
+        ? ""
+        : $" GIT_DIR is set to '{gitDir}', but Tamp does not read it. Put a file named .git at the root of the working tree, " +
+          "with the line 'gitdir: <path of the git directory>'; git reads that file too.";
 
     /// <summary>
     /// Is <paramref name="directory"/> the root of a git working tree? <c>.git</c> is a directory in an ordinary
@@ -111,7 +138,31 @@ public sealed class GitRepository
     private static AbsolutePath Resolve(AbsolutePath from, string path)
         => AbsolutePath.Create(Path.GetFullPath(path, from.Value));
 
-    private static (string? branch, string commit) ReadHead(AbsolutePath gitDir, AbsolutePath commonDir)
+    /// <summary>
+    /// The length of an object id in this repository: 40 for SHA-1, 64 for SHA-256. Throws for a format whose refs
+    /// this type can't read, because a wrong commit is worse than none (#294).
+    /// </summary>
+    private static int ReadFormat(GitConfigFile config, AbsolutePath gitDir)
+    {
+        var refStorage = config.Values("extensions.refstorage").LastOrDefault() ?? "files";
+        if (refStorage != "files")
+            throw new InvalidOperationException(
+                $"The repository '{gitDir}' stores its refs in the '{refStorage}' format, which [GitRepository] can't read, so the " +
+                "current branch and commit are unknown. Ask git for them ('git rev-parse HEAD', 'git branch --show-current'), or " +
+                "convert the repository with 'git refs migrate --ref-format=files' (git 2.46 or later).");
+
+        var objectFormat = config.Values("extensions.objectformat").LastOrDefault() ?? "sha1";
+        return objectFormat switch
+        {
+            "sha1" => 40,
+            "sha256" => 64,
+            _ => throw new InvalidOperationException(
+                $"The repository '{gitDir}' uses the object format '{objectFormat}', which [GitRepository] does not know. " +
+                "It knows 'sha1' and 'sha256'."),
+        };
+    }
+
+    private static (string? branch, string commit) ReadHead(AbsolutePath gitDir, AbsolutePath commonDir, int idLength)
     {
         var headPath = gitDir / "HEAD";
         if (!headPath.FileExists())
@@ -124,27 +175,20 @@ public sealed class GitRepository
             var branch = refPath.StartsWith("refs/heads/", StringComparison.Ordinal)
                 ? refPath["refs/heads/".Length..]
                 : refPath;
-            var commit = ResolveRefSha(commonDir, refPath);
+            var commit = ResolveRef(commonDir, refPath, idLength);
             return (branch, commit);
         }
-        // Detached HEAD: HEAD itself contains the SHA.
-        if (head.Length == 40 && head.All(IsHexDigit))
-            return (null, head);
-
-        // Fallback: try to interpret as a partial SHA — unlikely but harmless.
-        return (null, head);
+        // Detached HEAD: HEAD itself contains the commit.
+        return (null, ObjectId(head, idLength, headPath));
     }
 
-    private static string ResolveRefSha(AbsolutePath gitDir, string refPath)
+    private static string ResolveRef(AbsolutePath gitDir, string refPath, int idLength)
     {
-        // Try loose ref file first.
+        // A loose ref wins over packed-refs, which may have an older commit. One that is damaged is an error, as in git.
         var loose = gitDir / refPath;
         if (loose.FileExists())
-        {
-            var s = loose.ReadAllText().Trim();
-            if (s.Length == 40 && s.All(IsHexDigit)) return s;
-        }
-        // Fall back to packed-refs.
+            return ObjectId(loose.ReadAllText().Trim(), idLength, loose);
+
         var packed = gitDir / "packed-refs";
         if (packed.FileExists())
         {
@@ -153,43 +197,26 @@ public sealed class GitRepository
                 var line = raw.Trim();
                 if (line.Length == 0 || line.StartsWith('#') || line.StartsWith('^')) continue;
                 var space = line.IndexOf(' ');
-                if (space < 0) continue;
-                var sha = line[..space];
-                var name = line[(space + 1)..];
-                if (sha.Length == 40 && string.Equals(name, refPath, StringComparison.Ordinal))
-                    return sha;
+                if (space >= 0 && string.Equals(line[(space + 1)..], refPath, StringComparison.Ordinal))
+                    return ObjectId(line[..space], idLength, packed);
             }
         }
         throw new InvalidOperationException($"Could not resolve ref '{refPath}' in {gitDir}");
     }
 
-    // `.*` then Trim, rather than `\s*(?<url>.+?)\s*$`: the lazy form re-tries `\s*$` at every
-    // character and goes quadratic on a long whitespace run. This form is linear.
-    private static readonly Regex RemoteUrlRegex = TampRegex.Create(@"^\s*url\s*=(?<url>.*)$");
+    private static string ObjectId(string value, int length, AbsolutePath source)
+        => value.Length == length && value.All(char.IsAsciiHexDigit)
+            ? value
+            : throw new InvalidOperationException(
+                $"'{source}' does not have a commit id of {length} hexadecimal digits where one is expected, so the current commit is unknown.");
 
-    private static string? ReadOriginUrl(AbsolutePath gitDir)
-    {
-        var configPath = gitDir / "config";
-        if (!configPath.FileExists()) return null;
-        var inOriginSection = false;
-        foreach (var raw in configPath.ReadAllLines())
-        {
-            var line = raw.TrimStart();
-            if (line.StartsWith('['))
-            {
-                // Section header.
-                inOriginSection = line.StartsWith("[remote \"origin\"]", StringComparison.Ordinal);
-                continue;
-            }
-            if (!inOriginSection) continue;
-            var m = TampRegex.Match(RemoteUrlRegex, line, $"a remote line of {configPath}");
-            if (m.Success && m.Groups["url"].Value.Trim() is { Length: > 0 } url) return url;
-        }
-        return null;
-    }
-
-    private static bool IsHexDigit(char c)
-        => (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+    /// <summary>
+    /// The URL git fetches from: the first one, where an empty value discards those before it. As written in the
+    /// config, so <c>url.*.insteadOf</c> is not applied.
+    /// </summary>
+    private static string? ReadOriginUrl(GitConfigFile config)
+        => config.Values("remote.origin.url").OfType<string>().Aggregate(
+            (string?)null, (first, url) => url.Length == 0 ? null : first ?? url);
 }
 
 /// <summary>

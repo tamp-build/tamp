@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using Xunit;
 
 namespace Tamp.Core.Tests;
@@ -7,26 +6,8 @@ namespace Tamp.Core.Tests;
 /// #244: in a linked worktree and in a submodule <c>.git</c> is a file that names the git directory. The repositories
 /// here are made by git itself, so the layout is git's and what it answers is the expected value.
 /// </summary>
-public sealed class GitfileTests : IDisposable
+public sealed class GitfileTests : RealGitTests
 {
-    private const string Origin = "https://example.com/owner/app.git";
-
-    private readonly string _scratch = Path.Combine(Path.GetTempPath(), "tamp-gitfile-" + Guid.NewGuid().ToString("N"));
-
-    public GitfileTests() => Directory.CreateDirectory(_scratch);
-
-    public void Dispose()
-    {
-        try
-        {
-            // Git's object files are read-only, which stops the delete on Windows.
-            foreach (var file in Directory.EnumerateFiles(_scratch, "*", SearchOption.AllDirectories))
-                File.SetAttributes(file, FileAttributes.Normal);
-            Directory.Delete(_scratch, recursive: true);
-        }
-        catch { }
-    }
-
     /// <summary>Beside the main checkout there is nothing further up to find; inside it, the walk used to go on to it.</summary>
     [Theory]
     [InlineData("app-feature")]
@@ -152,55 +133,5 @@ public sealed class GitfileTests : IDisposable
         Assert.Equal(Git(workingTree, "branch", "--show-current"), repo.Branch ?? "");
         Assert.Equal(Git(workingTree, "config", "remote.origin.url"), repo.RemoteUrl);
         return repo;
-    }
-
-    private string CreateRepository(string name)
-    {
-        var path = Directory.CreateDirectory(Path.Combine(_scratch, name)).FullName;
-        Git(path, "init", "-q");
-        Git(path, "symbolic-ref", "HEAD", "refs/heads/main");
-        Git(path, "remote", "add", "origin", Origin);
-        Commit(path, "first in " + name);
-        return path;
-    }
-
-    // With forward slashes on Windows too: git config escapes a backslash.
-    private static string Url(string path) => path.Replace('\\', '/');
-
-    // git takes the options before the path and also after it, so the caller's arguments go last.
-    private string AddWorktree(string repository, string location, params string[] args)
-    {
-        var path = Path.GetFullPath(Path.Combine(_scratch, location));
-        Git(repository, ["worktree", "add", "-q", path, .. args]);
-        return path;
-    }
-
-    private static void Commit(string workingTree, string message)
-        => Git(workingTree, "commit", "-q", "--allow-empty", "-m", message);
-
-    private static string Git(string workingDirectory, params string[] args)
-    {
-        var start = new ProcessStartInfo("git", args)
-        {
-            WorkingDirectory = workingDirectory,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-        };
-        // The tests may run from a git hook, and the machine's own settings (signing, hooks) must not matter.
-        foreach (var name in start.Environment.Keys.Where(k => k.StartsWith("GIT_", StringComparison.OrdinalIgnoreCase)).ToList())
-            start.Environment.Remove(name);
-        start.Environment["GIT_CONFIG_NOSYSTEM"] = "1";
-        start.Environment["GIT_CONFIG_GLOBAL"] = OperatingSystem.IsWindows() ? "NUL" : "/dev/null";
-        foreach (var who in new[] { "AUTHOR", "COMMITTER" })
-        {
-            start.Environment[$"GIT_{who}_NAME"] = "test";
-            start.Environment[$"GIT_{who}_EMAIL"] = "test@example.com";
-        }
-        using var process = Process.Start(start)!;
-        var stderr = process.StandardError.ReadToEndAsync();
-        var stdout = process.StandardOutput.ReadToEnd();
-        process.WaitForExit();
-        Assert.True(process.ExitCode == 0, $"git {string.Join(' ', args)}: {stderr.GetAwaiter().GetResult()}");
-        return stdout.Trim();
     }
 }

@@ -10,6 +10,16 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
 
 ### Fixed
 
+- **`[GitRepository]` reads `RemoteUrl` as git does, works in SHA-256 repositories, and says why when it can't read one** ([#294](https://github.com/tamp-build/tamp/issues/294)). An ordinary clone from an `https` or `ssh` URL is not affected.
+
+  - **`RemoteUrl`** was the raw text of `.git/config`: a remote at `C:\repos\x` came back as `C:\\repos\\x`, and quotes and comments after the value were included. It is now what `git config` prints. **If you un-doubled the backslashes yourself, remove that**: on a UNC path (`\\server\share`) it now removes one too many.
+  - **SHA-256 repositories** (`git init --object-format=sha256`) failed with "Could not resolve ref" on a branch. They now load, and `Commit` has 64 digits there.
+  - **Reftable repositories** (`git init --ref-format=reftable`) still can't be read, but the error now names the format and what to do. It was "Could not resolve ref 'refs/heads/.invalid'".
+  - **A bare repository inside a checkout** gave the branch and commit **of the checkout around it**. It is now an error, because `[GitRepository]` describes a working tree.
+  - **A damaged `HEAD` or branch file** is now an error. `Commit` used to be whatever text `HEAD` had, or an older commit from `packed-refs`.
+  - **A `.git/config` that git itself rejects** is now an error with the line number; it used to be read as far as possible.
+  - `GIT_DIR` is still not read. If it is set and no `.git` is found, the error says so and how to get the same result with a `.git` file.
+
 - **A push to DefectDojo or Dependency-Track that fails is now in the receipt** ([#288](https://github.com/tamp-build/tamp/issues/288)). When a server answered with an error or could not be reached, `SecurityPush` failed and the build was red, but `security-receipt.json` had no entry for that server and said `"reliable": true`, and `SecurityGate` passed. The publication is now listed as `failed`, or as `incomplete` when part of it arrived, with the reason; `reliable` is `false` and `SecurityGate` fails too. [What each case looks like](https://github.com/tamp-build/tamp/blob/main/docs/security-chain.md#a-push-that-failed).
 
   One failure no longer stops the rest: if Dependency-Track is down, DefectDojo still gets its reports, and if DefectDojo refuses one report the others are still sent. `SecurityPush` fails at the end and names everything that was not sent. With a server that does not answer, it can therefore take up to 100 seconds per report instead of 100 seconds in all.
