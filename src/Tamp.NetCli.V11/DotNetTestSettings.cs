@@ -56,6 +56,10 @@ public sealed class DotNetTestSettings : DotNetSettingsBase
     public DotNetTestSettings SetBlameHangTimeout(TimeSpan? t) { BlameHangTimeout = t; return this; }
     public DotNetTestSettings SetBlameCrash(bool v) { BlameCrash = v; return this; }
     public DotNetTestSettings SetBlameCrashDumpType(DotNetTestCrashDumpType? t) { BlameCrashDumpType = t; if (t is not null) BlameCrash = true; return this; }
+    /// <summary>
+    /// Set an MSBuild property (<c>-p:</c>). Pass the plain value: <c>;</c>, <c>,</c>, quotes, spaces and a trailing
+    /// backslash arrive as written. <c>%XX</c> is an MSBuild escape, so write a literal <c>%41</c> as <c>%2541</c>.
+    /// </summary>
     public DotNetTestSettings SetProperty(string name, string value) { Properties[name] = value; return this; }
     public DotNetTestSettings SetVerbosity(DotNetVerbosity v) { Verbosity = v; return this; }
     public DotNetTestSettings SetWorkingDirectory(string? cwd) { WorkingDirectory = cwd; return this; }
@@ -80,7 +84,7 @@ public sealed class DotNetTestSettings : DotNetSettingsBase
         if (BlameCrash) yield return "--blame-crash";
         if (BlameCrashDumpType is { } dt) { yield return "--blame-crash-dump-type"; yield return dt.ToString().ToLowerInvariant(); }
         foreach (var (k, v) in Properties)
-            yield return $"-p:{k}={v}";
+            yield return PropertySwitch(k, v);
     }
 
     private IEnumerable<string> EmitLoggers()

@@ -209,7 +209,10 @@ public enum SecurityPublicationStatus
 /// <summary>One publication leg's outcome: Dependency-Track, DefectDojo, …</summary>
 public sealed record SecurityPublicationReport
 {
-    /// <summary>The sink: <c>dependency-track</c>, <c>defectdojo</c>.</summary>
+    /// <summary>
+    /// The sink: <c>dependency-track</c>, <c>defectdojo</c>, or <c>security-push</c> when the target failed without
+    /// recording which sink it was.
+    /// </summary>
     public required string Sink { get; init; }
 
     /// <summary>Whether the publication landed.</summary>

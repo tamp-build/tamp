@@ -10,6 +10,22 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
 
 ### Fixed
 
+- **A push to DefectDojo or Dependency-Track that fails is now in the receipt** ([#288](https://github.com/tamp-build/tamp/issues/288)). When a server answered with an error or could not be reached, `SecurityPush` failed and the build was red, but `security-receipt.json` had no entry for that server and said `"reliable": true`, and `SecurityGate` passed. The publication is now listed as `failed`, or as `incomplete` when part of it arrived, with the reason; `reliable` is `false` and `SecurityGate` fails too. [What each case looks like](https://github.com/tamp-build/tamp/blob/main/docs/security-chain.md#a-push-that-failed).
+
+  One failure no longer stops the rest: if Dependency-Track is down, DefectDojo still gets its reports, and if DefectDojo refuses one report the others are still sent. `SecurityPush` fails at the end and names everything that was not sent. With a server that does not answer, it can therefore take up to 100 seconds per report instead of 100 seconds in all.
+
+  **If you archived receipts**, one with `"reliable": true` from a build whose `SecurityPush` failed does not show that the findings were published. In the receipt, the `defectdojo` entry now also names the reports that were sent.
+
+- **`SecurityScanOpenGrep` works in a repository without `src`, `tests` or `build`** ([#271](https://github.com/tamp-build/tamp/issues/271)). The three are the default list of directories to scan, and OpenGrep exits `2` and scans nothing when one of them does not exist, so the scan always failed in such a repository. The default is now those that exist. If none does, OpenGrep is not started and the scan is reported as `not_run`, which still fails `SecurityGate`: set `SecurityScanTargetDirectories`, or remove the scan from `SecurityExpectedScans`.
+
+  A list you set yourself is not filtered. A missing entry still fails the scan, now with a message that names it.
+
+- **`SetProperty` accepts a value with `;` or `,`** ([#271](https://github.com/tamp-build/tamp/issues/271)). `SetProperty("NoWarn", "CS1591;CS1573")` was passed as `-p:NoWarn=CS1591;CS1573`, which MSBuild rejects with `MSB1006: Property is not valid`. The value is now quoted for MSBuild and arrives as a list. Affects `Build`, `Test`, `Pack` and `Publish` in `Tamp.NetCli.V8`, `V9`, `V10` and `V11`.
+
+  **If you wrote `A%3BB` or `"\"A;B\""` to get around this**, nothing changes: both are passed on as before. Consider the plain `A;B` instead of `A%3BB`, though: MSBuild does not split a list at an escaped semicolon, so `RuntimeIdentifiers` written as `win-x64%3Blinux-x64` is one runtime identifier, not two.
+
+  Double quotes inside a value now also arrive (`say "hi"` used to become `say hi`). A value that is in quotes as a whole still loses them, because that is how quoting was done by hand.
+
 - **A security scan that failed is no longer recorded as "completed, 0 findings"** ([#269](https://github.com/tamp-build/tamp/issues/269)). The pipeline judged a scan by the file it found on disk. osv-scanner without network exits `127` but still writes an empty, valid `cve.sarif`, so the receipt, the build log and the metrics said the scan was clean, `SecurityGate` passed, and the empty report was sent to DefectDojo, **which closes every open finding that is missing from a new report**. A scan that never started was reported with the file an earlier build had left behind. The build itself did fail in both cases, because the scan's target failed. All scans and the SBOM were affected, not only osv-scanner.
 
   An output is now a result only if the target that writes it succeeded in the same build. Otherwise the scan is `failed` (new) or `not_run`, has no findings count, is not sent to DefectDojo or Dependency-Track, and fails `SecurityGate`. If only one of OpenGrep and Roslyn worked, the SAST report is sent without closing old findings. If `Sbom` fails, `SecurityScanCveSbom` fails too instead of scanning an old SBOM. [What each case looks like](https://github.com/tamp-build/tamp/blob/main/docs/security-chain.md#a-failed-scan-is-not-a-clean-one).
