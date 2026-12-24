@@ -208,6 +208,13 @@ public static class ProcessRunner
         return process.ExitCode;
     }
 
+    // What BuildInterrupt.Trace is told (#316).
+    internal const string ToolStarted = "tool started";
+    internal const string ToolExited = "tool exited";
+    internal const string OutputEnded = "output ended";
+    internal const string OutputEndedAfterKill = "output ended after the kill";
+    internal const string OutputAbandoned = "output given up on";
+
     // Wait for the process, then for the end of its output. #125: on cancellation kill the whole tree (a tool's own
     // children included); a forced exit kills whatever is still tracked.
     private static void RunToExit(Process process, CommandPlan plan, ChildOutput output, CancellationToken cancellation)
@@ -215,22 +222,33 @@ public static class ProcessRunner
         var interrupt = BuildInterrupt.Active;
         using var tracking = interrupt?.TrackChild(process);
         using var killOnCancel = cancellation.Register(() => interrupt?.Kill(process));
+        interrupt?.Trace?.Invoke(ToolStarted);
         process.BeginOutputReadLine();
         process.BeginErrorReadLine();
         WriteStandardInput(process, plan);
 
         // With a timeout, WaitForExit waits for the process only, not for its output. int.MaxValue ms is 24 days.
         while (!process.WaitForExit(int.MaxValue)) { }
+        interrupt?.Trace?.Invoke(ToolExited);
 
         // Not cancelled: wait for all of the output, however long another holder keeps it open.
-        if (output.WaitForEnd(Timeout.InfiniteTimeSpan, cancellation)) return;
+        if (output.WaitForEnd(Timeout.InfiniteTimeSpan, cancellation))
+        {
+            interrupt?.Trace?.Invoke(OutputEnded);
+            return;
+        }
 
         // #295: cancelled. Let a kill in progress finish, and kill once more now that the process is gone: it may
         // have been starting a child just as it died. Then don't wait on a process the kill can't reach.
         killOnCancel.Dispose();
         interrupt?.Kill(process);
-        if (output.WaitForEnd(ChildOutput.AfterKill, CancellationToken.None)) return; // already cancelled
+        if (output.WaitForEnd(ChildOutput.AfterKill, CancellationToken.None)) // already cancelled
+        {
+            interrupt?.Trace?.Invoke(OutputEndedAfterKill);
+            return;
+        }
         output.Abandon();
+        interrupt?.Trace?.Invoke(OutputAbandoned);
         interrupt?.Note($"{plan.Executable} (pid {process.Id}) was stopped, but its output is still open {ChildOutput.AfterKill.TotalSeconds:0.#}s later. A process it started may still be running.");
     }
 
