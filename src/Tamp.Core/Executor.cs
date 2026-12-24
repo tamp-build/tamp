@@ -150,7 +150,7 @@ public sealed class Executor
         return Convert.ToHexString(b).ToLowerInvariant();
     }
 
-    private const string AssumedSatisfied = "assumed satisfied (outside --from slice)";
+    internal const string AssumedSatisfied = "assumed satisfied (outside --from slice)";
 
     /// <summary>Repo root for the build.started payload; null when it can't be resolved (RootDirectory throws off-repo).</summary>
     private static string? SafeWorktree()
@@ -499,15 +499,28 @@ public sealed class Executor
         return false;
     }
 
+    /// <summary>#15: <c>--from</c> was given and <paramref name="spec"/> is upstream of the slice, so a run does not start it.</summary>
+    private bool OutsideSlice(TargetSpec spec) => _runOnly is not null && !_runOnly.Contains(spec.Name);
+
+    /// <summary>What <c>--dry-run</c> and <c>--plan</c> say about a target outside the slice (#289, #305).</summary>
+    private static string OutsideSliceNote(TargetSpec spec)
+    {
+        var missing = MissingDeclaredArtifacts(spec);
+        return AssumedSatisfied
+            + (missing.Count == 0 ? "" : $". But a run would fail here: declared artifact(s) are missing: {string.Join(", ", missing)}");
+    }
+
     private ExecutionResult RunPlan(IReadOnlyList<TargetSpec> order, IReadOnlyList<string> roots)
     {
         var rootLabel = string.Join(", ", roots);
-        _log.WriteRaw($"Plan for '{rootLabel}' ({order.Count} target{(order.Count == 1 ? "" : "s")}):");
+        var outside = order.Count(OutsideSlice);
+        _log.WriteRaw($"Plan for '{rootLabel}' ({order.Count} target{(order.Count == 1 ? "" : "s")}{(outside == 0 ? "" : $", {outside} skipped")}):");
         _log.WriteRaw();
         foreach (var spec in order)
         {
             var phase = spec.Phase == Phase.None ? string.Empty : $" [{spec.Phase}]";
-            _log.WriteRaw($"  {spec.Name}{phase}");
+            // #305: the graph around the slice is still shown, but not as something the run would start.
+            _log.WriteRaw(OutsideSlice(spec) ? $"  [skipped] {spec.Name}{phase} — {OutsideSliceNote(spec)}" : $"  {spec.Name}{phase}");
             if (spec.Dependencies.Count > 0)
                 _log.WriteRaw($"    depends on: {string.Join(", ", spec.Dependencies)}");
             if (spec.OrderAfter.Count > 0)
@@ -547,11 +560,9 @@ public sealed class Executor
         var unmet = new List<string>();
         foreach (var spec in order)
         {
-            if (_runOnly is not null && !_runOnly.Contains(spec.Name))
+            if (OutsideSlice(spec))
             {
-                var missing = MissingDeclaredArtifacts(spec);
-                _log.WriteRaw($"[skipped] {spec.Name} — {AssumedSatisfied}"
-                    + (missing.Count == 0 ? "" : $". But a run would fail here: declared artifact(s) are missing: {string.Join(", ", missing)}"));
+                _log.WriteRaw($"[skipped] {spec.Name} — {OutsideSliceNote(spec)}");
                 _log.WriteRaw();
                 continue;
             }
@@ -724,7 +735,7 @@ public sealed class Executor
             // #15 --from slice: a target outside the run set is external upstream,
             // assumed satisfied. Fail-closed — verify its declared Produces artifacts
             // exist on disk before skipping; a declared-but-missing artifact fails the build.
-            if (_runOnly is not null && !_runOnly.Contains(spec.Name))
+            if (OutsideSlice(spec))
             {
                 var missing = MissingDeclaredArtifacts(spec);
                 if (missing.Count > 0)

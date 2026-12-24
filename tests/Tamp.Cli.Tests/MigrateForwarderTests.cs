@@ -28,7 +28,14 @@ public sealed class MigrateForwarderTests
     [InlineData(1, true)]
     [InlineData(127, true)]
     public void The_Sdk_Hint_Is_Only_Printed_When_The_Tool_Never_Ran(int exitCode, bool expected)
-        => Assert.Equal(expected, MigrateForwarder.DispatchFailed(exitCode));
+    {
+        Assert.Equal(expected, MigrateForwarder.DispatchFailed(exitCode));
+        Assert.Equal(expected, MigrateForwarder.DispatchFailed(new ForegroundProcess.Outcome(exitCode, Interrupted: false)));
+    }
+
+    [Fact]
+    public void The_Sdk_Hint_Is_Not_Printed_After_Ctrl_C() // #305
+        => Assert.False(MigrateForwarder.DispatchFailed(new ForegroundProcess.Outcome(130, Interrupted: true)));
 
     /// <summary>
     /// The codes are Tamp.Migrate's own file, linked into the CLI (no reference to Tamp.Migrate or Roslyn):

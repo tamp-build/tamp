@@ -124,6 +124,9 @@ never ran, and the exit code was whatever the shell made of it. Now the build ha
 **Second signal, or the grace period expiring:** the exit is forced, child process trees killed
 first.
 
+**Started through `tamp`**, the command waits for all of this and ends with the build's exit code. In 1.18.0 to
+1.21.2 it did not: Ctrl-C ended `tamp` at once, and the build's last output was lost or appeared after the prompt.
+
 ### Exit codes
 
 `128 + signal`, on **every OS** including Windows:

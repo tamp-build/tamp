@@ -61,5 +61,16 @@ public sealed class McpIntrospectionJsonTests
         var pack = root.GetProperty("order").EnumerateArray().Single(s => s.GetProperty("name").GetString() == "Pack");
         Assert.Equal("SideEffectful", pack.GetProperty("capability").GetString());
         Assert.Equal("Pack", root.GetProperty("roots")[0].GetString());
+        Assert.All(root.GetProperty("order").EnumerateArray(), s => Assert.False(s.TryGetProperty("skipped", out _), s.ToString()));
+    }
+
+    [Fact]
+    public void Plan_Json_Marks_Targets_Outside_The_From_Slice()   // #305
+    {
+        var root = ParseObject(CapturedStdout(new[] { "--from", "Pack", "--plan", "--format", "json" }));
+        var steps = root.GetProperty("order").EnumerateArray().ToDictionary(s => s.GetProperty("name").GetString()!);
+        Assert.Equal(new[] { "Restore", "Pack" }, steps.Keys);   // still listed: the field is an addition
+        Assert.Equal("assumed satisfied (outside --from slice)", steps["Restore"].GetProperty("skipped").GetString());
+        Assert.False(steps["Pack"].TryGetProperty("skipped", out _), steps["Pack"].ToString());
     }
 }

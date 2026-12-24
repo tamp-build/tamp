@@ -3,7 +3,7 @@ using Xunit;
 
 namespace Tamp.Core.Tests;
 
-/// <summary>#289: what <c>--dry-run</c> says about async bodies and about a <c>--from</c> slice.</summary>
+/// <summary>#289, #305: what <c>--dry-run</c> says about async bodies, and it and <c>--plan</c> about a <c>--from</c> slice.</summary>
 public sealed class DryRunCoverageTests
 {
     private static TargetSpec Spec(string name, Target target)
@@ -11,12 +11,15 @@ public sealed class DryRunCoverageTests
 
     private static CommandPlan Plan(string executable) => new() { Executable = executable, Arguments = [] };
 
-    private static (ExecutionResult Result, string Console) DryRun(TargetSpec[] specs, string root, params string[] slice)
+    private static (ExecutionResult Result, string Console) DryRun(TargetSpec[] specs, string root, params string[] slice) =>
+        Show(ExecutionMode.DryRun, specs, root, slice);
+
+    private static (ExecutionResult Result, string Console) Show(ExecutionMode mode, TargetSpec[] specs, string root, params string[] slice)
     {
         var console = new StringWriter();
         var graph = new TargetGraph(specs.ToDictionary(s => s.Name, StringComparer.Ordinal));
         var runOnly = slice.Length == 0 ? null : new HashSet<string>(slice);
-        return (new Executor(graph, ExecutionMode.DryRun, console, runOnly: runOnly).Run(root), console.ToString());
+        return (new Executor(graph, mode, console, runOnly: runOnly).Run(root), console.ToString());
     }
 
     [Fact]
@@ -59,6 +62,38 @@ public sealed class DryRunCoverageTests
         Assert.Contains("[skipped] Compile — assumed satisfied (outside --from slice)", console);
         Assert.Contains("pack-tool", console);
         Assert.Equal(1, result.CommandPlansPrinted);
+    }
+
+    [Fact]
+    public void A_Plan_Marks_A_Target_Outside_The_Slice_As_Skipped()
+    {
+        var missing = $".tamp/temp/no-such-{Guid.NewGuid():N}/*.zip";
+        var (result, console) = Show(ExecutionMode.Plan,
+            [
+                Spec("Compile", _ => _.Executes(() => { })),
+                Spec("Zip", _ => _.DependsOn("Compile").Produces(missing).Executes(() => { })),
+                Spec("Upload", _ => _.DependsOn("Zip").Executes(() => { })),
+            ], "Upload", slice: "Upload");
+
+        Assert.Equal(0, result.ExitCode);
+        var lines = console.ReplaceLineEndings("\n").Split('\n');
+        Assert.Equal("Plan for 'Upload' (3 targets, 2 skipped):", lines[0]);
+        Assert.Contains("  [skipped] Compile — assumed satisfied (outside --from slice)", lines);
+        Assert.Contains($"  [skipped] Zip — assumed satisfied (outside --from slice). But a run would fail here: declared artifact(s) are missing: {missing}", lines);
+        Assert.Contains("  Upload", lines);
+    }
+
+    [Fact]
+    public void A_Plan_Without_A_Slice_Marks_Nothing()
+    {
+        var (_, console) = Show(ExecutionMode.Plan,
+            [
+                Spec("Compile", _ => _.Executes(() => { })),
+                Spec("Pack", _ => _.DependsOn("Compile").Executes(() => { })),
+            ], "Pack");
+
+        Assert.Contains("Plan for 'Pack' (2 targets):", console);
+        Assert.DoesNotContain("skipped", console);
     }
 
     [Fact]

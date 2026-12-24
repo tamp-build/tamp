@@ -23,6 +23,9 @@ internal static class MigrateForwarder
     /// </summary>
     internal static bool DispatchFailed(int exitCode) => !Tamp.Migrate.MigrateExitCodes.All.Contains(exitCode);
 
+    /// <summary>The same for a finished run: one that was interrupted has not failed for want of an SDK, whatever its exit code.</summary>
+    internal static bool DispatchFailed(ForegroundProcess.Outcome tool) => !tool.Interrupted && DispatchFailed(tool.ExitCode);
+
     public static int Run(IReadOnlyList<string> args)
     {
         if (ExecutableLocator.Current.ResolveDotnet() is not { } dotnet)
@@ -36,21 +39,19 @@ internal static class MigrateForwarder
 
         try
         {
-            using var process = Process.Start(psi);
-            if (process is null)
+            if (ForegroundProcess.Run(psi) is not { } tool)
             {
                 Console.Error.WriteLine("tamp: failed to start dotnet.");
                 return ExitDispatchFailed;
             }
-            process.WaitForExit();
-            if (DispatchFailed(process.ExitCode))
+            if (DispatchFailed(tool))
             {
                 Console.Error.WriteLine();
                 Console.Error.WriteLine($"tamp: `tamp migrate` runs {PackageId} {PackageVersion} with `dotnet tool execute`, which needs the .NET 10 SDK.");
                 Console.Error.WriteLine($"  On an older SDK, install it instead: dotnet tool install -g {PackageId} --version {PackageVersion}");
                 Console.Error.WriteLine("  and run: tamp-migrate " + string.Join(' ', args));
             }
-            return process.ExitCode;
+            return tool.ExitCode;
         }
         catch (Exception ex)
         {
