@@ -151,7 +151,7 @@ public sealed class VerifyCommandTests : IDisposable
         Assert.True(verify.Complete);
         Assert.Equal(0, verify.Errors);
         Assert.Empty(verify.Diagnostics);
-        Assert.Contains("`build/_build.csproj` compiles: no compiler errors.", markdown, StringComparison.Ordinal);
+        Assert.Contains("`build/_build.csproj` compiles: no compiler errors. It also starts", markdown, StringComparison.Ordinal);
         // Clean is about the compiler, not about markers: the report still lists what is left to review.
         Assert.Contains("## Markers to resolve", markdown, StringComparison.Ordinal);
     }
@@ -205,6 +205,88 @@ public sealed class VerifyCommandTests : IDisposable
         Assert.Equal(verify.Errors - 1, verify.UnderMarker + verify.AtDeclaration);
         Assert.Contains("### Unflagged errors (1)", markdown, StringComparison.Ordinal);
         Assert.Contains($"| `build/Build.cs:{unflagged.Line}` | CS0103 |", markdown, StringComparison.Ordinal);
+    }
+
+    // ------------------------------------------------------------------ compiles, and then (tamp-build/tamp#281)
+
+    /// <summary>What <c>.DependsOn(IsLocalBuild ? Compile : Test)</c> is left as: marked, compiling, and refused by Tamp on every run.</summary>
+    private const string CannotStartBuild = Head + """
+            Target Test => _ => _.Executes(() => Console.WriteLine("test"));
+
+            Target Pack => _ => _
+                .DependsOn(IsLocalBuild ? Compile : Test)
+                .Executes(() => Console.WriteLine("pack"));
+        }
+
+        """;
+
+    [Fact]
+    public void A_Build_That_Compiles_But_Does_Not_Start_Exits_Seven_With_The_Exception()
+    {
+        Write(CannotStartBuild);
+        var compiler = new InProcessCompiler();
+
+        var (exit, verify, markdown) = Verify("--allow-dirty", compiler);
+
+        Assert.Equal((MigrateExitCodes.DoesNotStart, 7), (exit, exit));
+        Assert.Equal((VerifyStatus.DoesNotStart, 0, true), (verify.Status, verify.Errors, verify.Complete));
+        Assert.Equal((StartOutcome.Failed, "System.ArgumentException"), (verify.Start?.Outcome, verify.Start?.ExceptionType));
+        Assert.Contains("Target 'Pack': DependsOn() expects a simple target reference like 'Restore', got 'IsLocalBuild ? Compile : Test'", verify.Start?.Message, StringComparison.Ordinal);
+        Assert.Contains("**it does not start**", markdown, StringComparison.Ordinal);
+        Assert.Contains("- System.ArgumentException: Target 'Pack'", markdown, StringComparison.Ordinal);
+        Assert.Equal(1, compiler.Starts);
+
+        // A second run of the migration on the same tree: the same answer, and nothing rewritten.
+        var migrated = Snapshot();
+        Assert.Equal(7, Verify("--allow-dirty").Exit);
+        Assert.Equal(migrated, Snapshot());
+    }
+
+    [Fact]
+    public void A_Build_That_Was_Not_Seen_To_Start_Is_Not_Clean()
+    {
+        Write(CleanBuild);
+
+        var (exit, verify, markdown) = Verify("--allow-dirty", new CannedCompiler(new CompileResult { Succeeded = true }, BuildStart.NotVerified("It was stopped.")));
+
+        Assert.Equal(MigrateExitCodes.NotVerified, exit);
+        Assert.Equal((VerifyStatus.StartNotVerified, "It was stopped."), (verify.Status, verify.Start?.Reason));
+        Assert.Contains("**it is not known whether it starts**. This is not a pass.", markdown, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Only_A_Build_Without_Errors_Is_Started()
+    {
+        var compiler = new InProcessCompiler();
+        Write(FlaggedBuild);
+        Assert.Null(Verify("--allow-dirty", compiler).Verify.Start);
+        Write(UnflaggedBuild);
+        Assert.Null(Verify("--allow-dirty", compiler).Verify.Start);
+        Assert.Equal((2, 0), (compiler.Calls, compiler.Starts));
+
+        Write(CleanBuild);
+        Assert.Equal(StartOutcome.Started, Verify("--allow-dirty", compiler).Verify.Start?.Outcome);
+        Assert.Equal(1, compiler.Starts);
+    }
+
+    [Fact]
+    public void What_Came_Of_The_Start_Round_Trips_Through_The_Report_File()
+    {
+        foreach (var start in new[]
+        {
+            new BuildStart { Outcome = StartOutcome.Started },
+            new BuildStart { Outcome = StartOutcome.Failed, ExitCode = 1, ExceptionType = "System.Exception", Message = "m" },
+            new BuildStart { Outcome = StartOutcome.Failed, ExitCode = 2, Reason = "r" },
+            BuildStart.NotVerified("r"),
+        })
+        {
+            var written = VerifyReport.Compiled("build/_build.csproj", []).With(start);
+            var report = new MigrationReport { MappingVersion = "1", Files = [], ChangedFiles = [], Sites = [], Verify = written };
+
+            var read = VerifyReport.Read(report.ToJson())!;
+
+            Assert.Equal((written.Status, start), (read.Status, read.Start));
+        }
     }
 
     // ------------------------------------------------------------------ re-checking (the agent loop)
@@ -405,6 +487,8 @@ public sealed class VerifyCommandTests : IDisposable
     [InlineData(VerifyStatus.Unflagged, 4)]
     [InlineData(VerifyStatus.Incomplete, 5)]
     [InlineData(VerifyStatus.NotCompiled, 5)]
+    [InlineData(VerifyStatus.StartNotVerified, 5)]
+    [InlineData(VerifyStatus.DoesNotStart, 7)]
     [InlineData("a-status-of-a-later-version", 5)]
     [InlineData("", 5)]
     public void Only_The_Two_Passing_Statuses_Exit_Zero(string status, int exit)
@@ -812,7 +896,7 @@ public sealed class VerifyCommandTests : IDisposable
     {
         var declared = typeof(MigrateExitCodes).GetFields().Where(f => f.IsLiteral).Select(f => (int)f.GetRawConstantValue()!).Order();
         Assert.Equal(declared, MigrateExitCodes.All.Order());
-        Assert.Equal([0, 2, 3, 4, 5, 6], MigrateExitCodes.All.Order());
+        Assert.Equal([0, 2, 3, 4, 5, 6, 7], MigrateExitCodes.All.Order());
     }
 
     // ------------------------------------------------------------------ helpers
@@ -847,7 +931,7 @@ public sealed class VerifyCommandTests : IDisposable
             .ToDictionary(f => Path.GetRelativePath(_root, f), File.ReadAllText),
         StringComparer.Ordinal);
 
-    private sealed class CannedCompiler(CompileResult result) : IBuildCompiler
+    private sealed class CannedCompiler(CompileResult result, BuildStart? start = null) : IBuildCompiler
     {
         public TimeSpan Timeout { get; private set; }
 
@@ -856,61 +940,14 @@ public sealed class VerifyCommandTests : IDisposable
             Timeout = timeout;
             return result;
         }
+
+        public BuildStart Start(string root, string projectPath, TimeSpan timeout) => start ?? new BuildStart { Outcome = StartOutcome.Started };
     }
 
     private sealed class ThrowingCompiler : IBuildCompiler
     {
         public CompileResult Compile(string projectPath, TimeSpan timeout) => throw new InvalidDataException("the compiler fell over");
-    }
 
-    /// <summary>
-    /// Compiles the C# files beside the project against the in-tree Tamp assemblies. Like the real compile plus
-    /// its probe, it reports the errors of every stage; with <see cref="Staged"/> it also stops where the real
-    /// compiler does.
-    /// </summary>
-    private sealed class InProcessCompiler : IBuildCompiler
-    {
-        public int Calls { get; private set; }
-
-        /// <summary>The project it was last asked to compile.</summary>
-        public string ProjectPath { get; private set; } = "";
-
-        /// <summary>
-        /// Stop at syntax errors, as csc does: it reports them and nothing else, and no generator runs, so the
-        /// probe doesn't either and the list is partial.
-        /// </summary>
-        public bool Staged { get; init; }
-
-        /// <summary>Report files under this directory, not under the project's: the physical path of a linked root.</summary>
-        public string? Root { get; init; }
-
-        /// <summary>How the compiler spells a path it reports.</summary>
-        public Func<string, string> Rename { get; init; } = path => path;
-
-        public CompileResult Compile(string projectPath, TimeSpan timeout)
-        {
-            Calls++;
-            ProjectPath = projectPath;
-            var directory = Root is null ? Path.GetDirectoryName(projectPath)! : Path.Combine(Root, "build");
-            var trees = Directory.EnumerateFiles(directory, "*.cs", SearchOption.AllDirectories)
-                .OrderBy(f => f, StringComparer.Ordinal)
-                .Select(f => CSharpSyntaxTree.ParseText(File.ReadAllText(f), new CSharpParseOptions(LanguageVersion.Latest), path: f));
-            var references = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator)
-                .Concat([typeof(TampBuild).Assembly.Location, typeof(DotNet).Assembly.Location])
-                .Select(p => MetadataReference.CreateFromFile(p));
-            var compilation = CSharpCompilation.Create("Migrated", trees, references,
-                new CSharpCompilationOptions(OutputKind.ConsoleApplication, nullableContextOptions: NullableContextOptions.Disable));
-
-            var syntax = compilation.SyntaxTrees.SelectMany(t => t.GetDiagnostics()).Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
-            var stopped = Staged && syntax.Count > 0;
-            var errors = (stopped ? syntax : compilation.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error)).Select(d =>
-            {
-                if (!d.Location.IsInSource) return new CompilerError(null, 0, 0, 0, 0, d.Id, d.GetMessage(CultureInfo.InvariantCulture));
-                var span = d.Location.GetLineSpan();
-                return new CompilerError(Rename(span.Path), span.StartLinePosition.Line + 1, span.StartLinePosition.Character + 1,
-                    span.EndLinePosition.Line + 1, span.EndLinePosition.Character + 1, d.Id, d.GetMessage(CultureInfo.InvariantCulture));
-            }).ToList();
-            return new CompileResult { Succeeded = errors.Count == 0, Errors = errors, Complete = !stopped };
-        }
+        public BuildStart Start(string root, string projectPath, TimeSpan timeout) => throw new InvalidOperationException("nothing compiled, so nothing is started");
     }
 }

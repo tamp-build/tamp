@@ -12,8 +12,8 @@ namespace Tamp.Migrate;
 /// [--allow-dirty] [--package-major &lt;N&gt;] [--tamp-version &lt;v&gt;]</c>, also reached as <c>tamp migrate nuke …</c>.
 /// Rewrites the NUKE build in place (review with <c>git diff</c>): its C# files, its build project, and
 /// <c>tamp init</c>'s bootstrap. Writes <c>tamp-migration.json</c> and <c>tamp-migration.md</c> to the root.
-/// With <c>--verify</c> it then compiles the migrated build and reports the compiler errors no marker
-/// accounts for. Exit codes: <see cref="MigrateExitCodes"/>.
+/// With <c>--verify</c> it then compiles the migrated build, reports the compiler errors no marker
+/// accounts for, and starts a build that compiles with <c>--list</c>. Exit codes: <see cref="MigrateExitCodes"/>.
 /// </summary>
 internal static class Program
 {
@@ -23,7 +23,7 @@ internal static class Program
     // How many unflagged errors the console lists; the report has all of them.
     private const int UnflaggedShown = 15;
 
-    /// <summary>How long <c>--verify</c>'s compile may take unless <c>--verify-timeout</c> says otherwise.</summary>
+    /// <summary>How long <c>--verify</c>'s compile and start may take together unless <c>--verify-timeout</c> says otherwise.</summary>
     internal static readonly TimeSpan DefaultVerifyTimeout = TimeSpan.FromMinutes(15);
 
     public static int Main(string[] args) => Run(args, new DotnetBuildCompiler(), ProjectEvaluation.Of);
@@ -150,7 +150,7 @@ internal static class Program
         // With --dry-run nothing was rewritten, so this compiles the build as it stands (a migrated one, re-checked).
         if (verify)
         {
-            Console.WriteLine($"tamp-migrate: verify: compiling the build project under {buildDir} ...");
+            Console.WriteLine($"tamp-migrate: verify: compiling the build project under {buildDir}, and starting it with --list if it compiles ...");
             // Before the compile: an edit made while it runs is not in the result.
             var inputs = BuildInputs.Hash(root, buildDir);
             var takenAt = DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
@@ -231,7 +231,15 @@ internal static class Program
         switch (v.Status)
         {
             case VerifyStatus.Clean:
-                Console.WriteLine($"tamp-migrate: verify: {v.Project} compiles. No compiler errors.");
+                Console.WriteLine($"tamp-migrate: verify: {v.Project} compiles and starts (--list). No compiler errors.");
+                break;
+            case VerifyStatus.DoesNotStart:
+                Console.Error.WriteLine($"tamp-migrate: verify: {v.Project} compiles, but it does not start (run with --list, it failed):");
+                Console.Error.WriteLine($"  {v.Start?.Why}");
+                break;
+            case VerifyStatus.StartNotVerified:
+                Console.Error.WriteLine($"tamp-migrate: verify: {v.Project} compiles, but it is not known whether it starts (this is not a pass):");
+                Console.Error.WriteLine($"  {v.Start?.Why}");
                 break;
             case VerifyStatus.NotCompiled:
                 Console.Error.WriteLine($"tamp-migrate: verify: {v.Project} could not be compiled, so no error was counted (this is not a pass):");
@@ -285,16 +293,21 @@ internal static class Program
         w.WriteLine("                   the compiler errors to the report, each tied to the marker that accounts for it.");
         w.WriteLine("                   Errors with no marker behind them are reported as unflagged. With --dry-run it");
         w.WriteLine("                   compiles the build as it stands: use that to re-check a build already migrated.");
-        w.WriteLine("  --verify-timeout how long that compile may take, in seconds (default 900); past it the build is stopped");
+        w.WriteLine("                   A build that compiles is then run with --list, which runs no target but does run the");
+        w.WriteLine("                   build class's constructor and field initializers.");
+        w.WriteLine("  --verify-timeout how long all of that may take, in seconds (default 900); past it the build is stopped");
         w.WriteLine("  --allow-dirty    run even if the git working tree has uncommitted changes");
         w.WriteLine("  --package-major  major for versioned wrappers, e.g. 8 for Tamp.NetCli.V8 (default: newest)");
         w.WriteLine("  --tamp-version   version for the Tamp package references (default: this tool's version)");
         w.WriteLine();
-        w.WriteLine("  Exit codes: 0 done (with --verify: compiled, and no unflagged error), 2 usage, 3 uncommitted changes,");
+        w.WriteLine("  Exit codes: 0 done (with --verify: compiled, no unflagged error, and it starts if it has no error),");
+        w.WriteLine("  2 usage, 3 uncommitted changes,");
         w.WriteLine("  4 --verify found unflagged compiler errors, 5 --verify could not verify the build: it did not");
-        w.WriteLine("  compile at all (no project, a failed restore, the time limit), or the compiler stopped early");
-        w.WriteLine("  (a syntax error) and its partial error list has no unflagged error in it. 5 is not a pass.");
+        w.WriteLine("  compile at all (no project, a failed restore, the time limit), the compiler stopped early");
+        w.WriteLine("  (a syntax error) and its partial error list has no unflagged error in it, or it compiles and was");
+        w.WriteLine("  not started or did not finish starting in time. 5 is not a pass.");
         w.WriteLine("  6 a report file at the root can't be read or replaced. Checked before anything is changed.");
+        w.WriteLine("  7 --verify: the build compiles and does not start. The report has the exception.");
     }
 }
 

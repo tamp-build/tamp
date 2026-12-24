@@ -53,14 +53,20 @@ internal sealed record CompileResult
 }
 
 /// <summary>
-/// Compiles a build project. The seam between <c>--verify</c>'s attribution, which is pure, and the process
-/// that produces the errors: tests attribute canned or in-process diagnostics with no SDK and no network.
+/// Compiles a build project, and starts one that compiles. The seam between <c>--verify</c>'s attribution, which is pure,
+/// and the processes: tests attribute canned or in-process diagnostics with no SDK and no network.
 /// </summary>
 internal interface IBuildCompiler
 {
     /// <param name="projectPath">Absolute path of the build project.</param>
     /// <param name="timeout">How long the compile may take before it is stopped and reported as not verified.</param>
     CompileResult Compile(string projectPath, TimeSpan timeout);
+
+    /// <summary>Runs the build with <c>--list</c>, if it can be shown to be a Tamp build.</summary>
+    /// <param name="root">The repository root (absolute): where it is started.</param>
+    /// <param name="projectPath">Absolute path of a build project that compiles.</param>
+    /// <param name="timeout">What is left of the time limit.</param>
+    BuildStart Start(string root, string projectPath, TimeSpan timeout);
 }
 
 /// <summary>
@@ -173,6 +179,8 @@ internal sealed class DotnetBuildCompiler(string? scratchRoot = null) : IBuildCo
             Remove(scratch);
         }
     }
+
+    public BuildStart Start(string root, string projectPath, TimeSpan timeout) => new BuildStarter(Run).Start(root, projectPath, timeout);
 
     // A scratch directory, so best effort; but a process that was just stopped can hold a file in it for a
     // moment longer, so not on the first refusal.
@@ -301,12 +309,18 @@ internal sealed class DotnetBuildCompiler(string? scratchRoot = null) : IBuildCo
     private static string Escape(string value) =>
         value.Replace("%", "%25", StringComparison.Ordinal).Replace(";", "%3B", StringComparison.Ordinal).Replace(",", "%2C", StringComparison.Ordinal);
 
-    internal sealed record Finished(int ExitCode, string StandardOutput, string Output, bool TimedOut);
+    internal sealed record Finished(int ExitCode, string StandardOutput, string StandardError, bool TimedOut)
+    {
+        public string Output => StandardOutput + "\n" + StandardError;
+    }
 
     // One dotnet process, run to its end or to the deadline. On the deadline the whole process tree goes:
     // MSBuild's worker nodes and the compiler are children, and would otherwise keep running (and keep this
     // process's pipes open). `slow` is told once when it is still running after a while.
-    internal static Finished Run(string dotnet, IReadOnlyList<string> arguments, string workingDirectory, TimeSpan remaining, (TimeSpan After, Action Say)? slow = null)
+    internal static Finished Run(string dotnet, IReadOnlyList<string> arguments, string workingDirectory, TimeSpan remaining) =>
+        Run(dotnet, arguments, workingDirectory, remaining, slow: null);
+
+    internal static Finished Run(string dotnet, IReadOnlyList<string> arguments, string workingDirectory, TimeSpan remaining, (TimeSpan After, Action Say)? slow)
     {
         if (remaining <= TimeSpan.Zero) return new Finished(-1, "", "", TimedOut: true);
         var psi = new ProcessStartInfo(dotnet)
@@ -340,7 +354,7 @@ internal sealed class DotnetBuildCompiler(string? scratchRoot = null) : IBuildCo
         // The streams end when the last process holding them does. That is normally this one; a straggler it
         // left behind must not turn a build that finished into one that never returns.
         if (!Task.WaitAll([stdout, stderr], StreamGrace)) return new Finished(process.ExitCode, "", "", TimedOut: false);
-        return new Finished(process.ExitCode, stdout.Result, stdout.Result + "\n" + stderr.Result, TimedOut: false);
+        return new Finished(process.ExitCode, stdout.Result, stderr.Result, TimedOut: false);
     }
 
     private static readonly TimeSpan StreamGrace = TimeSpan.FromSeconds(30);

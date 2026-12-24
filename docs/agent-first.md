@@ -236,11 +236,14 @@ every satellite.
 ### Which builds are started
 
 `list_targets`, `describe_target`, `plan`, `run_target` and `migration_status` compile the build project, and refuse to
-start it unless both hold:
+start it unless all of these hold. `compile_diagnostics` and `tamp migrate nuke --verify` make the same check before they
+start a build that compiles.
 
 - it resolves the package `Tamp.Core` and none of NUKE's;
 - its `Main` can be followed to `TampBuild.Execute<T>` through code the tool can read: the build's own code, a list of
-  everyday .NET types, and `Tamp.*` packages. A use of any other type on the way is a refusal.
+  everyday .NET types, and `Tamp.*` packages. A use of any other type on the way is a refusal;
+- its `Main` uses its arguments. One that calls `Execute<Build>(["Pack"])` would run `Pack` when asked for a list. That
+  it passes them on unchanged is not checked.
 
 A NUKE build would ignore Tamp's arguments and run its default target. On a refusal nothing is run and the reason is
 returned: `{"error": "_build.csproj could not be shown to be a Tamp build, so it was not run: …"}` (from `run_target`,
@@ -271,7 +274,10 @@ targets as `extra-in-tamp`. The [playbook](nuke-migration/agent-playbook.md) say
 Neither tool changes a source file.
 
 Both run code from the repository. `compile_diagnostics` builds the build project, which executes the repository's
-MSBuild targets, analyzers and source generators. `migration_status` restores, builds and runs the migrated build
+MSBuild targets, analyzers and source generators. If the build compiles and is
+[shown to be a Tamp build](#which-builds-are-started), it is then run with `--list` and nothing else. That runs no target,
+but it does run **the build class's constructor and field initializers, which are the repository's own code**. The build
+gets your environment and no standard input. `migration_status` restores, builds and runs the migrated build
 project to list its targets.
 
 **`compile_diagnostics`** runs `tamp migrate nuke --dry-run --verify`. That writes `tamp-migration.json` and
@@ -298,17 +304,33 @@ the `Tamp.Migrate` tool (.NET 10 SDK). Arguments: `unflaggedOnly` (default `fals
 
 | `status` | Meaning |
 |---|---|
-| `clean` | it compiles |
+| `clean` | it compiles, and it starts: `--list` ran to its end. No target was run |
 | `flagged` | every error has a marker that accounts for it |
 | `unflagged` | at least one error has none |
 | `incomplete` | the compiler stopped early and the list is partial: **not a pass** |
 | `not-compiled` | the build never reached the compiler (or ran out of time), so nothing was counted: **not a pass** |
+| `does-not-start` | it compiles, and with `--list` it failed: every run of it fails. `start` has the exception |
+| `start-not-verified` | it compiles, and it is not known whether it starts, because it was not started or ran past the time limit: **not a pass** |
 | `not-run` | the check itself could not be made: the tool could not be fetched, crashed or ran out of time, or `tamp-migration.json` is damaged. It says nothing about the build |
 
 The counts always cover every error; `unflaggedOnly` and `maxDiagnostics` bound the list only, and unflagged errors come
 first. `via` is `marker`, `declaration` or `build-project`. These fields appear only when they apply: `notVerified` (why,
-for the last three statuses), `buildErrors` (for `not-compiled`), and `generatedSources` with `generatedSourcesIncluded`
+for `incomplete`, `not-compiled`, `start-not-verified` and `not-run`), `start` (for a build that compiles), `buildErrors` (for `not-compiled`), and `generatedSources` with `generatedSourcesIncluded`
 for a build that uses source generators (`false` means the counts are an upper bound).
+
+`start` says what came of running the build with `--list`:
+
+```json
+"start": { "outcome": "failed", "exitCode": 134, "exceptionType": "System.ArgumentException",
+  "message": "Target 'Pack': DependsOn() expects a simple target reference like 'Restore', got '((ITest)this).Test'. …" }
+```
+
+`outcome` is `started`, `failed` or `not-verified`; `reason` says why it is `not-verified`, or that a build that failed
+named no exception. Of an exception a wrapper is skipped (`TargetInvocationException`, `TypeInitializationException`,
+`AggregateException`) and the first line of the message is kept, up to 600 characters. In it, the value of an environment
+variable the build was given is replaced by `(value of NAME)`: a whole value or a line of one from 5 characters on, and a
+part between `;`, `,`, `&`, `=` or `|` from 8 on. Credentials in an address are taken out too. Nothing else the build
+printed is returned. The compile and the start share `timeoutSeconds`.
 
 `file` is relative to the repository root. A file elsewhere is `(outside the repository)`, one that isn't there is
 `(file not found)`, and the path of one the build generated is cut short.

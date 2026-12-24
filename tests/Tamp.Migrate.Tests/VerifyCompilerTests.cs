@@ -403,6 +403,8 @@ public sealed class VerifyCompilerTests
     private sealed class Fixed(CompileResult result) : IBuildCompiler
     {
         public CompileResult Compile(string projectPath, TimeSpan timeout) => result;
+
+        public BuildStart Start(string root, string projectPath, TimeSpan timeout) => throw new InvalidOperationException("not expected to start");
     }
 
     [Fact]

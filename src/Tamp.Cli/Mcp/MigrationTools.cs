@@ -103,8 +103,8 @@ internal sealed class MigrationTools
 
     /// <summary>
     /// Compile the build as it stands (<c>tamp migrate nuke --dry-run --verify</c>) and return its compiler
-    /// errors, each with the marker that accounts for it or none. Exit codes 4 (unflagged errors) and 5 (could
-    /// not be verified) are results, reported as a status; a run that produced no verify result at all is
+    /// errors, each with the marker that accounts for it or none, and for a build that compiles, whether it starts.
+    /// Exit codes 4 (unflagged errors), 5 (could not be verified) and 7 (does not start) are results, reported as a status; a run that produced no verify result at all is
     /// <c>not-run</c> with the reason, which says nothing about the build.
     /// </summary>
     /// <param name="unflaggedOnly">Return only the errors no marker accounts for. The counts still cover all of them.</param>
@@ -137,7 +137,7 @@ internal sealed class MigrationTools
         if (run.ExitCode is MigrateExitCodes.Usage or MigrateExitCodes.DirtyTree or MigrateExitCodes.Report)
             return NotRun(unflaggedOnly, $"tamp migrate refused the run (exit code {run.ExitCode}), so nothing was compiled." + Said(run.Stderr, ofTheTool: true));
 
-        // Exit 0, 4 or 5: the tool ran --verify and wrote its result into the report. Read it from there.
+        // Exit 0, 4, 5 or 7: the tool ran --verify and wrote its result into the report. Read it from there.
         var report = OpenReport();
         if (report.Problem is { } unreadable)
             return NotRun(unflaggedOnly, $"tamp migrate ran (exit code {run.ExitCode}) but {ReportFile.Name} can't be read: {unreadable}.");
@@ -160,6 +160,7 @@ internal sealed class MigrationTools
             Located(d.File), d.Line, d.Column, d.EndLine, d.EndColumn, d.Id, d.Message,
             d.FlaggedBy is { } by ? new FlaggedByItem(by.Via, by.RuleId, Located(by.File)!, by.Line) : null)).ToList();
         var generated = v.GeneratedSources > 0;
+        var start = v.Start is { } s ? new StartItem(s.Outcome, s.ExitCode, s.ExceptionType, Shortened(s.Message), Shortened(s.Reason)) : null;
 
         return new CompileDiagnosticsResult
         {
@@ -172,7 +173,8 @@ internal sealed class MigrationTools
             Unflagged = v.Unflagged,
             NotVerified = v.Status switch
             {
-                VerifyStatus.Clean or VerifyStatus.Flagged or VerifyStatus.Unflagged => null,
+                VerifyStatus.Clean or VerifyStatus.Flagged or VerifyStatus.Unflagged or VerifyStatus.DoesNotStart => null,
+                VerifyStatus.StartNotVerified => "The build compiles, but it is not known whether it starts. This is not a pass: see start.reason.",
                 VerifyStatus.Incomplete =>
                     "The compiler stopped before its later stages (it does on a syntax error), so this list is partial. No error in it is unflagged, "
                     + "but the ones not reported yet may be. This is not a pass: fix these and run compile_diagnostics again.",
@@ -180,6 +182,7 @@ internal sealed class MigrationTools
                 _ => $"The report's verify status '{v.Status}' is not one this version of tamp knows. It is treated as not verified.",
             },
             BuildErrors = v.Status == VerifyStatus.NotCompiled ? Capped(v.BuildErrors) : null,
+            Start = start,
             GeneratedSources = generated ? v.GeneratedSources : null,
             GeneratedSourcesIncluded = generated ? v.GeneratedSourcesIncluded : null,
             Diagnostics = returned,
@@ -229,6 +232,8 @@ internal sealed class MigrationTools
 
     private static readonly System.Text.RegularExpressions.Regex Thrown = new(@"^Unhandled exception[.:]\s+(?<type>[A-Za-z_][\w.]*)",
         System.Text.RegularExpressions.RegexOptions.CultureInvariant, TimeSpan.FromSeconds(2));
+
+    private static string? Shortened(string? text) => text is null ? null : Short(text);
 
     private static string Short(string text) => text.Length <= MaxTextLength ? text : text[..MaxTextLength] + "…";
 
@@ -285,6 +290,8 @@ internal sealed class MigrationTools
                 "unknown" when now is not null && v.InputsNotHashed is { Count: > 0 } others =>
                     $"It can't be told whether this result is of the build as it is now: the build also reads files that are not checked for changes ({string.Join(", ", others.Take(5))}{(others.Count > 5 ? ", …" : "")}). Run compile_diagnostics again.",
                 "unknown" => "It can't be told whether this result is of the build as it is now. Run compile_diagnostics again.",
+                _ when v.Status is VerifyStatus.DoesNotStart => Short($"The build compiles, but it does not start: {v.Start?.Why}"),
+                _ when v.Status is VerifyStatus.StartNotVerified => Short($"The build compiles, but it is not known whether it starts: {v.Start?.Why}"),
                 _ => v.ExitCode == MigrateExitCodes.NotVerified
                     ? "That run could not verify the build (the build did not compile at all, or the error list is partial): the unflagged count is not a result."
                     : null,
@@ -394,6 +401,8 @@ internal sealed class MigrationTools
         public int Unflagged { get; init; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? NotVerified { get; init; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public IReadOnlyList<string>? BuildErrors { get; init; }
+        /// <summary>Only for a build that compiles.</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public StartItem? Start { get; init; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? GeneratedSources { get; init; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? GeneratedSourcesIncluded { get; init; }
         public IReadOnlyList<DiagnosticItem> Diagnostics { get; init; } = [];
@@ -401,6 +410,13 @@ internal sealed class MigrationTools
         public bool Truncated { get; init; }
         public bool UnflaggedOnly { get; init; }
     }
+
+    private sealed record StartItem(
+        string Outcome,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? ExitCode,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ExceptionType,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Message,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Reason);
 
     // FlaggedBy is written when it is null too: null is the answer "no marker accounts for this error".
     private sealed record DiagnosticItem(string? File, int Line, int Column, int EndLine, int EndColumn, string Id, string Message, FlaggedByItem? FlaggedBy);

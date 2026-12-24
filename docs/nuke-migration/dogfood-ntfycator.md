@@ -142,7 +142,7 @@ Conditions for dropping the label:
 
 - Item 1 is converted to `nameof(...)` or marked.
 - Both cases of item 2 are converted, marked, or made to work in Tamp.Core.
-- The check starts the build (`--list` is enough), so that "clean" includes "it starts".
+- The check starts the build (`--list` is enough), so that "clean" includes "it starts". ([#281](https://github.com/tamp-build/tamp/issues/281). Done after this was written: with the call of step 13 put back in the finished build, `--verify` now exits 7 with the exception.)
 - The advice in item 3 is corrected in the markers and the mapping reference.
 
 [#219](https://github.com/tamp-build/tamp/issues/219) and [#220](https://github.com/tamp-build/tamp/issues/220) are not conditions. They decide how much a person or an agent has to write, and in this build that was most of the work: three plans restated and two targets written out. The gap is marked, so it is a cost and not a trap. If the label comes off without them, the documentation should say that a build which customises its components has them restated by hand.

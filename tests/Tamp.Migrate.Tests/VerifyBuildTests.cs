@@ -4,7 +4,7 @@ using Xunit;
 namespace Tamp.Migrate.Tests;
 
 /// <summary>
-/// The one place the real compile runs: <c>--verify</c> through <see cref="DotnetBuildCompiler"/>, which starts
+/// The place the real compile runs (<see cref="BuildStartTests"/> has the real start): <c>--verify</c> through <see cref="DotnetBuildCompiler"/>, which starts
 /// <c>dotnet build</c> with the injected targets file and the embedded probe. Everything else about the compile
 /// is tested from canned input; what is here can only be seen in a real build:
 /// <list type="bullet">
@@ -22,6 +22,7 @@ namespace Tamp.Migrate.Tests;
 /// under a NuGet.config with no package source, so the build needs nothing but the SDK the tests already run
 /// on: no network, no Tamp package. Nothing here is timed.
 /// </summary>
+[Collection(BuildStartTests.RealBuilds)]
 public sealed class VerifyBuildTests : IDisposable
 {
     private readonly string _temp = Directory.CreateTempSubdirectory("tamp-migrate-tests-").FullName;
@@ -169,7 +170,7 @@ public sealed class VerifyBuildTests : IDisposable
 
         var verify = VerifyReport.Read(File.ReadAllText(Path.Combine(real, "tamp-migration.json")))!;
         Assert.True(verify.Status != VerifyStatus.NotCompiled, string.Join("\n", verify.BuildErrors));
-        Assert.True(verify.Complete);
+        Assert.True(verify.Complete, "the probe did not run: " + string.Join("\n", verify.Diagnostics.Select(d => $"{d.File}:{d.Line} {d.Id}: {d.Message}")));
         // The base type is a declaration-stage error: csc reports it and stops. The two names are in a method
         // body it never binds; they are here because the probe relayed them. The two [GeneratedRegex] methods
         // are not here: the regex generator implements them, and its output was compiled in on a second pass.
@@ -198,8 +199,10 @@ public sealed class VerifyBuildTests : IDisposable
         var again = Program.Run(["nuke", "--root", root, "--dry-run", "--verify"], new DotnetBuildCompiler(scratch));
 
         var clean = VerifyReport.Read(File.ReadAllText(Path.Combine(real, "tamp-migration.json")))!;
-        Assert.True(clean.Status == VerifyStatus.Clean, string.Join("\n", clean.BuildErrors.Concat(clean.Diagnostics.Select(d => $"{d.Id}: {d.Message}"))));
-        Assert.Equal(MigrateExitCodes.Success, again);
+        // It compiles. It has nothing of Tamp's in it, so it was not started, and that is no pass (BuildStartTests has one that is).
+        Assert.True(clean.Status == VerifyStatus.StartNotVerified, string.Join("\n", clean.BuildErrors.Concat(clean.Diagnostics.Select(d => $"{d.Id}: {d.Message}"))));
+        Assert.Contains("could not be shown to be a Tamp build, so it was not run", clean.Start?.Reason, StringComparison.Ordinal);
+        Assert.Equal(MigrateExitCodes.NotVerified, again);
         Assert.Empty(Directory.EnumerateFileSystemEntries(scratch));
         Assert.Equal(before, Listing(real));
     }

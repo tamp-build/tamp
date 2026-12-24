@@ -6,7 +6,8 @@ namespace Tamp.Migrate.Verify;
 /// <summary>
 /// <c>--verify</c>: compile the migrated build project and say, for every compiler error, which
 /// <c>TAMP-MIGRATE</c> marker accounts for it. The count of errors with no marker behind them is the
-/// migration's contract metric ("flagged, never guessed").
+/// migration's contract metric ("flagged, never guessed"). A build that compiles is then started with <c>--list</c>:
+/// one can compile, carry no marker and still fail on every run (tamp-build/tamp#281).
 /// </summary>
 internal static class Verifier
 {
@@ -18,7 +19,7 @@ internal static class Verifier
     /// <param name="sources">The build's C# files as they are on disk now; paths relative to the root.</param>
     /// <param name="compiler">Compiles the build project: <c>dotnet build</c>, or a stand-in under test.</param>
     /// <param name="mapping">For the names each rule is about: what a marker above a type or a target claims.</param>
-    /// <param name="timeout">How long the compile may take.</param>
+    /// <param name="timeout">How long the compile and the start may take together.</param>
     public static VerifyReport Run(string root, string buildDirectory, IReadOnlyList<SourceFile> sources, IBuildCompiler compiler, MigrationMapping mapping, TimeSpan timeout)
     {
         var buildRoot = Path.Combine(root, buildDirectory);
@@ -30,12 +31,14 @@ internal static class Verifier
         var projectText = File.ReadAllText(project);
         if (NukeReferences.InProject(projectText) is { } named) return StillNuke(projectPath, named);
 
+        var clock = System.Diagnostics.Stopwatch.StartNew();
         var result = compiler.Compile(project, timeout);
         // The project doesn't say so itself: Directory.Build.props, a property, another project or package does.
         if (result.NukePackage is { } package) return StillNuke(projectPath, package);
         var notHashed = result.Inputs?.Where(i => !BuildInputs.Covers(root, buildDirectory, i) && !BuildInputs.Covers(root, buildDirectory, PhysicalPath.Of(i)))
             .Select(i => Shown(Relative(root, i))!).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).Take(20).ToList();
-        if (result.Succeeded) return VerifyReport.Compiled(projectPath, []) with { InputsNotHashed = notHashed };
+        if (result.Succeeded)
+            return VerifyReport.Compiled(projectPath, []).With(compiler.Start(root, project, timeout - clock.Elapsed)) with { InputsNotHashed = notHashed };
         if (result.Errors.Count == 0)
         {
             var why = result.BuildErrors

@@ -1,0 +1,22 @@
+using System;
+using Tamp;
+using Tamp.NetCli.V10;
+
+// Migrate corpus, case "cannot-start": the migrated build compiles, and every run of it stops while Tamp builds the
+// target graph, "--list" included. Tamp takes the name of a target in DependsOn, not an expression that gives one.
+class Build : TampBuild
+{
+    public static int Main(string[] args) => Execute<Build>(args);
+
+    Target Compile => _ => _
+        .Executes(() => DotNet.Build(s => s.SetProject("Example.sln")));
+
+    Target Test => _ => _
+        .DependsOn(Compile)
+        .Executes(() => DotNet.Test(s => s.SetProject("Example.sln")));
+
+    // TAMP-MIGRATE(target_dsl.component-target): DependsOn(IsServerBuild ? Test : Compile) names its target in a way the rewrite can't read. Tamp's DependsOn takes one target by its name as written, so an expression, or a local, parameter or field that holds a target, stops every run at start-up or names another target: write .DependsOn(<Target>) for a target of the build class, or .DependsOn(nameof(<Component>.<Target>)) for a component's.
+    Target Pack => _ => _.Default()
+        .DependsOn(IsServerBuild ? Test : Compile)
+        .Executes(() => Console.WriteLine("pack"));
+}

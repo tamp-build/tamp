@@ -641,6 +641,44 @@ public sealed class McpMigrationToolsTests : IDisposable
         Assert.Equal(0, result.GetProperty("errors").GetInt32());
     }
 
+    /// <summary>It compiles and does not start (tamp-build/tamp#281): a result, exit 7, with the exception.</summary>
+    [Fact]
+    public void A_Build_That_Does_Not_Start_Is_A_Result_With_The_Exception()
+    {
+        var build = Corpus("exact");
+        var verify = VerifyReport.Compiled("build/_build.csproj", [])
+            .With(new BuildStart { Outcome = StartOutcome.Failed, ExitCode = 134, ExceptionType = "System.ArgumentException", Message = "Target 'Pack': no" });
+        var migrate = new FakeMigrate(this, verify);
+        Assert.Equal(7, migrate.Exit);
+
+        var result = Parse(Tools(build, migrate).CompileDiagnostics());
+
+        Assert.Equal(("does-not-start", true, 0), (result.GetProperty("status").GetString(), result.GetProperty("complete").GetBoolean(), result.GetProperty("errors").GetInt32()));
+        Assert.Equal("""{"outcome":"failed","exitCode":134,"exceptionType":"System.ArgumentException","message":"Target 'Pack': no"}""", result.GetProperty("start").GetRawText());
+        Assert.False(result.TryGetProperty("notVerified", out _));
+
+        WriteReport(VerifyJson(OfThisBuild(verify)));
+        var last = VerifyStatusOf(build);
+        Assert.Equal("does-not-start", last.GetProperty("status").GetString());
+        Assert.Equal("The build compiles, but it does not start: System.ArgumentException: Target 'Pack': no", last.GetProperty("note").GetString());
+    }
+
+    [Fact]
+    public void A_Build_That_Was_Not_Started_Is_Not_Verified()
+    {
+        var build = Corpus("exact");
+        var verify = VerifyReport.Compiled("build/_build.csproj", []).With(BuildStart.NotVerified("It was stopped."));
+
+        var result = Parse(Tools(build, new FakeMigrate(this, verify)).CompileDiagnostics());
+
+        Assert.Equal("start-not-verified", result.GetProperty("status").GetString());
+        Assert.Contains("This is not a pass", result.GetProperty("notVerified").GetString(), StringComparison.Ordinal);
+        Assert.Equal("""{"outcome":"not-verified","reason":"It was stopped."}""", result.GetProperty("start").GetRawText());
+
+        WriteReport(VerifyJson(OfThisBuild(verify)));
+        Assert.Equal("The build compiles, but it is not known whether it starts: It was stopped.", VerifyStatusOf(build).GetProperty("note").GetString());
+    }
+
     [Fact]
     public void The_Generated_Sources_Caveat_Is_Returned_When_The_Build_Has_Generators()
     {

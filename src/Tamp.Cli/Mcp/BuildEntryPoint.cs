@@ -13,7 +13,8 @@ namespace Tamp.Cli.Mcp;
 /// <para>
 /// On the way there may be the build's own code (which is followed), everyday types of .NET (not the ones that start a
 /// process or load code), and resolved <c>Tamp.*</c> packages. Any other type, in whatever instruction or type argument it
-/// stands, is a refusal: using it can run its code.
+/// stands, is a refusal: using it can run its code. So is a <c>Main</c> that never reads its arguments: a <c>--list</c> would not
+/// get to Tamp, and the default target would run instead.
 /// </para>
 /// <para>
 /// Not looked at: what <c>Execute&lt;T&gt;</c> does from there on, which includes the build class's constructor and field
@@ -75,7 +76,9 @@ internal static class BuildEntryPoint
         private readonly HashSet<MethodDefinitionHandle> _seen = [];
         private readonly HashSet<TypeDefinitionHandle> _whole = [];
         private readonly Queue<MethodDefinitionHandle> _next = new();
+        private MethodDefinitionHandle _main;
         private bool _executes;
+        private bool _readsArguments;
         private string? _problem;
 
         public string? Problem(int entryPoint)
@@ -86,7 +89,8 @@ internal static class BuildEntryPoint
 
             var entry = MetadataTokens.EntityHandle(entryPoint);
             if (entry.Kind != HandleKind.MethodDefinition || entry.IsNil) return "it has no entry point (a Main method)";
-            Enqueue((MethodDefinitionHandle)entry);
+            _main = (MethodDefinitionHandle)entry;
+            Enqueue(_main);
             // An explicit static constructor of the type Main is in runs before Main. Plain field initializers (which make the
             // type beforefieldinit) run when a field is used, and are followed there.
             var program = reader.GetTypeDefinition(reader.GetMethodDefinition((MethodDefinitionHandle)entry).GetDeclaringType());
@@ -95,7 +99,9 @@ internal static class BuildEntryPoint
             foreach (var h in reader.GetTypeDefinition(MetadataTokens.TypeDefinitionHandle(1)).GetMethods()) Enqueue(h);
 
             while (_problem is null && _next.TryDequeue(out var method)) Read(method);
-            return _problem ?? (_executes ? null : "its Main does not call TampBuild.Execute<T>");
+            return _problem ?? (!_executes ? "its Main does not call TampBuild.Execute<T>"
+                : !_readsArguments ? "its Main does not use its arguments, so it would run its default target whatever it is asked to do. Pass them on: Execute<T>(args)"
+                : null);
         }
 
         private void Enqueue(MethodDefinitionHandle h)
@@ -121,6 +127,9 @@ internal static class BuildEntryPoint
                 if (op == 0xFE) op = 0xFE00 | il.ReadByte();
                 switch (op)
                 {
+                    case 0x02: // ldarg.0: of Main, which is static, its arguments
+                        _readsArguments |= h == _main;
+                        break;
                     case 0x27 or 0x28 or 0x6F or 0x73 or 0xFE06 or 0xFE07: // jmp, call, callvirt, newobj, ldftn, ldvirtftn
                         Call(MetadataTokens.EntityHandle(il.ReadInt32()));
                         break;

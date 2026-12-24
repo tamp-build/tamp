@@ -38,7 +38,7 @@ internal sealed class BuildProjectInvoker : IBuildInvoker
         var built = _run(dotnet, BuildGuard.Arguments(_buildProject), ReadLimit);
         if (built.StartFailure is { } notStarted) return (NotRun, string.Empty, notStarted);
         if (built.TimedOut) return (NotRun, string.Empty, $"the build project did not compile within {ReadLimit.TotalMinutes:0} minutes and was stopped. Nothing was run.");
-        if (BuildGuard.Problem(_buildProject, built) is { } refused)
+        if (BuildGuard.Problem(_buildProject, built.ExitCode, built.Stdout, built.Stderr) is { } refused)
             return (NotRun, string.Empty, RestoreDowngradeDiagnostic.TryDescribe(_buildProject, built.Stdout + "\n" + built.Stderr) is { } downgrade
                 ? refused + Environment.NewLine + downgrade : refused); // #119
 

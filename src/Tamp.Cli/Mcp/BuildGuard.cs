@@ -4,8 +4,9 @@ using Tamp.Migrate.Verify;
 namespace Tamp.Cli.Mcp;
 
 /// <summary>
-/// Compiles the build project and says whether it may be run. Every <c>tamp mcp</c> tool that starts the build goes
-/// through this one check (<see cref="BuildProjectInvoker"/>): <c>tamp mcp</c> also locates a NUKE <c>_build.csproj</c>, and NUKE
+/// Compiles the build project and says whether it may be run. Whatever starts the build goes through this one check: every
+/// <c>tamp mcp</c> tool (<c>BuildProjectInvoker</c>), and <c>tamp migrate nuke --verify</c> (<c>BuildStarter</c>; Tamp.Migrate links
+/// this file). Both also meet a NUKE <c>_build.csproj</c>, and NUKE
 /// ignores arguments it doesn't know and runs its default target, so listing such a build's targets would run it.
 /// <para>
 /// A build is run only when it compiles, resolves <c>Tamp.Core</c> and no package of NUKE's, <c>dotnet run</c> would start the
@@ -27,21 +28,23 @@ internal static class BuildGuard
     ];
 
     /// <param name="project">The build project.</param>
-    /// <param name="run">What <see cref="Arguments"/> gave.</param>
+    /// <param name="exitCode">What the run of <see cref="Arguments"/> exited with.</param>
+    /// <param name="stdout">Its standard output.</param>
+    /// <param name="stderr">Its standard error.</param>
     /// <returns>Null when the build may be run (<c>dotnet run --no-build</c>); otherwise why not.</returns>
-    public static string? Problem(string project, MigrateRun run)
+    public static string? Problem(string project, int exitCode, string stdout, string stderr)
     {
         var name = Path.GetFileName(project);
         var directory = Path.GetDirectoryName(Path.GetFullPath(project))!;
-        var properties = Properties(run.Stdout);
+        var properties = Properties(stdout);
 
         // First, because it is the plainest answer, and a NUKE build that doesn't compile is still one.
         var packages = ResolvedPackages.Read(properties.GetValueOrDefault("ProjectAssetsFile") is { Length: > 0 } assets ? Path.GetFullPath(assets, directory) : null);
         if (packages.Nuke is { } nuke)
             return $"{name} resolves to the package {nuke}, so it is a NUKE build and was not run (NUKE would run its default target). Migrate it first: `tamp migrate nuke`.";
-        if (run.ExitCode != 0)
+        if (exitCode != 0)
         {
-            var failures = SafeOutput.FailuresIn(run.Stdout + "\n" + run.Stderr, directory);
+            var failures = SafeOutput.FailuresIn(stdout + "\n" + stderr, directory);
             // ComputeRunArguments is not there when a project is built for several frameworks, compile as it may.
             if (failures.Count > 0 && failures.All(f => f.Id == "MSB4057"))
                 return $"{name} has no single assembly that `dotnet run` would start (error MSB4057, as for a project with several target frameworks), so it was not run. Give it a single <TargetFramework>.";
