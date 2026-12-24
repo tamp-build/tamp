@@ -203,6 +203,26 @@ public sealed class SecretBinderTests
         Assert.Equal(0, calls);
     }
 
+    private sealed class UnderscoreBuild : TampBuild
+    {
+        [Secret("Feed key")]
+        public Secret? feed_Key;
+    }
+
+    [Theory]
+    [InlineData("FEED_KEY")]
+    [InlineData("FEED__KEY")]   // what it was called up to 1.21 (#289)
+    public void Bind_Reads_A_Name_With_An_Underscore_From_Either_Variable(string variable)
+    {
+        var fromEnv = new UnderscoreBuild();
+        SecretBinder.Bind(fromEnv, new NoOpEnv { [variable] = "v" }.Get, osStore: new FakeKeychain());
+        Assert.Equal("v", fromEnv.feed_Key!.Reveal());
+
+        var fromStore = new UnderscoreBuild();
+        SecretBinder.Bind(fromStore, new NoOpEnv().Get, osStore: new FakeKeychain { Entries = { [variable] = "v" } });
+        Assert.Equal("v", fromStore.feed_Key!.Reveal());
+    }
+
     // ================================================================
     // EnsureResolved — interactive prompt leg (TAM-79)
     // ================================================================

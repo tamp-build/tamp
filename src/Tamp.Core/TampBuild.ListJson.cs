@@ -135,7 +135,7 @@ public abstract partial class TampBuild
                 currentValue = null;
             }
 
-            var envVar = attr.EnvironmentVariable ?? ToUpperSnakeCase(member.Name);
+            var envVar = attr.EnvironmentVariable ?? ParameterBinder.ToUpperSnakeCase(member.Name);
 
             result.Add(new ParameterDto
             {
@@ -149,19 +149,6 @@ public abstract partial class TampBuild
         }
 
         return result.OrderBy(p => p.Name, StringComparer.Ordinal).ToList();
-    }
-
-    private static string ToUpperSnakeCase(string name)
-    {
-        var sb = new System.Text.StringBuilder(name.Length + 4);
-        for (var i = 0; i < name.Length; i++)
-        {
-            var c = name[i];
-            if (i > 0 && char.IsUpper(c) && !char.IsUpper(name[i - 1]))
-                sb.Append('_');
-            sb.Append(char.ToUpperInvariant(c));
-        }
-        return sb.ToString();
     }
 
     // ─── JSON DTOs ──────────────────────────────────────────────────────

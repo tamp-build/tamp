@@ -18,17 +18,17 @@ namespace Tamp;
 ///   <item><b>Bind (eager)</b> — resolves from the environment, then the
 ///         OS credential store. Cheap; happens once at startup. Sets the
 ///         field and registers the value for redaction.</item>
-///   <item><b>EnsureRequired (lazy)</b> — called by the executor just
-///         before a target that <c>.Requires(...)</c> the secret runs.
-///         If still unset, prompts (TTY); a secret that stays unset
-///         fails that target's <c>Requires</c>.</item>
+///   <item><b>Prompt (lazy)</b> — when a run reaches a target whose
+///         <c>.Requires(...)</c> does not hold and names a secret that is
+///         still unset, it asks for the value on the terminal. A secret
+///         that stays unset fails that target's <c>Requires</c>.</item>
 /// </list>
 /// </para>
 /// <para>
 /// All three legs are implemented. Bind does env var then
 /// <see cref="OsSecretStore"/>, gated by
 /// <see cref="SecretAttribute.UseKeychain"/> (default <c>true</c>);
-/// EnsureResolved prompts on a TTY, gated by
+/// the prompt needs a terminal and is gated by
 /// <see cref="SecretAttribute.AllowInteractivePrompt"/> (default
 /// <c>true</c>). ADR 0024 records the keychain decision.
 /// </para>
@@ -75,35 +75,53 @@ public static class SecretBinder
             // Don't overwrite an explicit assignment.
             if (member.GetValue(build) is not null) continue;
 
-            var envKey = member.Attribute.EnvironmentVariable
-                ?? ParameterBinder.ToUpperSnakeCase(member.Name);
+            var envKeys = ParameterBinder.EnvironmentKeys(member.Attribute.EnvironmentVariable, member.Name);
 
             // Resolution chain (in order):
             //   1. Environment variable (covers CI vendor stores; everyone has env)
             //   2. OS keychain (local dev fallback when env not set)
-            //   (3. interactive prompt happens later in EnsureResolved)
-            string? value = getEnv(envKey);
-            if (string.IsNullOrEmpty(value) && osStore is not null && member.Attribute.UseKeychain)
-                value = osStore.TryGet(envKey);
+            //   (3. interactive prompt happens later, see MissingIn)
+            var value = envKeys.Select(getEnv).FirstOrDefault(v => !string.IsNullOrEmpty(v));
+            if (value is null && osStore is not null && member.Attribute.UseKeychain)
+                value = envKeys.Select(osStore.TryGet).FirstOrDefault(v => !string.IsNullOrEmpty(v));
 
-            if (string.IsNullOrEmpty(value)) continue;  // still missing — EnsureResolved or Requires() takes it from here
+            if (value is null) continue;  // still missing — the prompt or Requires() takes it from here
 
-            // Resolution order for the Secret's display Name (the redaction label):
-            //   1. attr.Name (explicit override; rare)
-            //   2. attr.Description (the most common case — e.g. "API token")
-            //   3. member.Name (last resort programmer identifier)
-            var label = member.Attribute.Name ?? member.Attribute.Description ?? member.Name;
-            var secret = new Secret(label, value);
-            member.SetValue(build, secret);
+            var secret = member.Assign(build, value);
             onResolved?.Invoke(secret);
         }
     }
 
     /// <summary>
-    /// Lazy completion: if a <c>[Secret]</c> member is still <c>null</c>
-    /// after <see cref="Bind"/>, attempt the late-resolution legs
-    /// (interactive prompt). Called by the executor just before a target
-    /// that requires the secret runs.
+    /// The <c>[Secret]</c> members without a value that <paramref name="expression"/> (a requirement as written) names.
+    /// The expression is all there is to go by: a requirement is a delegate, and one that hides the secret behind a
+    /// property or a method is not recognised.
+    /// </summary>
+    internal static IReadOnlyList<MissingSecret> MissingIn(TampBuild build, string expression)
+        => EnumerateSecretMembers(build.GetType(), BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+            .Where(m => m.GetValue(build) is null && NamesIdentifier(expression, m.Name))
+            .Select(m => new MissingSecret(
+                m.Name,
+                m.Attribute.Description ?? m.Label,
+                m.Attribute.EnvironmentVariable ?? ParameterBinder.ToUpperSnakeCase(m.Name),
+                m.Attribute.AllowInteractivePrompt,
+                value => m.Assign(build, value)))
+            .ToList();
+
+    private static bool NamesIdentifier(string expression, string name)
+    {
+        static bool InWord(char c) => char.IsLetterOrDigit(c) || c == '_';
+        for (var at = expression.IndexOf(name, StringComparison.Ordinal); at >= 0; at = expression.IndexOf(name, at + 1, StringComparison.Ordinal))
+        {
+            var end = at + name.Length;
+            if ((at == 0 || !InWord(expression[at - 1])) && (end == expression.Length || !InWord(expression[end]))) return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Ask on the terminal for every <c>[Secret]</c> member that is still
+    /// <c>null</c> after <see cref="Bind"/>. What is typed is not shown.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -113,9 +131,9 @@ public static class SecretBinder
     /// the attribute (default).
     /// </para>
     /// <para>
-    /// Today this is a thin pass-through. As CI vendor secret stores
-    /// and OS keychain support land, those legs slot in between the
-    /// already-bound check and the prompt fallback.
+    /// <c>tamp</c> does not call this: a run asks for a secret only when it
+    /// reaches a target that requires it. It is for a build script that wants
+    /// all of them up front.
     /// </para>
     /// </remarks>
     public static void EnsureResolved(
@@ -135,37 +153,29 @@ public static class SecretBinder
             if (!member.Attribute.AllowInteractivePrompt) continue;
             if (Console.IsInputRedirected) continue;  // CI / scripted: don't block on input.
 
-            var label = member.Attribute.Name ?? member.Attribute.Description ?? member.Name;
-            var description = member.Attribute.Description ?? label;
-            var value = PromptForSecret(description, reader, writer);
+            var value = PromptForSecret(member.Attribute.Description ?? member.Label, reader, writer);
             if (string.IsNullOrEmpty(value)) continue;  // user dismissed; Requires() will fire.
 
-            var secret = new Secret(label, value);
-            member.SetValue(build, secret);
+            var secret = member.Assign(build, value);
             onResolved?.Invoke(secret);
         }
     }
 
     /// <summary>
-    /// Interactive prompt with masked echo. Reads from
-    /// <paramref name="reader"/> (defaults to <c>Console.In</c>) and
+    /// Interactive prompt. Reads a line from <paramref name="reader"/>
+    /// (defaults to the keyboard, without echo) and
     /// writes the prompt to <paramref name="writer"/> (defaults to
     /// <c>Console.Out</c>). Returns the entered value, or <c>null</c>
     /// on cancel / empty input.
     /// </summary>
     internal static string? PromptForSecret(string description, TextReader? reader = null, TextWriter? writer = null)
     {
-        reader ??= Console.In;
         writer ??= Console.Out;
-        writer.Write($"[tamp] secret needed — {description}: ");
-        writer.Flush();
+        var question = $"[tamp] secret needed — {description}: ";
+        if (reader is null) return new SecretPrompt(writer).Ask(question, BuildInterrupt.CurrentToken);
 
-        // We deliberately use ReadLine rather than per-char masked input
-        // here. Cross-platform masked input via Console.ReadKey is
-        // fragile (redirected stdin breaks it; some terminals don't
-        // suppress echo cleanly) and adds complexity well beyond what
-        // a v1 needs. The runner's redaction table scrubs the value
-        // from any subsequent log output regardless.
+        writer.Write(question);
+        writer.Flush();
         var value = reader.ReadLine();
         return string.IsNullOrWhiteSpace(value) ? null : value;
     }
@@ -207,5 +217,19 @@ public static class SecretBinder
         string Name,
         SecretAttribute Attribute,
         Func<object, Secret?> GetValue,
-        Action<object, Secret?> SetValue);
+        Action<object, Secret?> SetValue)
+    {
+        // The Secret's display Name (the redaction label), in order:
+        //   1. attr.Name (explicit override; rare)
+        //   2. attr.Description (the most common case — e.g. "API token")
+        //   3. member.Name (last resort programmer identifier)
+        public string Label => Attribute.Name ?? Attribute.Description ?? Name;
+
+        public Secret Assign(object build, string value)
+        {
+            var secret = new Secret(Label, value);
+            SetValue(build, secret);
+            return secret;
+        }
+    }
 }

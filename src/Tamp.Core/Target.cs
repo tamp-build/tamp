@@ -247,9 +247,10 @@ public interface ITargetDefinition
     /// </summary>
     /// <remarks>
     /// An absolute path under the root (<c>ArtifactsDirectory / "*.nupkg"</c>) is accepted and means the same as the
-    /// root-relative glob; it is listed and recorded root-relative. For an absolute path <b>outside</b> the root nothing
-    /// is recorded: the target still succeeds, and the build prints a warning and emits a <c>diagnostic.emitted</c>
-    /// with rule id <c>tamp.produces.outside_root</c>.
+    /// root-relative glob; it is listed and recorded root-relative. The name of an existing directory below the root
+    /// stands for all files in it. For a path <b>outside</b> the root, absolute or <c>../</c>, nothing is recorded: the
+    /// target still succeeds, and the build prints a warning and emits a <c>diagnostic.emitted</c> with rule id
+    /// <c>tamp.produces.outside_root</c>.
     /// </remarks>
     ITargetDefinition Produces(string globPattern);
     ITargetDefinition RunMode(RunMode mode);

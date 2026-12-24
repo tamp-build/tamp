@@ -5,7 +5,8 @@ namespace Tamp.Core.Tests;
 
 /// <summary>
 /// #280: what <c>Produces</c> records for an absolute path. Under the repository root it means the same as the
-/// root-relative glob; outside the root nothing is recorded, and the build says so.
+/// root-relative glob; outside the root nothing is recorded, and the build says so. #289: a relative path that leaves
+/// the root is treated the same, and an existing directory stands for the files in it.
 /// </summary>
 public sealed class ProducesPathTests : IDisposable
 {
@@ -103,6 +104,82 @@ public sealed class ProducesPathTests : IDisposable
         var (result, events, _) = RunSlice(_outside / "*.zip");
         Assert.NotEqual(0, result.ExitCode);
         Assert.Contains("outside the repository root", Finished(events, "Zip").Reason);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("/")]
+    public void A_Relative_Path_Out_Of_The_Root_Records_Nothing_And_Says_So(string prefix)
+    {
+        // #289: the same answer as for the absolute path. A sibling of the root, so it is on the same drive.
+        using var sibling = new SiblingOfRoot();
+        var glob = $"{prefix}../{sibling.Name}/*.zip";
+        var (result, events, console) = Run([Spec("Zip", _ => _.Produces(glob).Executes(() => { }))], "Zip");
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Empty(Finished(events, "Zip").Outputs!);
+        Assert.DoesNotContain(events, e => e.Type == BuildEventTypes.ArtifactProduced);
+        Assert.Contains(glob, Assert.Single(OutsideRoot(events)).Message);
+        Assert.Contains("outside the repository root", console);
+    }
+
+    [Fact]
+    public void A_Slice_Fails_On_A_Relative_Path_Out_Of_The_Root_And_Says_Why()
+    {
+        using var sibling = new SiblingOfRoot();
+        var (result, events, _) = RunSlice($"../{sibling.Name}/*.zip");
+        Assert.NotEqual(0, result.ExitCode);
+        Assert.Contains("outside the repository root", Finished(events, "Zip").Reason);
+    }
+
+    [Fact]
+    public void A_Relative_Path_That_Leaves_The_Root_And_Comes_Back_Records_The_Output()
+    {
+        var (_, events, _) = Run([Spec("Zip", _ => _.Produces($"../{TampBuild.RootDirectory.Name}/{_rel}/*.zip").Executes(() => { }))], "Zip");
+
+        Assert.Equal($"{_rel}/a.zip", Assert.Single(Finished(events, "Zip").Outputs!).Path);
+        Assert.Empty(OutsideRoot(events));
+    }
+
+    [Theory]
+    [InlineData(false, "")]
+    [InlineData(false, "/")]
+    [InlineData(true, "")]
+    public void An_Existing_Directory_Records_The_Files_In_It(bool absolute, string suffix)
+    {
+        ((_inside / "sub").EnsureDirectoryExists() / "b.txt").WriteAllText("nested");
+        var (result, events, _) = Run([Spec("Zip", _ => _.Produces((absolute ? _inside.Value : _rel) + suffix).Executes(() => { }))], "Zip");
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal([$"{_rel}/a.zip", $"{_rel}/sub/b.txt"], Finished(events, "Zip").Outputs!.Select(o => o.Path).Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public void A_Slice_Accepts_An_Existing_Directory_With_Files_And_Not_A_Missing_One()
+    {
+        Assert.Equal(0, RunSlice(_rel).Result.ExitCode);
+        Assert.NotEqual(0, RunSlice(_rel + "-missing").Result.ExitCode);
+    }
+
+    [Theory]
+    [InlineData(".")]
+    [InlineData("")]
+    public void The_Root_Itself_Is_Not_Expanded(string glob)
+    {
+        // Everything in the repository, .git included, is never what one target produced.
+        Assert.Empty(ProducedPath.Find(glob, TampBuild.RootDirectory).Files);
+    }
+
+    private sealed class SiblingOfRoot : IDisposable
+    {
+        private readonly AbsolutePath _directory;
+        public SiblingOfRoot()
+        {
+            _directory = (TampBuild.RootDirectory.Parent! / $"tamp-produces-{Guid.NewGuid():N}").EnsureDirectoryExists();
+            (_directory / "a.zip").WriteAllText("outside");
+        }
+        public string Name => _directory.Name;
+        public void Dispose() => _directory.DeleteDirectory();
     }
 
     private static (ExecutionResult Result, List<BuildEvent> Events, string Console) RunSlice(string produces)

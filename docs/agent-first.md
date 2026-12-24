@@ -71,8 +71,8 @@ an agent can act on without parsing logs:
   from its declared `Produces` globs, with one `artifact.produced` event per file. **`Produces`
   globs are relative to the worktree root** (`RootDirectory`), not to the artifacts dir or the
   working dir. An absolute path under the root (`ArtifactsDirectory / "*.nupkg"`) is read as the
-  root-relative glob, and the output is recorded root-relative. For an absolute path **outside** the
-  root nothing is recorded; the target succeeds with a console warning and a `diagnostic.emitted`
+  root-relative glob, and the output is recorded root-relative. An existing directory stands for all
+  files in it. For a path **outside** the root, absolute or `../`, nothing is recorded; the target succeeds with a console warning and a `diagnostic.emitted`
   (`ruleId: tamp.produces.outside_root`, level `warning`). A glob that matches **no files** yields empty `outputs` on a normal run, but
   is treated as a **missing artifact** by slice-running and **fail-closes `--from`** (see below) —
   so declare only what a target produces *unconditionally*, and put conditional outputs on the

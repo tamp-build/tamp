@@ -60,17 +60,8 @@ public static class ParameterBinder
             if (member.Attribute is null) continue;
             var attr = member.Attribute;
             var memberType = member.MemberType;
-            var defaultName = ToKebabCase(member.Name);
-            var cliKey = attr.Name ?? defaultName;
-            var envKey = attr.EnvironmentVariable ?? ToUpperSnakeCase(member.Name);
-
-            string? rawValue = null;
-            if (cliValues.TryGetValue(cliKey, out var cliVal)) rawValue = cliVal;
-            else
-            {
-                var fromEnv = getEnv(envKey);
-                if (!string.IsNullOrEmpty(fromEnv)) rawValue = fromEnv;
-            }
+            var rawValue = CliKeys(member).Where(cliValues.ContainsKey).Select(k => cliValues[k]).FirstOrDefault()
+                ?? EnvironmentKeys(attr.EnvironmentVariable, member.Name).Select(getEnv).FirstOrDefault(v => !string.IsNullOrEmpty(v));
 
             if (rawValue is null) continue;  // No CLI / env value; keep the property's default.
 
@@ -145,9 +136,23 @@ public static class ParameterBinder
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
         var keys = new HashSet<string>(StringComparer.Ordinal);
         foreach (var m in EnumerateAnnotatedMembers(buildType, flags))
-            keys.Add(m.Attribute.Name ?? ToKebabCase(m.Name));
+            keys.UnionWith(CliKeys(m));
         return keys;
     }
+
+    // Up to 1.21 a capital after an underscore got a separator of its own: `my_Value` was `--my_-value` and `MY__VALUE`
+    // (#289). Those spellings still work, and win over the new ones: nobody uses one by accident.
+    private static IEnumerable<string> CliKeys(AnnotatedMember member)
+        => member.Attribute.Name is { } name ? [name]
+            : new[] { Separate(member.Name, '-', doubled: true).ToLowerInvariant(), ToKebabCase(member.Name) }.Distinct();
+
+    /// <summary>
+    /// The environment variables a member is read from, in order: the one its attribute names, else the old spelling of
+    /// its name in UPPER_SNAKE_CASE where that differs (#289), then <see cref="ToUpperSnakeCase"/>.
+    /// </summary>
+    internal static IEnumerable<string> EnvironmentKeys(string? explicitName, string memberName)
+        => explicitName is not null ? [explicitName]
+            : new[] { Separate(memberName, '_', doubled: true).ToUpperInvariant(), ToUpperSnakeCase(memberName) }.Distinct();
 
     private static IEnumerable<AnnotatedMember> EnumerateAnnotatedMembers(Type type, BindingFlags flags)
     {
@@ -243,46 +248,27 @@ public static class ParameterBinder
             $"No conversion from string to {underlying.FullName} is registered.");
     }
 
-    /// <summary>Convert PascalCase or camelCase to kebab-case (e.g., MyValue → my-value).</summary>
+    /// <summary>
+    /// Convert PascalCase or camelCase to kebab-case (e.g., MyValue → my-value). An underscore is kept, and separates by
+    /// itself (my_Value → my_value).
+    /// </summary>
     public static string ToKebabCase(string name)
-    {
-        if (string.IsNullOrEmpty(name)) return name;
-        var sb = new StringBuilder(name.Length + 4);
-        for (var i = 0; i < name.Length; i++)
-        {
-            var c = name[i];
-            if (char.IsUpper(c))
-            {
-                if (i > 0 && (char.IsLower(name[i - 1]) || (i + 1 < name.Length && char.IsLower(name[i + 1]))))
-                    sb.Append('-');
-                sb.Append(char.ToLowerInvariant(c));
-            }
-            else
-            {
-                sb.Append(c);
-            }
-        }
-        return sb.ToString();
-    }
+        => string.IsNullOrEmpty(name) ? name : Separate(name, '-').ToLowerInvariant();
 
-    /// <summary>Convert PascalCase to UPPER_SNAKE_CASE (e.g., MyValue → MY_VALUE).</summary>
+    /// <summary>Convert PascalCase to UPPER_SNAKE_CASE (e.g., MyValue → MY_VALUE, my_Value → MY_VALUE).</summary>
     public static string ToUpperSnakeCase(string name)
+        => string.IsNullOrEmpty(name) ? name : Separate(name, '_').ToUpperInvariant();
+
+    // Put a separator before each capital that starts a word. `doubled` also puts one after an underscore, as up to 1.21.
+    private static string Separate(string name, char separator, bool doubled = false)
     {
-        if (string.IsNullOrEmpty(name)) return name;
         var sb = new StringBuilder(name.Length + 4);
         for (var i = 0; i < name.Length; i++)
         {
-            var c = name[i];
-            if (char.IsUpper(c))
-            {
-                if (i > 0 && (char.IsLower(name[i - 1]) || (i + 1 < name.Length && char.IsLower(name[i + 1]))))
-                    sb.Append('_');
-                sb.Append(c);
-            }
-            else
-            {
-                sb.Append(char.ToUpperInvariant(c));
-            }
+            var startsWord = i > 0 && char.IsUpper(name[i])
+                && (char.IsLower(name[i - 1]) || (i + 1 < name.Length && char.IsLower(name[i + 1])));
+            if (startsWord && (doubled || name[i - 1] != '_')) sb.Append(separator);
+            sb.Append(name[i]);
         }
         return sb.ToString();
     }

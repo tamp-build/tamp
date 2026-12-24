@@ -416,8 +416,8 @@ public abstract partial class TampBuild
             // Secret binding: env-var leg (TAM-78). The onResolved callback
             // emits CI-vendor masking instructions (e.g. ::add-mask:: on
             // GitHub Actions) so subsequent log lines don't leak the value.
-            // EnsureResolved (interactive prompt + future legs) runs later,
-            // just before a target that .Requires() the secret executes.
+            // The interactive prompt comes later (RequiredSecrets), when a
+            // target is reached whose .Requires() needs a missing secret.
             SecretBinder.Bind(build, Environment.GetEnvironmentVariable, RegisterSecretForCiMasking);
 
             var targets = CollectTargets(build);
@@ -672,7 +672,10 @@ public abstract partial class TampBuild
                 cacheAdvice: ResolveCacheAdvice(args, Environment.GetEnvironmentVariable),
                 captureLogs: ResolveCaptureLogs(args, Environment.GetEnvironmentVariable),
                 handleSignals: true,
-                shutdownTimeout: ResolveShutdownTimeout(args, Environment.GetEnvironmentVariable));
+                shutdownTimeout: ResolveShutdownTimeout(args, Environment.GetEnvironmentVariable))
+            {
+                RequiredSecrets = new RequiredSecrets(build, SecretPrompt.ForRun(reporterKind == ReporterKind.Json, capabilityMode)),
+            };
             return executor.Run(targetNames.ToArray()).ExitCode;
         }
         catch (InvalidOperationException ex)
