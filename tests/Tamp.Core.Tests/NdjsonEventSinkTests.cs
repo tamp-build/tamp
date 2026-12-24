@@ -66,20 +66,17 @@ public sealed class NdjsonEventSinkTests
     [Fact]
     public void TryCreate_Writes_A_Parseable_Utf8_NoBom_File()
     {
-        var path = Path.Combine(Path.GetTempPath(), $"tamp-events-{Guid.NewGuid():N}.ndjson");
-        try
-        {
-            var sink = NdjsonEventSink.TryCreate(path, TextWriter.Null);
-            Assert.NotNull(sink);
-            using (sink) { sink!.Emit(SampleEvent(BuildEventTypes.BuildStarted, 0)); }
+        using var temp = new Tamp.Tests.TempDirectory();
+        var path = temp.File("events.ndjson");
+        var sink = NdjsonEventSink.TryCreate(path, TextWriter.Null);
+        Assert.NotNull(sink);
+        using (sink) { sink!.Emit(SampleEvent(BuildEventTypes.BuildStarted, 0)); }
 
-            var bytes = File.ReadAllBytes(path);
-            Assert.False(bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF, "no UTF-8 BOM");
-            var content = Encoding.UTF8.GetString(bytes);
-            Assert.DoesNotContain("\r", content);
-            Assert.NotNull(BuildEventJson.Deserialize(content.Trim()));
-        }
-        finally { if (File.Exists(path)) File.Delete(path); }
+        var bytes = File.ReadAllBytes(path);
+        Assert.False(bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF, "no UTF-8 BOM");
+        var content = Encoding.UTF8.GetString(bytes);
+        Assert.DoesNotContain("\r", content);
+        Assert.NotNull(BuildEventJson.Deserialize(content.Trim()));
     }
 
     [Fact]
@@ -134,7 +131,8 @@ public sealed class NdjsonEventSinkTests
     [Fact]
     public void Execute_With_Events_Flag_Writes_Canonical_Ndjson_And_Keeps_Human_Console()
     {
-        var path = Path.Combine(Path.GetTempPath(), $"tamp-events-{Guid.NewGuid():N}.ndjson");
+        using var temp = new Tamp.Tests.TempDirectory();
+        var path = temp.File("events.ndjson");
         var stdout = new StringWriter();
         var prev = Console.Out;
         Console.SetOut(stdout);
@@ -162,7 +160,6 @@ public sealed class NdjsonEventSinkTests
         finally
         {
             Console.SetOut(prev);
-            if (File.Exists(path)) File.Delete(path);
         }
     }
 }

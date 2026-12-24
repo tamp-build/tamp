@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.Loader;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -90,6 +91,28 @@ internal static class InProcessBuild
         var emitted = compilation.WithAssemblyName(name).Emit(path);
         Assert.True(emitted.Success, string.Join("\n", emitted.Diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error)));
 
+        try
+        {
+            var (exit, stdout, stderr, loaded) = Load(name, path, args);
+            // Its file can't be deleted while it is loaded, and it is until nothing refers to it any more.
+            for (var i = 0; loaded.IsAlive && i < 10; i++)
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+            }
+            return (exit, stdout, stderr);
+        }
+        finally
+        {
+            try { Directory.Delete(directory, recursive: true); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* the assembly is still loaded, and in the OS temp directory */ }
+        }
+    }
+
+    // A method of its own: what it refers to in the build is out of scope when it returns.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static (int Exit, string Stdout, string Stderr, WeakReference Loaded) Load(string name, string path, string[] args)
+    {
         var context = new AssemblyLoadContext(name, isCollectible: true);
         try
         {
@@ -116,14 +139,12 @@ internal static class InProcessBuild
                     Console.SetOut(previousOut);
                     Console.SetError(previousError);
                 }
-                return (exit, stdout.ToString(), stderr.ToString());
+                return (exit, stdout.ToString(), stderr.ToString(), new WeakReference(context));
             }
         }
         finally
         {
             context.Unload();
-            try { Directory.Delete(directory, recursive: true); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* the assembly is still loaded, and in the OS temp directory */ }
         }
     }
 }

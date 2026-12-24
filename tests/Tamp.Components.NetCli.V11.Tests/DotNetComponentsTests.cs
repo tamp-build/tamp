@@ -3,6 +3,7 @@ using System.IO;
 using System.Linq;
 using Tamp;
 using Tamp.Components;
+using Tamp.Tests;
 using Xunit;
 
 namespace Tamp.Components.NetCli.V11.Tests;
@@ -12,26 +13,38 @@ namespace Tamp.Components.NetCli.V11.Tests;
 /// `dotnet` CommandPlans and thread the build's injected IHaz* values (Solution / Configuration /
 /// ArtifactsDirectory) into them. Inspects each plan directly (no process spawned).
 /// </summary>
-public sealed class DotNetComponentsTests
+public sealed class DotNetComponentsTests : IDisposable
 {
-    private static readonly Solution Sln = LoadTempSolution();
+    private readonly TempDirectory _temp = new();
 
-    private static Solution LoadTempSolution()
+    public DotNetComponentsTests()
     {
-        var path = Path.Combine(Path.GetTempPath(), $"tamp-components-{Guid.NewGuid():N}.slnx");
+        var path = _temp.File("Test.slnx");
         File.WriteAllText(path, "<Solution></Solution>");
-        return Solution.Load(AbsolutePath.Create(path));
+        Build = new NetBuild(Solution.Load(AbsolutePath.Create(path)), AbsolutePath.Create(_temp.File("artifacts")));
     }
+
+    public void Dispose() => _temp.Dispose();
 
     // A standard .NET build composed entirely from the concrete component set.
-    private sealed class NetBuild : TampBuild, IDotNetTest, IDotNetPack
+    private sealed class NetBuild(Solution solution, AbsolutePath artifacts) : TampBuild, IDotNetTest, IDotNetPack
     {
-        public Solution Solution => Sln;
+        public Solution Solution => solution;
         public Configuration Configuration => Configuration.Release;
-        public AbsolutePath ArtifactsDirectory => AbsolutePath.Create(Path.Combine(Path.GetTempPath(), "tamp-artifacts"));
+        public AbsolutePath ArtifactsDirectory => artifacts;
     }
 
-    private static readonly NetBuild Build = new();
+    private NetBuild Build { get; }
+
+    /// <summary>A solution in the temp directory itself makes that a build root to whatever runs below it (#285).</summary>
+    [Fact]
+    public void The_Solution_Is_In_A_Directory_Of_Its_Own_That_Goes_With_The_Test()
+    {
+        var directory = Path.GetDirectoryName(Build.Solution.Path.Value)!;
+        Assert.NotEqual(Path.TrimEndingDirectorySeparator(Path.GetTempPath()), directory);
+        Dispose();
+        Assert.False(Directory.Exists(directory));
+    }
 
     [Fact]
     public void RestorePlan_Is_Dotnet_Restore_On_The_Solution()
@@ -39,7 +52,7 @@ public sealed class DotNetComponentsTests
         var plan = ((IRestore)Build).RestorePlan();
         Assert.Equal("dotnet", plan.Executable);
         Assert.Contains("restore", plan.Arguments);
-        Assert.Contains(Sln.Path.Value, plan.Arguments);
+        Assert.Contains(Build.Solution.Path.Value, plan.Arguments);
     }
 
     [Fact]

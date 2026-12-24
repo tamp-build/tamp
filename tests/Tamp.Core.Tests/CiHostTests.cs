@@ -124,16 +124,14 @@ public sealed class CiHostTests
     [Fact]
     public void GitHub_SetVariable_Writes_To_GITHUB_ENV_File_When_Set()
     {
-        var envFile = Path.GetTempFileName();
-        try
-        {
-            var gh = new GitHubActionsHost(Env(("GITHUB_ENV", envFile)), new StringWriter());
-            gh.SetVariable("MY_VAR", "hello");
-            var content = File.ReadAllText(envFile);
-            Assert.Contains("MY_VAR<<", content);
-            Assert.Contains("hello", content);
-        }
-        finally { File.Delete(envFile); }
+        using var temp = new Tamp.Tests.TempDirectory();
+        var envFile = temp.File("env");
+        File.WriteAllText(envFile, "");
+        var gh = new GitHubActionsHost(Env(("GITHUB_ENV", envFile)), new StringWriter());
+        gh.SetVariable("MY_VAR", "hello");
+        var content = File.ReadAllText(envFile);
+        Assert.Contains("MY_VAR<<", content);
+        Assert.Contains("hello", content);
     }
 
     [Fact]
@@ -148,14 +146,12 @@ public sealed class CiHostTests
     [Fact]
     public void GitHub_AppendStepSummary_Writes_To_Summary_File()
     {
-        var summaryFile = Path.GetTempFileName();
-        try
-        {
-            var gh = new GitHubActionsHost(Env(("GITHUB_STEP_SUMMARY", summaryFile)));
-            gh.AppendStepSummary("# Heading");
-            Assert.Contains("# Heading", File.ReadAllText(summaryFile));
-        }
-        finally { File.Delete(summaryFile); }
+        using var temp = new Tamp.Tests.TempDirectory();
+        var summaryFile = temp.File("summary.md");
+        File.WriteAllText(summaryFile, "");
+        var gh = new GitHubActionsHost(Env(("GITHUB_STEP_SUMMARY", summaryFile)));
+        gh.AppendStepSummary("# Heading");
+        Assert.Contains("# Heading", File.ReadAllText(summaryFile));
     }
 
     [Fact]

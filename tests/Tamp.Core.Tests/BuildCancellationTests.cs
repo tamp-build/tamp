@@ -234,26 +234,20 @@ public sealed class BuildCancellationTests
     [Fact]
     public void Imperative_ProcessRunner_Kills_The_Tree_And_Refuses_To_Start_Anything_New()
     {
-        ImperativeBuild.GrandchildPidFile = Path.Combine(Path.GetTempPath(), $"tamp-cancel-{Guid.NewGuid():N}.pid");
+        using var temp = new Tamp.Tests.TempDirectory();
+        ImperativeBuild.GrandchildPidFile = temp.File("grandchild.pid");
         ImperativeBuild.SecondPlanStarted = false;
-        try
-        {
-            var (result, events, _) = Run(new ImperativeBuild(), nameof(ImperativeBuild.Run));
-            Assert.Equal(130, result.ExitCode);
-            Assert.Equal(BuildEventStatus.Cancelled, Finished(events, nameof(ImperativeBuild.Run)).Status);
-            Assert.False(ImperativeBuild.SecondPlanStarted);
-            // The imperative dispatch is still visible on the stream (#66), with its exit.
-            Assert.Single(events, e => e.Type == BuildEventTypes.ToolExited);
+        var (result, events, _) = Run(new ImperativeBuild(), nameof(ImperativeBuild.Run));
+        Assert.Equal(130, result.ExitCode);
+        Assert.Equal(BuildEventStatus.Cancelled, Finished(events, nameof(ImperativeBuild.Run)).Status);
+        Assert.False(ImperativeBuild.SecondPlanStarted);
+        // The imperative dispatch is still visible on the stream (#66), with its exit.
+        Assert.Single(events, e => e.Type == BuildEventTypes.ToolExited);
 
-            if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
-            {
-                var grandchild = int.Parse(File.ReadAllText(ImperativeBuild.GrandchildPidFile).Trim(), System.Globalization.CultureInfo.InvariantCulture);
-                Assert.True(WaitUntil(() => !IsRunning(grandchild), TimeSpan.FromSeconds(5)), "the tool's own child must be killed too");
-            }
-        }
-        finally
+        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
         {
-            File.Delete(ImperativeBuild.GrandchildPidFile);
+            var grandchild = int.Parse(File.ReadAllText(ImperativeBuild.GrandchildPidFile).Trim(), System.Globalization.CultureInfo.InvariantCulture);
+            Assert.True(WaitUntil(() => !IsRunning(grandchild), TimeSpan.FromSeconds(5)), "the tool's own child must be killed too");
         }
     }
 
