@@ -194,8 +194,13 @@ async Task<int> IngestAsync()
     // exemption policy.
     Guid? sbomSnapshotId = null;
     var sbomComponents = 0;
-    var sbomPath = Path.Combine(evidence, "sbom.cdx.json");
-    if (File.Exists(sbomPath))
+    // An SBOM without components is a failed SBOM step. Posting it would record a build with no dependencies,
+    // and the CVE lane below would then have a snapshot to record "0 CVEs" for (tamp#291).
+    var sbomPath = Path.Combine(evidence, SbomFileEvidence.SbomFile);
+    var (sbomState, sbomDetail) = SbomFileEvidence.Read(evidence);
+    if (sbomState == SbomState.Missing) await Console.Error.WriteLineAsync($"SBOM     ⚠ {sbomDetail}");
+    else if (sbomState == SbomState.Incomplete) { await Console.Error.WriteLineAsync($"SBOM     ✗ {sbomDetail}: not recording it"); errors++; }
+    else
         try
         {
             var (sbomToLoad, licResolved) = ResolveLicenses(sbomPath);
@@ -219,11 +224,14 @@ async Task<int> IngestAsync()
             else await Console.Error.WriteLineAsync($"SBOM-ENR ⚠ {ec} {Trunc(er)}");
         }
         catch (Exception ex) { await Console.Error.WriteLineAsync($"SBOM     ✗ {Trunc(ex.Message)}"); errors++; }
-    else await Console.Error.WriteLineAsync($"SBOM     ⚠ missing {sbomPath}");
 
-    // 2) SAST (opengrep SARIF)
-    var sastPath = Path.Combine(evidence, "opengrep.sarif");
-    if (File.Exists(sastPath))
+    // 2) SAST (opengrep SARIF). A failed opengrep can leave a report that looks clean, so only one that shows
+    // a finished scan is posted (tamp#291).
+    var sastPath = Path.Combine(evidence, SastEvidence.ReportFile);
+    var (sastState, sastDetail) = SastEvidence.Read(evidence);
+    if (sastState == SastScanState.Missing) await Console.Error.WriteLineAsync($"SAST     ⚠ {sastDetail}, nothing posted");
+    else if (sastState == SastScanState.Incomplete) { await Console.Error.WriteLineAsync($"SAST     ✗ {Trunc(sastDetail)}: not recording a SAST scan"); errors++; }
+    else
         try
         {
             var sarif = await SarifReader.LoadFromFileAsync(AbsolutePath.Create(sastPath));
@@ -232,7 +240,6 @@ async Task<int> IngestAsync()
             receipts.Add(Receipt(ScannerKind.OpenGrep, "opengrep", "1.x", r.FindingsInserted));
         }
         catch (Exception ex) { await Console.Error.WriteLineAsync($"SAST     ✗ {Trunc(ex.Message)}"); errors++; }
-    else await Console.Error.WriteLineAsync($"SAST     ⚠ missing {sastPath}");
 
     // 3) Secrets (trufflehog). Only a scan that completed and found no verified secret may be recorded as
     // "scanned clean": the empty findings batch and the receipt are what findings reads as clean. Without

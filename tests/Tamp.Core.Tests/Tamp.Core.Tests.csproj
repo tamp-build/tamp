@@ -23,6 +23,8 @@
   <ItemGroup>
     <Compile Include="..\..\tools\findings-ingest\SecretsEvidence.cs" Link="SecretsEvidence.cs" />
     <Compile Include="..\..\tools\findings-ingest\GrypeEvidence.cs" Link="GrypeEvidence.cs" />
+    <Compile Include="..\..\tools\findings-ingest\SastEvidence.cs" Link="SastEvidence.cs" />
+    <Compile Include="..\..\tools\findings-ingest\SbomFileEvidence.cs" Link="SbomFileEvidence.cs" />
   </ItemGroup>
 
 </Project>

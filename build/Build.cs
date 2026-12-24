@@ -218,13 +218,16 @@ class Build : SecurityPipelineBuild
     // tamp-findings. These targets drive those three tools through the Tamp
     // satellite wrappers (Tamp.CycloneDx.V6 / Tamp.OpenGrep / Tamp.Grype) instead
     // of inline curl+bash, writing the exact filenames tools/findings-ingest reads
-    // from EvidenceDir. Acquisition (download + checksum-verify) stays in the
-    // workflow, which then puts the binaries on PATH. trufflehog is deliberately
+    // from EvidenceDir. Acquisition (download + checksum-verify) stays in
+    // .github/scripts/cve-scan.sh and sast-scan.sh, which put the binary on PATH, run
+    // the target with a temporary EvidenceDir, and keep its report only if the scan
+    // completed. trufflehog is deliberately
     // NOT here — it streams JSON to stdout (no file-output flag), which the
     // CommandPlan model can't express; it stays inline in the workflow.
 
     AbsolutePath EvidenceSbomFile => EvidenceDir / "sbom.cdx.json";
     AbsolutePath EvidenceSastFile => EvidenceDir / "opengrep.sarif";
+    AbsolutePath EvidenceSastFileList => EvidenceDir / "opengrep.json";
     AbsolutePath EvidenceScaFile => EvidenceDir / "grype.json";
 
     Target EvidenceSbom => _ => _
@@ -241,22 +244,25 @@ class Build : SecurityPipelineBuild
         });
 
     Target EvidenceSast => _ => _
-        .Description("Nightly evidence: OpenGrep SAST via Tamp.OpenGrep → EvidenceDir/opengrep.sarif.")
+        .Description("Nightly evidence: OpenGrep SAST via Tamp.OpenGrep → EvidenceDir/opengrep.sarif, and opengrep.json with the files it scanned.")
         .Executes(() =>
         {
             EvidenceDir.CreateDirectory();
-            return OpenGrep.Scan(s => s
+            // Not quiet: with --quiet opengrep 1.30.0 prints nothing at all when it fails, not even why.
+            var plan = OpenGrep.Scan(s => s
                 .AddConfig("auto")
                 .AddTarget(".")
                 .SetOutputFile(EvidenceSastFile.Value)
-                .SetQuiet(true)
                 .SetWorkingDirectory(RootDirectory));
+            // Only the JSON report lists the scanned files, and sast-scan.sh needs them to tell a clean scan
+            // from one that scanned nothing (tamp#291). The wrapper has no setting for a second report.
+            return plan with { Arguments = [.. plan.Arguments, $"--json-output={EvidenceSastFileList.Value}"] };
         });
 
     // No DependsOn(EvidenceSbom): the workflow runs the SBOM step first, so the file already
     // exists. Re-generating it here would run CycloneDX twice per nightly for no benefit.
-    // OnlyWhen(grype present): self-skips (not fails) if grype isn't on PATH — the SCA workflow
-    // step is best-effort, matching the prior inline "grype download/verify failed — skipping SCA".
+    // OnlyWhen(grype present): self-skips (not fails) if grype isn't on PATH. In the nightly, cve-scan.sh
+    // then finds no report and fails the step.
     Target EvidenceSca => _ => _
         .Description("Nightly evidence: grype SCA against the SBOM via Tamp.Grype → EvidenceDir/grype.json.")
         .OnlyWhen(() => GrypeTool is not null)
