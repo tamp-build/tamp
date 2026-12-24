@@ -133,7 +133,9 @@ security pipeline uses it for `osv-scanner`, which exits `1` when it finds vulne
 `tamp` handles interrupts itself, so an interrupted build stops in an orderly way and says so on the stream:
 
 1. **The first signal cancels the build.** `TampBuild.BuildCancellation` is cancelled. `ProcessRunner` kills the
-   running tool's whole process tree (its own children too), and starts nothing new.
+   running tool's whole process tree (its own children too), and starts nothing new. A process the tool started
+   and detached can be out of reach of the kill. The build does not wait for it: if the tool's output is still
+   open 2 s after the kill, the build goes on and says so in the log (`its output is still open`).
 2. **The running target finishes `cancelled`**, with `reason: "signal: SIGINT"` (no remedy, no failure handlers:
    nothing failed). Targets after it are `not_run` (`build cancelled (signal: SIGINT)`).
 3. **Cleanup targets still run.** `AssuredAfterFailure` targets run as they do after a failure, but with a

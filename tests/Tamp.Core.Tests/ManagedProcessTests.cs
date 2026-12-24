@@ -292,6 +292,41 @@ public sealed class ManagedProcessTests
         Assert.Equal(ServiceStopReason.Signal, ((ServiceStoppedPayload)OnSpan(events, BuildEventTypes.ServiceStopped).Single().Payload).Reason);
     }
 
+    // #295: the service's root process exits by itself and leaves a child that holds its output open for 20s. The exit
+    // is still being recorded (it waits for the output) when the interrupt arrives, on another thread.
+    [Fact]
+    public void An_Interrupt_Is_Not_Held_Up_By_What_An_Exited_Service_Left_Behind()
+    {
+        ManagedProcess? service = null;
+        LambdaBuild.Body = async ct =>
+        {
+            service = await ManagedProcess.StartAsync(
+                Shell("echo ready; sleep 20 & sleep 2", "echo ready & start /b ping -n 21 127.0.0.1 & ping -n 3 127.0.0.1 >nul"), Options(SaysReady()), ct);
+            Assert.True(BuildCancellationTests.WaitUntil(() => service.IsStopping, TimeSpan.FromSeconds(30)), "the root should have exited by itself");
+            BuildCancellationTests.Interrupt();
+            await Task.Delay(Timeout.Infinite, ct);
+        };
+        LambdaBuild.Second = _ => Task.CompletedTask;
+        var (result, events, forced) = BuildCancellationTests.Run(new LambdaBuild(), nameof(LambdaBuild.Next));
+
+        Assert.Empty(forced); // the interrupt used to block until the grace period had run out
+        Assert.Equal(130, result.ExitCode);
+        Assert.Equal(ServiceStopReason.Exited, ((ServiceStoppedPayload)OnSpan(events, BuildEventTypes.ServiceStopped).Single().Payload).Reason);
+        Assert.Equal(0, service!.ExitCode);
+    }
+
+    [Fact]
+    public async Task Exiting_Before_Ready_Is_Reported_While_A_Child_Still_Holds_The_Output()
+    {
+        var start = Task.Run(() => ManagedProcess.StartAsync(
+            Shell("sleep 30 & echo boom; exit 3", "start /b ping -n 31 127.0.0.1 & echo boom & exit 3"),
+            Options(Readiness.When(_ => Task.FromResult(false), "never"))));
+        // The child ends after 30s. The bound only has to tell "at the exit" from "at the child's end".
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => start.WaitAsync(TimeSpan.FromSeconds(25)));
+        Assert.Contains("exited with code 3", ex.Message, StringComparison.Ordinal);
+        Assert.Contains("boom", ex.Message, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void A_Service_Can_Serve_Later_Targets_And_Is_Stopped_When_The_Build_Ends()
     {

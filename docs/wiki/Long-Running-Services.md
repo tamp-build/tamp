@@ -111,7 +111,9 @@ never ran, and the exit code was whatever the shell made of it. Now the build ha
 - `TampBuild.BuildCancellation` is cancelled. It is also the `ct` passed to the
   `Executes(async ct => …)` overloads — which is why the example above threads it into
   `StartAsync` and `RunSmokeTests`.
-- `ProcessRunner` **kills the running tool's whole process tree** and starts nothing new.
+- `ProcessRunner` **kills the running tool's whole process tree** and starts nothing new. A process the tool
+  started and detached can be out of reach. The build doesn't wait for it: the log then says that the tool's
+  `output is still open`, and that process may need stopping by hand.
 - Every `ManagedProcess` is stopped with reason `signal`.
 - The running target finishes with status **`cancelled`** (`reason: "signal: SIGINT"`). It gets **no
   failure handlers and no remedy** — it did not fail, it was stopped.

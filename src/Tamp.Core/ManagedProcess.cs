@@ -85,6 +85,9 @@ public sealed class ManagedProcess : IAsyncDisposable, IDisposable
     private readonly ManagedProcessOptions _options;
     private readonly CommandPlan _plan;
     private readonly Process _process;
+    private readonly ChildOutput _childOutput;
+    // Completes when a stop is asked for, so an exit already being recorded stops waiting for more output.
+    private readonly TaskCompletionSource _stopRequested = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly CapturedEventScope? _events;
     private readonly string? _span;
     private readonly long _startTimestamp;
@@ -124,8 +127,7 @@ public sealed class ManagedProcess : IAsyncDisposable, IDisposable
         foreach (var (k, v) in plan.Environment) psi.Environment[k] = v;
 
         _process = new Process { StartInfo = psi, EnableRaisingEvents = true };
-        _process.OutputDataReceived += (_, e) => { if (e.Data is not null) OnLine(e.Data); };
-        _process.ErrorDataReceived += (_, e) => { if (e.Data is not null) OnLine(e.Data); };
+        _childOutput = new ChildOutput(_process, OnLine, OnLine);
         _process.Exited += (_, _) => OnExited();
 
         _span = _events?.ToolInvoked(plan);
@@ -274,7 +276,8 @@ public sealed class ManagedProcess : IAsyncDisposable, IDisposable
 
     private InvalidOperationException ExitedBeforeReady()
     {
-        try { _process.WaitForExit(); } catch (InvalidOperationException) { }
+        // For the tail. Bounded: a process it left behind can hold the output open for as long as it lives (#295).
+        _childOutput.WaitForEnd(ChildOutput.AfterKill, CancellationToken.None);
         return new InvalidOperationException($"{_options.Kind} exited with code {ExitCodeText()} before it was ready.{TailText()}");
     }
 
@@ -290,6 +293,7 @@ public sealed class ManagedProcess : IAsyncDisposable, IDisposable
     /// <summary>Stop with <paramref name="reason"/>. Idempotent; a concurrent caller waits for the first stop to finish.</summary>
     internal void Stop(string reason)
     {
+        _stopRequested.TrySetResult();
         if (Interlocked.Exchange(ref _stopping, 1) == 1)
         {
             // Wait for the first stop to finish. Deliberately not cancellable: stops happen exactly when the build is
@@ -307,14 +311,13 @@ public sealed class ManagedProcess : IAsyncDisposable, IDisposable
                     _ = SendTerm(Pid);
                     _process.WaitForExit(Bound(grace));
                 }
-                ChildProcesses.KillTree(_process);
-                _process.WaitForExit(Bound(_options.ShutdownTimeout));
             }
+            KillTree(); // even if it has exited: it may have left children behind
         }
         catch (InvalidOperationException) { }
         finally
         {
-            Finish(reason);
+            Finish(reason); // waits for the exit
         }
     }
 
@@ -324,6 +327,7 @@ public sealed class ManagedProcess : IAsyncDisposable, IDisposable
     /// </summary>
     internal async Task StopAsync(string reason)
     {
+        _stopRequested.TrySetResult();
         if (Interlocked.Exchange(ref _stopping, 1) == 1)
         {
             // Deliberately not cancellable, as in Stop.
@@ -341,8 +345,8 @@ public sealed class ManagedProcess : IAsyncDisposable, IDisposable
                     _ = SendTerm(Pid);
                     await WaitForProcessExitAsync(grace).ConfigureAwait(false);
                 }
-                ChildProcesses.KillTree(_process);
             }
+            KillTree();
         }
         catch (InvalidOperationException) { }
         finally
@@ -355,17 +359,26 @@ public sealed class ManagedProcess : IAsyncDisposable, IDisposable
     private TimeSpan StopWaitBound() =>
         _options.ShutdownTimeout + (_options.GracefulStopTimeout ?? TimeSpan.Zero) + TimeSpan.FromSeconds(5);
 
-    // Process.WaitForExitAsync also waits for the redirected output to drain. False on timeout.
+    private void KillTree()
+    {
+        if (_interrupt is { } interrupt) interrupt.Kill(_process);
+        else ChildProcesses.KillTree(_process);
+    }
+
+    // Wait for the process, then a moment for the rest of its output. False if it is still running at the timeout.
+    // Not Process.WaitForExitAsync: that waits for the end of the output as well, which a process left behind can
+    // hold off for the whole timeout (#295).
     private async Task<bool> WaitForProcessExitAsync(TimeSpan timeout)
     {
-        using var cts = new CancellationTokenSource(timeout);
-        try
+        var clock = Stopwatch.StartNew();
+        while (!SafeHasExited())
         {
-            await _process.WaitForExitAsync(cts.Token).ConfigureAwait(false);
-            return true;
+            if (clock.Elapsed >= timeout) return false;
+            // Not the build's token: stops happen exactly when the build is being cancelled.
+            await Task.Delay(20, CancellationToken.None).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) { return false; }
-        catch (InvalidOperationException) { return true; }
+        await _childOutput.WaitForEndAsync(ChildOutput.AfterKill).ConfigureAwait(false);
+        return true;
     }
 
     // The process exited on its own (not because we stopped it).
@@ -387,7 +400,13 @@ public sealed class ManagedProcess : IAsyncDisposable, IDisposable
         try
         {
             exited = _process.WaitForExit(Bound(_options.ShutdownTimeout));
-            if (exited) _process.WaitForExit(); // flush the output readers
+            // All of the output, until somebody asks for a stop. Then kill what the process left behind and give the
+            // rest a moment: waiting longer would hold up the build's cancellation (#295).
+            if (exited && !_childOutput.WaitForEndUnless(_stopRequested.Task))
+            {
+                KillTree();
+                _childOutput.WaitForEnd(ChildOutput.AfterKill, CancellationToken.None);
+            }
         }
         catch (InvalidOperationException) { exited = true; }
         RecordStop(reason, exited);
@@ -420,10 +439,13 @@ public sealed class ManagedProcess : IAsyncDisposable, IDisposable
         }
         finally
         {
-            _onBuildCancelled.Dispose();
+            // Not Dispose, which waits for a callback in progress: that callback is Stop, and it waits for this method
+            // when the stop being recorded is another thread's (#295).
+            _onBuildCancelled.Unregister();
             _registration?.Dispose();
             _childTracking?.Dispose();
             _options.Readiness?.Dispose();
+            _childOutput.Abandon();
             _process.Dispose();
             _finished.Set();
             _exited.TrySetResult();

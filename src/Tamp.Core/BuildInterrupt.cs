@@ -118,6 +118,15 @@ internal sealed class BuildInterrupt : IDisposable
     /// <summary>Track a child process of this run, so a forced exit kills its tree. Dispose when it has exited.</summary>
     internal IDisposable TrackChild(Process process) => _children.Track(process);
 
+    /// <summary>Kill a child's process tree, and say so in the log if that failed: the child may still be running.</summary>
+    internal void Kill(Process process)
+    {
+        if (ChildProcesses.KillTree(process) is { } failure) Note(failure);
+    }
+
+    /// <summary>Write one line to the interrupt's log.</summary>
+    internal void Note(string message) => WriteLine($"tamp: {message}");
+
     /// <summary>Make this the interrupt for the current flow; dispose to restore the previous one.</summary>
     internal IDisposable Activate()
     {
@@ -176,7 +185,7 @@ internal sealed class BuildInterrupt : IDisposable
     {
         if (Interlocked.Exchange(ref _forced, 1) == 1) return;
         WriteLine($"tamp: forcing exit: {why}.");
-        _children.KillAll();
+        foreach (var failure in _children.KillAll()) Note(failure);
         try { _onForcedExit?.Invoke(Reason, ExitCode); }
         catch (Exception ex) { WriteLine($"tamp: could not record the forced exit: {ex.Message}"); }
         try { _log.Flush(); } catch (ObjectDisposedException) { }
@@ -242,21 +251,42 @@ internal sealed class ChildProcesses
         return new Untrack(_all, process);
     }
 
-    internal void KillAll()
-    {
-        foreach (var p in _all.Keys) KillTree(p);
-    }
+    /// <summary>Kill every tracked tree. One that fails doesn't stop the rest; returns what failed.</summary>
+    internal IReadOnlyList<string> KillAll(Action<Process>? kill = null) =>
+        _all.Keys.Select(p => KillTree(p, kill)).OfType<string>().ToList();
 
-    internal static void KillTree(Process process)
+    /// <summary>
+    /// Kill <paramref name="process"/> and its descendants. Null if that worked or there was nothing left to kill,
+    /// else what went wrong. Never throws for a kill that failed: the callers are shutting down and must go on.
+    /// </summary>
+    /// <remarks>
+    /// Also worth calling when the process itself has exited (#295). On Windows its children can still be found by
+    /// their parent's id, which can't be reused while we hold the handle. On Unix they have a new parent by then, and
+    /// the runtime does nothing. A process whose parent, other than <paramref name="process"/>, has exited is out of
+    /// reach on either.
+    /// </remarks>
+    /// <param name="process">The root of the tree.</param>
+    /// <param name="kill">Test seam: replaces <see cref="Process.Kill(bool)"/>.</param>
+    internal static string? KillTree(Process process, Action<Process>? kill = null)
     {
         try
         {
-            if (!process.HasExited) process.Kill(entireProcessTree: true);
+            if (kill is not null) kill(process);
+            else process.Kill(entireProcessTree: true);
+            return null;
         }
-        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
+        catch (InvalidOperationException) { return null; } // no longer associated with a process
+        // AggregateException: some of the descendants could not be killed.
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or NotSupportedException or AggregateException)
         {
-            // Already exited, or not ours to kill.
+            return $"could not stop all of the process tree of pid {PidOf(process)}: {ex.Message}";
         }
+    }
+
+    private static string PidOf(Process process)
+    {
+        try { return process.Id.ToString(System.Globalization.CultureInfo.InvariantCulture); }
+        catch (InvalidOperationException) { return "unknown"; }
     }
 
     private sealed class Untrack : IDisposable

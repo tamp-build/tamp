@@ -36,7 +36,6 @@ public static class ProcessRunner
         if (plan is null) throw new ArgumentNullException(nameof(plan));
 
         var lines = new List<OutputLine>();
-        var lockObj = new object();
 
         var psi = new ProcessStartInfo
         {
@@ -54,29 +53,21 @@ public static class ProcessRunner
             psi.Environment[k] = v;
 
         using var process = new Process { StartInfo = psi };
-        process.OutputDataReceived += (_, e) =>
-        {
-            if (e.Data is null) return;
-            lock (lockObj) lines.Add(new OutputLine(OutputType.Stdout, e.Data));
-            alsoStdout?.WriteLine(e.Data);
-        };
-        process.ErrorDataReceived += (_, e) =>
-        {
-            if (e.Data is null) return;
-            lock (lockObj) lines.Add(new OutputLine(OutputType.Stderr, e.Data));
-            alsoStderr?.WriteLine(e.Data);
-        };
+        var output = new ChildOutput(process,
+            line =>
+            {
+                lines.Add(new OutputLine(OutputType.Stdout, line));
+                alsoStdout?.WriteLine(line);
+            },
+            line =>
+            {
+                lines.Add(new OutputLine(OutputType.Stderr, line));
+                alsoStderr?.WriteLine(line);
+            });
         var cancellation = BuildInterrupt.CurrentToken;
         cancellation.ThrowIfCancellationRequested();
         process.Start();
-        using (BuildInterrupt.Active?.TrackChild(process))
-        using (cancellation.Register(() => ChildProcesses.KillTree(process)))
-        {
-            process.BeginOutputReadLine();
-            process.BeginErrorReadLine();
-            WriteStandardInput(process, plan);
-            process.WaitForExit();
-        }
+        RunToExit(process, plan, output, cancellation);
         ThrowIfStoppedByCancellation(plan, cancellation, process.ExitCode);
         return new CaptureResult(process.ExitCode, lines);
     }
@@ -133,21 +124,19 @@ public static class ProcessRunner
         // BeginErrorReadLine) and typically write to the SAME sink (the executor
         // passes one CapturingTextWriter as both). Those writers are single-threaded
         // by contract, and one of them is the secret-redaction writer — so serialize
-        // the two handlers here. Per-line, so a secret can't be split across
+        // the two handlers (ChildOutput does). Per-line, so a secret can't be split across
         // interleaved concurrent writes (TAM/#31).
-        var ioLock = new object();
-        process.OutputDataReceived += (_, e) =>
-        {
-            if (e.Data is null) return;
-            System.Threading.Interlocked.Add(ref stdoutBytes, System.Text.Encoding.UTF8.GetByteCount(e.Data) + System.Environment.NewLine.Length);
-            lock (ioLock) stdoutSink.WriteLine(e.Data);
-        };
-        process.ErrorDataReceived += (_, e) =>
-        {
-            if (e.Data is null) return;
-            System.Threading.Interlocked.Add(ref stderrBytes, System.Text.Encoding.UTF8.GetByteCount(e.Data) + System.Environment.NewLine.Length);
-            lock (ioLock) stderrSink.WriteLine(e.Data);
-        };
+        var output = new ChildOutput(process,
+            line =>
+            {
+                System.Threading.Interlocked.Add(ref stdoutBytes, System.Text.Encoding.UTF8.GetByteCount(line) + System.Environment.NewLine.Length);
+                stdoutSink.WriteLine(line);
+            },
+            line =>
+            {
+                System.Threading.Interlocked.Add(ref stderrBytes, System.Text.Encoding.UTF8.GetByteCount(line) + System.Environment.NewLine.Length);
+                stderrSink.WriteLine(line);
+            });
         // #66: announce on the canonical event stream (tool.invoked + secret.access.requested,
         // sharing one command span parented to the current target). No-op when no build scope is
         // active (standalone use) or when the executor's own declarative loop is the caller (it
@@ -159,16 +148,7 @@ public static class ProcessRunner
         var cmdEventSpanId = BuildEvents.ToolInvoked(plan);
 
         process.Start();
-        // #125: on cancellation kill the whole tree (a tool's own children included); a forced exit kills
-        // whatever is still tracked.
-        using (BuildInterrupt.Active?.TrackChild(process))
-        using (cancellation.Register(() => ChildProcesses.KillTree(process)))
-        {
-            process.BeginOutputReadLine();
-            process.BeginErrorReadLine();
-            WriteStandardInput(process, plan);
-            process.WaitForExit();
-        }
+        RunToExit(process, plan, output, cancellation);
 
         // After-exit child-process tags. Reading these requires the Process object
         // to still hold the handle — safe here because we haven't disposed yet.
@@ -226,6 +206,32 @@ public static class ProcessRunner
 
         ThrowIfStoppedByCancellation(plan, cancellation, process.ExitCode);
         return process.ExitCode;
+    }
+
+    // Wait for the process, then for the end of its output. #125: on cancellation kill the whole tree (a tool's own
+    // children included); a forced exit kills whatever is still tracked.
+    private static void RunToExit(Process process, CommandPlan plan, ChildOutput output, CancellationToken cancellation)
+    {
+        var interrupt = BuildInterrupt.Active;
+        using var tracking = interrupt?.TrackChild(process);
+        using var killOnCancel = cancellation.Register(() => interrupt?.Kill(process));
+        process.BeginOutputReadLine();
+        process.BeginErrorReadLine();
+        WriteStandardInput(process, plan);
+
+        // With a timeout, WaitForExit waits for the process only, not for its output. int.MaxValue ms is 24 days.
+        while (!process.WaitForExit(int.MaxValue)) { }
+
+        // Not cancelled: wait for all of the output, however long another holder keeps it open.
+        if (output.WaitForEnd(Timeout.InfiniteTimeSpan, cancellation)) return;
+
+        // #295: cancelled. Let a kill in progress finish, and kill once more now that the process is gone: it may
+        // have been starting a child just as it died. Then don't wait on a process the kill can't reach.
+        killOnCancel.Dispose();
+        interrupt?.Kill(process);
+        if (output.WaitForEnd(ChildOutput.AfterKill, CancellationToken.None)) return; // already cancelled
+        output.Abandon();
+        interrupt?.Note($"{plan.Executable} (pid {process.Id}) was stopped, but its output is still open {ChildOutput.AfterKill.TotalSeconds:0.#}s later. A process it started may still be running.");
     }
 
     private static void WriteStandardInput(Process process, CommandPlan plan)
