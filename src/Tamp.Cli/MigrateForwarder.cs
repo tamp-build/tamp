@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Reflection;
-using System.Text;
 
 namespace Tamp.Cli;
 
@@ -78,7 +77,11 @@ internal static class MigrateForwarder
             : MigrateRun.NotStarted(Mcp.BuildProjectInvoker.DotnetNotFound);
 
     /// <summary><see cref="Capture"/> for a given executable and its whole argument list.</summary>
-    internal static MigrateRun CaptureProcess(string executable, IReadOnlyList<string> arguments, TimeSpan timeout)
+    internal static MigrateRun CaptureProcess(string executable, IReadOnlyList<string> arguments, TimeSpan timeout) =>
+        CaptureProcess(executable, arguments, timeout, ProcessOutput.AfterTheEnd, stream => stream);
+
+    /// <summary>The same with <paramref name="afterTheEnd"/> as the wait for the rest of the output, and each stream read <paramref name="through"/> something else (tests).</summary>
+    internal static MigrateRun CaptureProcess(string executable, IReadOnlyList<string> arguments, TimeSpan timeout, TimeSpan afterTheEnd, Func<TextReader, TextReader> through)
     {
         var psi = new ProcessStartInfo(executable)
         {
@@ -95,40 +98,19 @@ internal static class MigrateForwarder
             using var process = Process.Start(psi);
             if (process is null) return MigrateRun.NotStarted($"failed to start {Path.GetFileName(executable)}.");
             process.StandardInput.Close();
-            var stdout = new StringBuilder();
-            var stderr = new StringBuilder();
-            Task[] readers = [Pump(process.StandardOutput, stdout), Pump(process.StandardError, stderr)];
+            var output = new ProcessOutput(through(process.StandardOutput), through(process.StandardError));
             var timedOut = !process.WaitForExit(timeout);
             if (timedOut)
             {
                 try { process.Kill(entireProcessTree: true); }
                 catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException) { /* it ended on its own */ }
             }
-            // Normally both streams end with the process. A process it left behind can hold a pipe open, and then
-            // what has been read by now is all there is to wait for.
-            Task.WaitAll(readers, TimeSpan.FromSeconds(30));
-            return new MigrateRun(timedOut ? -1 : process.ExitCode, Text(stdout), Text(stderr)) { TimedOut = timedOut };
+            var complete = output.WaitForEnd(afterTheEnd);
+            return new MigrateRun(timedOut ? -1 : process.ExitCode, output.Stdout, output.Stderr) { TimedOut = timedOut, OutputIncomplete = !complete };
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or IOException)
         {
             return MigrateRun.NotStarted($"couldn't run {Path.GetFileName(executable)}: {ex.Message}");
-        }
-
-        static string Text(StringBuilder read)
-        {
-            lock (read) return read.ToString();
-        }
-
-        static async Task Pump(StreamReader from, StringBuilder into)
-        {
-            var buffer = new char[4096];
-            try
-            {
-                int n;
-                while ((n = await from.ReadAsync(buffer).ConfigureAwait(false)) > 0)
-                    lock (into) into.Append(buffer, 0, n);
-            }
-            catch (Exception ex) when (ex is IOException or ObjectDisposedException or OperationCanceledException) { /* the process is gone and so is its pipe */ }
         }
     }
 
@@ -160,12 +142,22 @@ internal static class MigrateForwarder
 
 /// <summary>What a captured <c>tamp migrate</c> run did (<see cref="MigrateForwarder.Capture"/>).</summary>
 /// <param name="ExitCode">The process's exit code; meaningless when it timed out or never started.</param>
-/// <param name="Stdout">Everything it wrote to standard output.</param>
-/// <param name="Stderr">Everything it wrote to standard error.</param>
+/// <param name="Stdout">Everything it wrote to standard output, unless <see cref="OutputIncomplete"/>.</param>
+/// <param name="Stderr">Everything it wrote to standard error, unless <see cref="OutputIncomplete"/>.</param>
 internal sealed record MigrateRun(int ExitCode, string Stdout, string Stderr)
 {
     /// <summary>It ran past its time limit and was stopped.</summary>
     public bool TimedOut { get; init; }
+
+    /// <summary>
+    /// Its output was not read to the end: what is here is only the part that was, possibly nothing. Whoever asked the
+    /// process a question has no answer, whatever the exit code.
+    /// </summary>
+    public bool OutputIncomplete { get; init; }
+
+    /// <summary>What to say about <see cref="OutputIncomplete"/>.</summary>
+    internal static string IncompleteOutput =>
+        $"its output could not be read to the end within {ProcessOutput.AfterTheEnd.TotalSeconds:0} seconds after it ended. A process it started may still be running and hold the output open.";
 
     /// <summary>Why the process could not be started at all; null when it was.</summary>
     public string? StartFailure { get; init; }

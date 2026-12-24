@@ -82,7 +82,7 @@ public sealed class InterruptedBuild : IDisposable
 
         using var compile = new Run(StartInfo("dotnet", ["build", build, "--nologo"]));
         var code = compile.WaitForEnd();
-        Assert.True(code == 0, $"The build project of the test did not compile (exit code {code}):\n{compile.Output}");
+        Assert.True(code == 0, $"The build project of the test did not compile: {compile.Report}");
     }
 
     /// <summary>The tamp command as this test project has it, asked for the cleanup target (and so for the hanging one).</summary>
@@ -152,25 +152,38 @@ public sealed class InterruptedBuild : IDisposable
     internal sealed class Run : IDisposable
     {
         private readonly Process _process;
-        private readonly StringBuilder _output = new();
+        private readonly StringBuilder _output = new(); // both streams, a line at a time as they come
+        private readonly Stopwatch _clock = Stopwatch.StartNew();
+        private readonly Thread[] _readers;
 
         public Run(ProcessStartInfo start)
         {
             _process = new Process { StartInfo = start };
-            _process.OutputDataReceived += Add;
-            _process.ErrorDataReceived += Add;
             _process.Start();
-            _process.BeginOutputReadLine();
-            _process.BeginErrorReadLine();
+            // Not BeginOutputReadLine: it needs the thread pool, and on Windows holds a thread of it per stream (#319).
+            _readers = [Read(_process.StandardOutput), Read(_process.StandardError)];
         }
 
         public int Pid => _process.Id;
 
         public string Output { get { lock (_output) return _output.ToString(); } }
 
-        private void Add(object sender, DataReceivedEventArgs line)
+        /// <summary>What a failed assertion prints.</summary>
+        public string Report => ProcessReport.Of(_process.HasExited ? _process.ExitCode : null, Output, "(with stdout)", _clock.Elapsed);
+
+        private Thread Read(StreamReader from)
         {
-            lock (_output) _output.Append(line.Data).Append('\n');
+            var reader = new Thread(() =>
+            {
+                try
+                {
+                    while (from.ReadLine() is { } line)
+                        lock (_output) _output.Append(line).Append('\n');
+                }
+                catch (Exception ex) when (ex is IOException or ObjectDisposedException or OperationCanceledException) { /* disposed of while it ran */ }
+            }) { IsBackground = true };
+            reader.Start();
+            return reader;
         }
 
         /// <summary>Wait until <paramref name="text"/> has been printed.</summary>
@@ -182,8 +195,8 @@ public sealed class InterruptedBuild : IDisposable
             var waited = Stopwatch.StartNew();
             while (!done())
             {
-                Assert.False(_process.HasExited, $"It ended and did not {what}:\n{Output}");
-                Assert.True(waited.Elapsed < Limit, $"It did not {what}:\n{Output}");
+                Assert.False(_process.HasExited, $"It ended and did not {what}: {Report}");
+                Assert.True(waited.Elapsed < Limit, $"It did not {what}: {Report}");
                 Thread.Sleep(20);
             }
         }
@@ -201,8 +214,8 @@ public sealed class InterruptedBuild : IDisposable
         /// <summary>Wait for the process and the end of its output; its exit code.</summary>
         public int WaitForEnd()
         {
-            Assert.True(_process.WaitForExit(Limit), $"It did not end:\n{Output}");
-            _process.WaitForExit(); // the readers
+            Assert.True(_process.WaitForExit(Limit), $"It did not end: {Report}");
+            Assert.True(_readers.All(r => r.Join(Limit)), $"It ended and its output did not: {Report}");
             return _process.ExitCode;
         }
 

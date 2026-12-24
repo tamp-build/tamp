@@ -1,0 +1,15 @@
+<Project>
+
+  <Import Project="..\Directory.Build.props" />
+
+  <!--
+    #319: xUnit runs each test on a thread-pool thread, one per processor at a time, and that is just the number of threads
+    the pool starts with. A test that waits for something the pool has to do (read a child process's output, a timer, an
+    MCP request) then waits for the pool to add a thread, which on a busy machine took tens of seconds. So: room beside
+    the running tests. It ends up in each test assembly's runtimeconfig.json.
+  -->
+  <PropertyGroup>
+    <ThreadPoolMinThreads>$([MSBuild]::Add($([System.Environment]::ProcessorCount), 32))</ThreadPoolMinThreads>
+  </PropertyGroup>
+
+</Project>

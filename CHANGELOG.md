@@ -10,6 +10,12 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
 
 ### Fixed
 
+- **`tamp mcp` no longer takes output it could not finish reading for the whole answer** ([#319](https://github.com/tamp-build/tamp/issues/319)). When a build or `tamp migrate` had ended but its output was not read to the end within 30 seconds, the tools went on with the part they had, possibly nothing: `list_targets` and `plan` returned a cut-off or empty text with no error. This could happen on a very busy machine, or when something the build started kept the output open.
+
+  - The output is now read independently of how busy `tamp` is.
+  - If it still can't be read to the end, `list_targets`, `describe_target`, `plan`, `migration_status` and `compile_diagnostics` return an error that says so. `run_target` keeps the build's exit code and status and adds a note to `stderr`.
+  - Nothing to do after upgrading. If you now get this error every time, something your build project starts stays running with the output open.
+
 - **Ctrl+C through the `tamp` command waits for the build to clean up** ([#305](https://github.com/tamp-build/tamp/issues/305)). `tamp` ended at once, before the build it had started. What the build printed after that, its cleanup targets included, was lost or appeared after the prompt, the exit code was the signal's and not the build's, and on a Linux terminal the build could be forced to exit without cleanup. Now `tamp` stays until the build has ended and exits with the build's exit code; a second Ctrl+C still forces the exit. This applies to Linux, macOS and Windows (there also to Ctrl+Break), and to `tamp migrate`. A build started with `dotnet run --project build` was not affected.
 
   - **SIGINT or SIGTERM sent to `tamp` alone**, as some CI runners and supervisors do, used to leave the build running. It is now passed on, up to a second later.

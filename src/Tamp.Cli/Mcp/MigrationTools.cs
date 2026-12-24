@@ -124,6 +124,10 @@ internal sealed class MigrationTools
             return NotRun(unflaggedOnly,
                 $"tamp migrate did not finish within {seconds} s (plus {Grace.TotalSeconds.ToString(CultureInfo.InvariantCulture)} s to fetch the tool and write the report) and was stopped. "
                 + "Nothing was verified: this is not a pass. Raise timeoutSeconds.");
+        if (run.OutputIncomplete)
+            return NotRun(unflaggedOnly,
+                $"tamp migrate ended with exit code {run.ExitCode}, but {MigrateRun.IncompleteOutput} "
+                + "Nothing is reported from such a run: this is not a pass. Run compile_diagnostics again.");
         if (MigrateForwarder.DispatchFailed(run.ExitCode))
             return NotRun(unflaggedOnly,
                 Started(run)

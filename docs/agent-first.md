@@ -264,6 +264,11 @@ and macOS so is one that is, or references, a project reached through a symbolic
 leaves out what such a project references. Of compile errors these tools name the id and the place only;
 `compile_diagnostics` or `dotnet build` shows the messages.
 
+The same places carry the error when the output of the compile, or of a list or plan, could not be read to its end within
+30 seconds of the process ending, as when something it started still holds the output open. The part that was read is not
+returned. A target that `run_target` ran keeps its own exit code and status, and `stderr` says that its text may be cut
+short.
+
 The check does not look at .NET startup hooks, at initializers of referenced assemblies, or at anything from
 `Execute<T>` on, the build class's constructor included.
 
@@ -322,7 +327,7 @@ the `Tamp.Migrate` tool (.NET 10 SDK). Arguments: `unflaggedOnly` (default `fals
 | `not-compiled` | the build never reached the compiler (or ran out of time), so nothing was counted: **not a pass** |
 | `does-not-start` | it compiles, and with `--list` it failed: every run of it fails. `start` has the exception |
 | `start-not-verified` | it compiles, and it is not known whether it starts, because it was not started or ran past the time limit: **not a pass** |
-| `not-run` | the check itself could not be made: the tool could not be fetched, crashed or ran out of time, or `tamp-migration.json` is damaged. It says nothing about the build |
+| `not-run` | the check itself could not be made: the tool could not be fetched, crashed, ran out of time or its output was cut off, or `tamp-migration.json` is damaged. It says nothing about the build |
 
 The counts always cover every error; `unflaggedOnly` and `maxDiagnostics` bound the list only, and unflagged errors come
 first. `via` is `marker`, `declaration` or `build-project`. These fields appear only when they apply: `notVerified` (why,

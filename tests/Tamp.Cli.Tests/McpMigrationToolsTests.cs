@@ -755,6 +755,35 @@ public sealed class McpMigrationToolsTests : IDisposable
         Assert.Contains("timeoutSeconds", why, StringComparison.Ordinal);
     }
 
+    /// <summary>#319: the build's list of its targets was cut off, so there is no graph to compare, whatever the part that came says.</summary>
+    [Fact]
+    public void Parity_Is_Unavailable_When_The_List_Of_Targets_Was_Cut_Off()
+    {
+        Corpus("exact");
+        using var build = new GuardedBuild();
+        build.Compile("class Build : Tamp.TampBuild { static int Main(string[] args) => Execute<Build>(args); }", ["Tamp.Core"]);
+
+        var parity = Parse(Tools(build.Invoker(cutOff: "run")).MigrationStatus()).GetProperty("parity");
+
+        Assert.Equal("unavailable", parity.GetProperty("status").GetString());
+        Assert.Contains("its output could not be read to the end", parity.GetProperty("reason").GetString(), StringComparison.Ordinal);
+    }
+
+    /// <summary>#319: exit code 0 and a clean report, but what the tool printed was not read to the end.</summary>
+    [Fact]
+    public void A_Run_Whose_Output_Was_Cut_Off_Is_Not_Verified()
+    {
+        Corpus("exact");
+        var migrate = new FakeMigrate(this, VerifyReport.Compiled("build/_build.csproj", [])) { OutputIncomplete = true };
+
+        var result = Parse(Tools(new FakeBuild(), migrate).CompileDiagnostics());
+
+        Assert.Equal("not-run", result.GetProperty("status").GetString());
+        var why = result.GetProperty("notVerified").GetString()!;
+        Assert.Contains("ended with exit code 0, but its output could not be read to the end", why, StringComparison.Ordinal);
+        Assert.Contains("this is not a pass", why, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void A_Run_That_Could_Not_Start_Is_Not_Verified()
     {
@@ -998,6 +1027,7 @@ public sealed class McpMigrationToolsTests : IDisposable
         public string Stderr { get; init; } = "";
         public bool TimedOut { get; init; }
         public string? StartFailure { get; init; }
+        public bool OutputIncomplete { get; init; }
         public List<IReadOnlyList<string>> Calls { get; } = [];
         public TimeSpan Timeout { get; private set; }
 
@@ -1006,7 +1036,7 @@ public sealed class McpMigrationToolsTests : IDisposable
             Calls.Add(args);
             Timeout = timeout;
             if (_report is not null) _test.WriteReport(VerifyJson(_report));
-            return new MigrateRun(Exit, Stdout, Stderr) { TimedOut = TimedOut, StartFailure = StartFailure };
+            return new MigrateRun(Exit, Stdout, Stderr) { TimedOut = TimedOut, StartFailure = StartFailure, OutputIncomplete = OutputIncomplete };
         }
     }
 }
