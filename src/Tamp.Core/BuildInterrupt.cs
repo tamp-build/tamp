@@ -44,6 +44,7 @@ internal sealed class BuildInterrupt : IDisposable
     private readonly TimeProvider _time;
     private ITimer? _forceTimer;
     private DateTimeOffset _deadline;
+    private bool _interruptRequested;
     private int _forced;
 
     /// <param name="gracePeriod">How long cleanup targets get after the first interrupt.</param>
@@ -124,6 +125,12 @@ internal sealed class BuildInterrupt : IDisposable
         if (ChildProcesses.KillTree(process) is { } failure) Note(failure);
     }
 
+    /// <summary>
+    /// Test seam (#316): told when a child of the run has started, when it has exited, and when its output has ended
+    /// or was given up on, on the thread that is waiting for it. Null outside tests.
+    /// </summary>
+    internal Action<string>? Trace { get; set; }
+
     /// <summary>Write one line to the interrupt's log.</summary>
     internal void Note(string message) => WriteLine($"tamp: {message}");
 
@@ -158,9 +165,12 @@ internal sealed class BuildInterrupt : IDisposable
         bool first;
         lock (_gate)
         {
-            first = !_build.IsCancellationRequested;
+            // Not the token: it is cancelled further down, outside the lock, and a second signal that arrives before
+            // that would count as the first as well (#316).
+            first = !_interruptRequested;
             if (first)
             {
+                _interruptRequested = true;
                 Signal = signal;
                 ExitCode = 128 + signalNumber;
                 _deadline = _time.GetUtcNow() + GracePeriod;

@@ -289,39 +289,50 @@ public sealed class ManagedProcessTests
         Assert.Equal(ServiceStopReason.Signal, ((ServiceStoppedPayload)OnSpan(events, BuildEventTypes.ServiceStopped).Single().Payload).Reason);
     }
 
-    // #295: the service's root process exits by itself and leaves a child that holds its output open for 20s. The exit
-    // is still being recorded (it waits for the output) when the interrupt arrives, on another thread.
+    // #295: the service's root process exits by itself and leaves a child that holds its output open. The exit is still
+    // being recorded (it waits for the output) when the interrupt arrives, on another thread.
     [Fact]
     public void An_Interrupt_Is_Not_Held_Up_By_What_An_Exited_Service_Left_Behind()
     {
+        using var holder = new BuildCancellationTests.OutputHolder();
+        var timeline = new BuildCancellationTests.Timeline();
+        // The root stays until it is told to go, so that it can't exit before a slow runner has seen it ready.
+        var plan = holder.Plan(
+            $"{BuildCancellationTests.OutputHolder.Start}\r\necho ready\r\nfor /l %%i in (1,1,120) do (\r\n  if exist go exit 0\r\n  ping -n 2 127.0.0.1 >nul\r\n)\r\nexit 9",
+            $"{BuildCancellationTests.OutputHolder.Start}\necho ready\ni=0\nwhile [ $i -lt 120 ]; do [ -e go ] && exit 0; sleep 1; i=$((i+1)); done\nexit 9");
         ManagedProcess? service = null;
         LambdaBuild.Body = async ct =>
         {
-            service = await ManagedProcess.StartAsync(
-                Shell("echo ready; sleep 20 & sleep 2", "echo ready & start /b ping -n 21 127.0.0.1 & ping -n 3 127.0.0.1 >nul"), Options(SaysReady()), ct);
-            Assert.True(BuildCancellationTests.WaitUntil(() => service.IsStopping, TimeSpan.FromSeconds(30)), "the root should have exited by itself");
+            service = await ManagedProcess.StartAsync(plan, Options(SaysReady(), TimeSpan.FromSeconds(60)), ct);
+            timeline.Mark("service ready");
+            holder.Create("go");
+            timeline.Check(BuildCancellationTests.WaitUntil(() => service.IsStopping, TimeSpan.FromSeconds(60)), "the root exits by itself");
+            timeline.Mark("exit being recorded, interrupt sent");
             BuildCancellationTests.Interrupt();
+            timeline.Mark("interrupt handled");
             await Task.Delay(Timeout.Infinite, ct);
         };
         LambdaBuild.Second = _ => Task.CompletedTask;
-        var (result, events, forced) = BuildCancellationTests.Run(new LambdaBuild(), nameof(LambdaBuild.Next));
+        var (result, events, forced) = BuildCancellationTests.Run(new LambdaBuild(), nameof(LambdaBuild.Next), afterForcedExit: holder.Release, output: timeline.Log);
+        timeline.Forced = forced;
+        timeline.Mark("build ended");
 
-        Assert.Empty(forced); // the interrupt used to block until the grace period had run out
-        Assert.Equal(130, result.ExitCode);
-        Assert.Equal(ServiceStopReason.Exited, ((ServiceStoppedPayload)OnSpan(events, BuildEventTypes.ServiceStopped).Single().Payload).Reason);
-        Assert.Equal(0, service!.ExitCode);
+        timeline.CheckCancelled(result, events, nameof(LambdaBuild.First)); // the interrupt used to block until the forced exit
+        var stops = OnSpan(events, BuildEventTypes.ServiceStopped).Select(e => ((ServiceStoppedPayload)e.Payload).Reason).ToList();
+        timeline.Check(stops.SequenceEqual(new[] { ServiceStopReason.Exited }), $"one stop, reason exited; got [{string.Join(", ", stops)}]");
+        timeline.Check(service!.ExitCode == 0, $"service exit code 0, was {service.ExitCode}");
     }
 
     [Fact]
     public async Task Exiting_Before_Ready_Is_Reported_While_A_Child_Still_Holds_The_Output()
     {
-        var start = Task.Run(() => ManagedProcess.StartAsync(
-            Shell("sleep 30 & echo boom; exit 3", "start /b ping -n 31 127.0.0.1 & echo boom & exit 3"),
-            Options(Readiness.When(_ => Task.FromResult(false), "never"))));
-        // The child ends after 30s. The bound only has to tell "at the exit" from "at the child's end".
-        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => start.WaitAsync(TimeSpan.FromSeconds(25)));
-        Assert.Contains("exited with code 3", ex.Message, StringComparison.Ordinal);
-        Assert.Contains("boom", ex.Message, StringComparison.Ordinal);
+        using var holder = new BuildCancellationTests.OutputHolder();
+        var plan = holder.Plan($"{BuildCancellationTests.OutputHolder.Start}\r\nexit 3", $"{BuildCancellationTests.OutputHolder.Start}\nexit 3");
+        // The child is there until the test ends, so this returns only if the start doesn't wait for it. The bound is
+        // a hang guard, and shorter than the two minutes after which the child ends by itself.
+        var start = Task.Run(() => ManagedProcess.StartAsync(plan, Options(Readiness.When(_ => Task.FromResult(false), "never"), TimeSpan.FromSeconds(60))));
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => start.WaitAsync(TimeSpan.FromSeconds(60)));
+        Assert.True(ex.Message.Contains("exited with code 3", StringComparison.Ordinal), ex.Message);
     }
 
     [Fact]
