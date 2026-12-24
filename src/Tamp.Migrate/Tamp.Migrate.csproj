@@ -18,7 +18,7 @@
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>tamp-migrate</ToolCommandName>
     <RollForward>Major</RollForward>
-    <Description>Preview. Migrates a NUKE 8+ build to Tamp (ADR 0021); run it as `tamp migrate nuke`. A syntactic Roslyn rewrite that applies the auto-tier rows of the NUKE-to-Tamp mapping, leaves a // TAMP-MIGRATE(rule-id) marker at every site it won't touch, and writes a coverage report. It never compiles or restores the NUKE build. With --verify it compiles the migrated build (dotnet build) and reports the compiler errors no marker accounts for; exit code 4 when there are any, 5 when the build could not be verified.</Description>
+    <Description>Preview. Migrates a NUKE 8+ build to Tamp (ADR 0021); run it as `tamp migrate nuke`. A syntactic Roslyn rewrite that applies the auto-tier rows of the NUKE-to-Tamp mapping, leaves a // TAMP-MIGRATE(rule-id) marker at every site it won't touch, and writes a coverage report. It never compiles or restores the NUKE build. With --verify it compiles the migrated build (dotnet build) and reports the compiler errors no marker accounts for, and starts one that compiles with --list; exit code 4 when there are unflagged errors, 5 when the build could not be verified, 7 when it compiles but does not start.</Description>
   </PropertyGroup>
 
   <ItemGroup>
@@ -35,6 +35,12 @@
   <!-- tamp init's bootstrap, one copy: a migrated build gets exactly the scaffold a new one does. -->
   <ItemGroup>
     <Compile Include="..\Tamp.Cli\Scaffold\Templates\BootstrapFiles.cs" Link="Scaffold\BootstrapFiles.cs" />
+  </ItemGroup>
+
+  <!-- The check every build passes before anything starts it, one copy: the verify option starts the migrated build (#281). -->
+  <ItemGroup>
+    <Compile Include="..\Tamp.Cli\Mcp\BuildGuard.cs" Link="Verify\BuildGuard.cs" />
+    <Compile Include="..\Tamp.Cli\Mcp\BuildEntryPoint.cs" Link="Verify\BuildEntryPoint.cs" />
   </ItemGroup>
 
   <!--

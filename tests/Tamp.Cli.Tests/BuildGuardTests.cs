@@ -95,6 +95,10 @@ public sealed class BuildGuardTests : IDisposable
     // Not Tamp's TampBuild, or not started.
     [InlineData("class TampBuild { public static int Execute<T>(string[] a) => 0; } class Build : TampBuild { static int Main(string[] a) => Execute<Build>(a); }", "does not call TampBuild.Execute<T>")]
     [InlineData("class Build : Tamp.TampBuild { static int Main() => 0; static int Never(string[] a) => Execute<Build>(a); }", "does not call TampBuild.Execute<T>")]
+    // Tamp's, but `--list` would not get to it, and it would run its default target (#281).
+    [InlineData("class Build : Tamp.TampBuild { static int Main() => Execute<Build>(new string[0]); }", "does not use its arguments")]
+    [InlineData("class Build : Tamp.TampBuild { static int Main(string[] args) => Execute<Build>(new[] { \"Pack\" }); }", "does not use its arguments")]
+    [InlineData("class Build : Tamp.TampBuild { static int Main() => Run(\"Pack\"); static int Run(string target) => Execute<Build>(new[] { target }); }", "does not use its arguments")]
     public void A_Build_Whose_Main_Can_Go_Elsewhere_Is_Not_Run_And_The_Reason_Says_Where(string source, string reason)
     {
         var refusal = Refusal(source);

@@ -990,17 +990,22 @@ public sealed class TargetGraphTests : IDisposable
             Directory.CreateDirectory(Path.Combine(root, "tamp-migration.md"));
             return new CompileResult { Succeeded = true };
         }
+
+        public BuildStart Start(string root, string projectPath, TimeSpan timeout) => new() { Outcome = StartOutcome.Started };
     }
 
     // Standard error of a run, and of any test running beside this one: look for what is in it, not for what is not.
     private static string Said(Action run)
     {
-        var before = Console.Error;
-        var captured = new StringWriter(); // not disposed: another test may still hold it
-        Console.SetError(captured);
-        try { run(); }
-        finally { Console.SetError(before); }
-        return captured.ToString();
+        lock (InProcessBuild.ConsoleGate)
+        {
+            var before = Console.Error;
+            var captured = new StringWriter(); // not disposed: another test may still hold it
+            Console.SetError(captured);
+            try { run(); }
+            finally { Console.SetError(before); }
+            return captured.ToString();
+        }
     }
 
     [Fact]
@@ -1317,5 +1322,7 @@ public sealed class TargetGraphTests : IDisposable
     private sealed class NoCompile : IBuildCompiler
     {
         public CompileResult Compile(string projectPath, TimeSpan timeout) => throw new InvalidOperationException("not expected to compile");
+
+        public BuildStart Start(string root, string projectPath, TimeSpan timeout) => throw new InvalidOperationException("not expected to start");
     }
 }

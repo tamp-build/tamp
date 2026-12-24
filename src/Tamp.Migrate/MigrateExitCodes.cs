@@ -9,7 +9,8 @@ internal static class MigrateExitCodes
 {
     /// <summary>
     /// Migrated (or reported, with <c>--dry-run</c>). With <c>--verify</c>: the migrated build was compiled, the
-    /// error list is the whole list, and no error in it is unflagged.
+    /// error list is the whole list, and no error in it is unflagged; and if there is no error at all, the build
+    /// also starts (it was run with <c>--list</c>).
     /// </summary>
     public const int Success = 0;
 
@@ -28,8 +29,9 @@ internal static class MigrateExitCodes
     /// <summary>
     /// <c>--verify</c>: the build could not be verified. Either it never reached the compiler (no project, no
     /// dotnet, a failed restore, a compile that ran past its time limit), or the compiler stopped early and its
-    /// error list is partial, with no unflagged error in the part it did report. Not a pass: nobody knows yet
-    /// whether unflagged errors remain.
+    /// error list is partial, with no unflagged error in the part it did report, or it compiles and it could not be
+    /// told whether it starts (it was not shown to be a Tamp build and so not started, or it ran past the time
+    /// limit). Not a pass: nobody knows yet what is wrong with it, if anything.
     /// </summary>
     public const int NotVerified = 5;
 
@@ -40,6 +42,12 @@ internal static class MigrateExitCodes
     /// </summary>
     public const int Report = 6;
 
+    /// <summary>
+    /// <c>--verify</c>: the migrated build compiles and does not start: run with <c>--list</c>, which runs no target,
+    /// it failed. Not <see cref="UnflaggedErrors"/>, which is about what the compiler found.
+    /// </summary>
+    public const int DoesNotStart = 7;
+
     /// <summary>Every code above: an exit with one of these means the tool ran and has said what it found.</summary>
-    public static readonly int[] All = [Success, Usage, DirtyTree, UnflaggedErrors, NotVerified, Report];
+    public static readonly int[] All = [Success, Usage, DirtyTree, UnflaggedErrors, NotVerified, Report, DoesNotStart];
 }

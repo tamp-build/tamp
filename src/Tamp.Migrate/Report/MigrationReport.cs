@@ -62,7 +62,7 @@ public sealed class MigrationReport
     /// </summary>
     internal NukeTargetGraph? NukeGraph { get; set; }
 
-    /// <summary><c>--verify</c>: the compile of the migrated build. Null when the run didn't verify.</summary>
+    /// <summary><c>--verify</c>: the compile of the migrated build, and its start. Null when the run didn't verify.</summary>
     internal VerifyReport? Verify { get; set; }
 
     public CoverageSummary Summary => new(
@@ -203,7 +203,7 @@ public sealed class MigrationReport
 
     private static void VerifyMarkdown(StringBuilder md, VerifyReport v)
     {
-        md.AppendLine("## Verify: the migrated build, compiled").AppendLine();
+        md.AppendLine("## Verify: the migrated build, compiled and started").AppendLine();
         switch (v.Status)
         {
             case VerifyStatus.NotCompiled:
@@ -211,7 +211,15 @@ public sealed class MigrationReport
                 foreach (var why in v.BuildErrors) md.AppendLine($"- {why}");
                 return;
             case VerifyStatus.Clean:
-                md.AppendLine($"`{v.Project}` compiles: no compiler errors.");
+                md.AppendLine($"`{v.Project}` compiles: no compiler errors. It also starts: `--list` ran to its end. No target was run.");
+                return;
+            case VerifyStatus.DoesNotStart:
+                md.AppendLine($"`{v.Project}` compiles, but **it does not start**: run with `--list`, which runs no target, it failed. Every other run fails the same way.").AppendLine();
+                md.AppendLine($"- {Cell(v.Start?.Why ?? "")}");
+                return;
+            case VerifyStatus.StartNotVerified:
+                md.AppendLine($"`{v.Project}` compiles, but **it is not known whether it starts**. This is not a pass.").AppendLine();
+                md.AppendLine($"- {Cell(v.Start?.Why ?? "")}");
                 return;
         }
 

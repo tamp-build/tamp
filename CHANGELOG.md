@@ -34,6 +34,16 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
 
   `--list --format json` could also name a variable the build does not read, `NU_GET_APIKEY` for `NuGetAPIKey`. It now shows the right one, `NU_GET_API_KEY`.
 
+- **`tamp migrate nuke --verify` no longer reports a build that cannot start as clean** ([#281](https://github.com/tamp-build/tamp/issues/281)). `--verify` is new in this version (see Added), so this concerns you only if you built Tamp from `main`. It only compiled the migrated build. Some builds compile and then stop on every run, for example with `.DependsOn(((ITest)this).Test)`, and those got "no compiler errors" and exit code `0`. A build without compiler errors is now also run with `--list`, which builds the target graph and runs no target.
+
+  - **It does not start: new exit code `7`**, status `does-not-start`. The report has the type and message of the exception, in the `verify.start` section of `tamp-migration.json`. Values of environment variables are taken out of the message.
+  - **It could not be told: exit code `5`**, status `start-not-verified`. The build did not finish within `--verify-timeout`, which the compile and the start share, or it could not be shown to be a Tamp build and was not started.
+  - `compile_diagnostics` returns the same as `start`, and has the two new statuses.
+
+  **Starting the build runs its constructor and field initializers.** A build whose `Main` does more than `Execute<Build>(args)`, or that has several target frameworks, may not be recognised as Tamp's and then gives `5`; the report says why. `clean` still says nothing about what the targets do when they run.
+
+- **`tamp mcp` no longer starts a build whose `Main` ignores its arguments** ([#281](https://github.com/tamp-build/tamp/issues/281)). With `static int Main() => Execute<Build>(["Pack"])`, `list_targets` ran `Pack`. The tools now refuse such a build and say why: write `Main(string[] args) => Execute<Build>(args)`.
+
 - **A push to DefectDojo or Dependency-Track that fails is now in the receipt** ([#288](https://github.com/tamp-build/tamp/issues/288)). When a server answered with an error or could not be reached, `SecurityPush` failed and the build was red, but `security-receipt.json` had no entry for that server and said `"reliable": true`, and `SecurityGate` passed. The publication is now listed as `failed`, or as `incomplete` when part of it arrived, with the reason; `reliable` is `false` and `SecurityGate` fails too. [What each case looks like](https://github.com/tamp-build/tamp/blob/main/docs/security-chain.md#a-push-that-failed).
 
   One failure no longer stops the rest: if Dependency-Track is down, DefectDojo still gets its reports, and if DefectDojo refuses one report the others are still sent. `SecurityPush` fails at the end and names everything that was not sent. With a server that does not answer, it can therefore take up to 100 seconds per report instead of 100 seconds in all.
@@ -179,7 +189,7 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
 
   Nothing else is inferred: a name that cannot be found is not attributed to a kept `using`.
 
-  **Exit codes:** `0` only when the build was compiled, the error list is the whole list, and no error in it is unflagged. `4` when unflagged errors remain. `5` when the build could not be verified: it did not compile at all (no build project, a failed restore, the time limit), or the compiler stopped early and the part of the list it reported has no unflagged error in it. `tamp migrate` passes them through; it no longer mistakes them for a failed `dotnet tool execute`.
+  **Exit codes:** `0` only when the build was compiled, the error list is the whole list, and no error in it is unflagged. `4` when unflagged errors remain. `5` when the build could not be verified: it did not compile at all (no build project, a failed restore, the time limit), or the compiler stopped early and the part of the list it reported has no unflagged error in it. A build without errors is also started: `7` when it does not start, `5` when that could not be told ([#281](https://github.com/tamp-build/tamp/issues/281)). `tamp migrate` passes them through; it no longer mistakes them for a failed `dotnet tool execute`.
 
   **Every compiler stage is counted.** `csc` stops at declaration errors and never binds method bodies, so a plain `dotnet build` of a freshly migrated build under-reports (65 of 118 errors on the NSwag dogfood). `--verify` hands the compile a small source generator that relays the compilation's full error list through the compiler's SARIF `ErrorLog`. A syntax error still stops the compiler before generators run; the report then says its list is partial (status `incomplete`, exit `5`, unless an unflagged error is already in it).
 

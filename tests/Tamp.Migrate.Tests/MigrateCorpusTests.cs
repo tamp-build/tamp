@@ -1,5 +1,3 @@
-using System.Reflection;
-using System.Runtime.Loader;
 using System.Text.RegularExpressions;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -103,6 +101,30 @@ public sealed class MigrateCorpusTests : IDisposable
         Assert.Contains(".DependentFor(Pack)", migrated, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// <c>Pack</c> depends on a choice of two targets. The migration marks the call and leaves it, it compiles, and Tamp
+    /// refuses it when it builds the graph: on every run (tamp-build/tamp#281). Verify says so; "clean" it is not.
+    /// </summary>
+    [Fact]
+    public void Cannot_Start_Compiles_And_Is_Reported_With_The_Exception()
+    {
+        var corpus = Read("cannot-start");
+        var (migrated, _) = Migrate(corpus.Nuke, out var root);
+        if (Environment.GetEnvironmentVariable("TAMP_UPDATE_CORPUS") == "1")
+        {
+            Directory.CreateDirectory(Path.Combine(SourceDirectory(), "cannot-start", "tamp"));
+            File.WriteAllText(Path.Combine(SourceDirectory(), "cannot-start", "tamp", "Build.cs.txt"), migrated);
+        }
+        else Assert.Equal(corpus.Tamp, migrated);
+
+        var exit = Program.Run(["nuke", "--root", root, "--dry-run", "--verify"], new InProcessCompiler());
+
+        var verify = VerifyReport.Read(File.ReadAllText(Path.Combine(root, "tamp-migration.json")))!;
+        Assert.Equal((MigrateExitCodes.DoesNotStart, VerifyStatus.DoesNotStart, 0), (exit, verify.Status, verify.Errors));
+        Assert.Equal("System.ArgumentException", verify.Start?.ExceptionType);
+        Assert.StartsWith("Target 'Pack': DependsOn() expects a simple target reference like 'Restore', got 'IsServerBuild ? Test : Compile'.", verify.Start?.Message, StringComparison.Ordinal);
+    }
+
     // ------------------------------------------------------------------ the corpus
 
     private sealed record Corpus(string Nuke, string Tamp, string Report, string Catalog);
@@ -162,9 +184,11 @@ public sealed class MigrateCorpusTests : IDisposable
     }
 
     // The whole command, on a copy of the NUKE build in a temporary repository.
-    private (string Migrated, string Report) Migrate(string nuke)
+    private (string Migrated, string Report) Migrate(string nuke) => Migrate(nuke, out _);
+
+    private (string Migrated, string Report) Migrate(string nuke, out string root)
     {
-        var root = Directory.CreateDirectory(Path.Combine(_root, Guid.NewGuid().ToString("N"))).FullName;
+        root = Directory.CreateDirectory(Path.Combine(_root, Guid.NewGuid().ToString("N"))).FullName;
         var build = Directory.CreateDirectory(Path.Combine(root, "build")).FullName;
         File.WriteAllText(Path.Combine(build, "_build.csproj"), NukeProject);
         File.WriteAllText(Path.Combine(build, "Build.cs"), nuke);
@@ -200,8 +224,6 @@ public sealed class MigrateCorpusTests : IDisposable
 
     // ------------------------------------------------------------------ Tamp's own graph, in this process
 
-    private static readonly Lock ConsoleGate = new();
-
     private static readonly Regex BuildAssembly = new("\"build_assembly\": \"[^\"]*\"", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(2));
 
     /// <summary>
@@ -209,57 +231,31 @@ public sealed class MigrateCorpusTests : IDisposable
     /// <c>tamp mcp</c> returns. The build is compiled against the in-tree Tamp.Core and Tamp.NetCli.V10, loaded
     /// and run through <see cref="TampBuild.Execute{T}"/>, so the graph is the one the Tamp runtime resolves.
     /// </summary>
-    private string TampCatalog(string buildCs)
+    private static string TampCatalog(string buildCs)
     {
-        var name = "CorpusBuild_" + Guid.NewGuid().ToString("N");
         var references = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator)
             .Concat([typeof(TampBuild).Assembly.Location, typeof(DotNet).Assembly.Location])
             .Select(p => MetadataReference.CreateFromFile(p));
-        var compilation = CSharpCompilation.Create(name,
+        var compilation = CSharpCompilation.Create("CorpusBuild",
             [CSharpSyntaxTree.ParseText(buildCs, new CSharpParseOptions(LanguageVersion.Latest))],
             references,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Disable));
-        // On disk: the catalog names the build's assembly by its path.
-        var path = Path.Combine(_root, name + ".dll");
-        var emitted = compilation.Emit(path);
-        Assert.True(emitted.Success, string.Join("\n", emitted.Diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error)) + "\n---\n" + buildCs);
+        var (exit, stdout, stderr) = InProcessBuild.Run(compilation, "--list", "--all", "--format", "json");
 
-        var context = new AssemblyLoadContext(name, isCollectible: true);
-        try
-        {
-            var build = context.LoadFromAssemblyPath(path).GetType("Build", throwOnError: true)!;
-            var execute = typeof(TampBuild).GetMethods(BindingFlags.Public | BindingFlags.Static)
-                .Single(m => m is { Name: nameof(TampBuild.Execute), IsGenericMethodDefinition: true } && m.GetParameters() is [{ ParameterType: var p }] && p == typeof(string[]))
-                .MakeGenericMethod(build);
-
-            // Console.Out is the process's: one capture at a time, and other tests may still write around it.
-            lock (ConsoleGate)
-            {
-                var previous = Console.Out;
-                var captured = new StringWriter();
-                Console.SetOut(captured);
-                int exit;
-                try { exit = (int)execute.Invoke(null, [new[] { "--list", "--all", "--format", "json" }])!; }
-                finally { Console.SetOut(previous); }
-
-                Assert.Equal(0, exit);
-                var output = Normalise(captured.ToString());
-                Assert.NotNull(TampTargetGraph.ReadCatalog(output));
-                // Only the catalog, and without this machine's temporary path in it.
-                var start = output.IndexOf("{\n", StringComparison.Ordinal);
-                var end = output.LastIndexOf("\n}", StringComparison.Ordinal);
-                return BuildAssembly.Replace(output[start..(end + 2)], "\"build_assembly\": \"build/bin/Debug/_build.dll\"") + "\n";
-            }
-        }
-        finally
-        {
-            context.Unload();
-        }
+        Assert.True(exit == 0, stderr);
+        var output = Normalise(stdout);
+        Assert.NotNull(TampTargetGraph.ReadCatalog(output));
+        // Only the catalog, and without this machine's temporary path in it.
+        var start = output.IndexOf("{\n", StringComparison.Ordinal);
+        var end = output.LastIndexOf("\n}", StringComparison.Ordinal);
+        return BuildAssembly.Replace(output[start..(end + 2)], "\"build_assembly\": \"build/bin/Debug/_build.dll\"") + "\n";
     }
 
     /// <summary>The corpus is migrated without <c>--verify</c>: nothing is compiled by the command.</summary>
     private sealed class NoCompile : IBuildCompiler
     {
         public CompileResult Compile(string projectPath, TimeSpan timeout) => throw new InvalidOperationException("not expected to compile");
+
+        public BuildStart Start(string root, string projectPath, TimeSpan timeout) => throw new InvalidOperationException("not expected to start");
     }
 }

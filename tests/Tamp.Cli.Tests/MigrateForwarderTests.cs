@@ -23,6 +23,7 @@ public sealed class MigrateForwarderTests
     // Both are the tool's answer, and what CI or an agent loop gates on: not a dispatch failure.
     [InlineData(4, false)]
     [InlineData(5, false)]
+    [InlineData(7, false)] // it compiles and does not start (#281)
     // `dotnet tool execute` itself failed (an SDK older than 10 doesn't have it), so the hint is the answer.
     [InlineData(1, true)]
     [InlineData(127, true)]
@@ -36,7 +37,7 @@ public sealed class MigrateForwarderTests
     [Fact]
     public void The_Tools_Exit_Codes_Are_Its_Own_List()
     {
-        Assert.Equal([0, 2, 3, 4, 5, 6], Tamp.Migrate.MigrateExitCodes.All.Order());
+        Assert.Equal([0, 2, 3, 4, 5, 6, 7], Tamp.Migrate.MigrateExitCodes.All.Order());
         Assert.Equal(4, Tamp.Migrate.MigrateExitCodes.UnflaggedErrors);
         Assert.Equal(5, Tamp.Migrate.MigrateExitCodes.NotVerified);
         Assert.All(Tamp.Migrate.MigrateExitCodes.All, code => Assert.False(MigrateForwarder.DispatchFailed(code)));

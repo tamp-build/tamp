@@ -84,15 +84,18 @@ internal sealed class TampMcpToolset
         + "`tamp migrate nuke --dry-run --verify`, which changes no source file but does write tamp-migration.json and "
         + "tamp-migration.md at the repository root and the build project's bin/ and obj/, restores the build's packages, and "
         + "fetches the Tamp.Migrate tool (.NET 10 SDK). Compiling builds the repository's build project, which executes that "
-        + "repository's MSBuild targets, analyzers and source generators. Returns JSON: status (clean | flagged: every error has a marker | "
+        + "repository's MSBuild targets, analyzers and source generators. A build that compiles is then run with --list, which runs no target but does "
+        + "run the build class's constructor and field initializers; one that can't be shown to be Tamp's is not run. "
+        + "Returns JSON: status (clean: it compiles and starts | flagged: every error has a marker | "
         + "unflagged: at least one has none | incomplete: the compiler stopped early and the list is partial, not a pass | "
-        + "not-compiled: the build never reached the compiler and nothing was counted, not a pass | not-run: the check itself "
+        + "not-compiled: the build never reached the compiler and nothing was counted, not a pass | "
+        + "does-not-start: it compiles and --list failed, so every run of it fails | start-not-verified: it compiles and it is not known whether it starts, not a pass | not-run: the check itself "
         + "could not be made (the tool could not be fetched, crashed, ran out of time, or tamp-migration.json is damaged), which "
         + "says nothing about the build), project, complete, errors, "
         + "underMarker, atDeclaration, unflagged, diagnostics[] {file (repository-relative; a file elsewhere is (outside the repository), one the build generated is cut short), line, column, endLine, endColumn "
         + "(1-based, end exclusive), id, message (the compiler's text for an error in a source file of the repository; withheld, and saying so, for any other), flaggedBy {via: marker | declaration | build-project, ruleId, file, line} or null "
         + "when no marker accounts for it}, returned, truncated, unflaggedOnly. Also notVerified (why, when incomplete, "
-        + "not-compiled or not-run), buildErrors[] (not-compiled: error ids, with a fixed explanation for well-known ones), and generatedSources with generatedSourcesIncluded when the build uses "
+        + "not-compiled, start-not-verified or not-run), start {outcome: started | failed | not-verified, exitCode, exceptionType, message, reason} for a build that compiles, buildErrors[] (not-compiled: error ids, with a fixed explanation for well-known ones), and generatedSources with generatedSourcesIncluded when the build uses "
         + "source generators (false: the counts are an upper bound). Unflagged errors are listed first.";
 
     internal const string MigrationStatusDescription =
@@ -121,7 +124,7 @@ internal sealed class TampMcpToolset
     public string CompileDiagnostics(
         [Description("Return only the errors no marker accounts for. The counts still cover every error. Default false.")] bool unflaggedOnly = false,
         [Description("The most errors to return (default 50); the rest are counted and `truncated` is true.")] int maxDiagnostics = MigrationTools.DefaultMaxDiagnostics,
-        [Description("How long the compile may take, in seconds (default 300). Past it the build is stopped and nothing is verified.")] int timeoutSeconds = MigrationTools.DefaultTimeoutSeconds)
+        [Description("How long the compile and the start may take together, in seconds (default 300). Past it the build is stopped and nothing is verified.")] int timeoutSeconds = MigrationTools.DefaultTimeoutSeconds)
         => _migration.CompileDiagnostics(unflaggedOnly, maxDiagnostics, timeoutSeconds);
 
     [McpServerTool(Name = "migration_status"), Description(MigrationStatusDescription)]

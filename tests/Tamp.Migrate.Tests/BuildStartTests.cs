@@ -1,0 +1,183 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.IO.Compression;
+using Tamp.Migrate.Verify;
+using Xunit;
+
+namespace Tamp.Migrate.Tests;
+
+/// <summary>
+/// <c>--verify</c> starts a build that compiles (tamp-build/tamp#281), here with real <c>dotnet</c> processes: what only they
+/// show is how the runtime reports an exception, that a build that hangs is really stopped, and that one which is not Tamp's
+/// never runs. The builds use the in-tree Tamp.Core, as a package in a folder the test makes: nothing comes from the network, and
+/// the packages are restored beside the project. What is made of the output is in <see cref="BuildStarterTests"/>.
+/// </summary>
+public sealed class BuildStartTests : IDisposable
+{
+    private readonly string _temp = PhysicalPath.Of(Directory.CreateTempSubdirectory("tamp-migrate-start-").FullName);
+    private readonly string _root;
+
+    public BuildStartTests()
+    {
+        _root = Path.Combine(_temp, "repo");
+        Write("repo/NuGet.config", "<configuration><packageSources><clear /><add key=\"local\" value=\"../feed\" /></packageSources></configuration>\n");
+        Write("repo/Directory.Build.props", "<Project />\n");
+        Write("repo/Directory.Build.targets", "<Project />\n");
+        Write("repo/Directory.Packages.props", "<Project />\n");
+        Write("repo/build/_build.csproj", Project());
+        Directory.CreateDirectory(Path.Combine(_root, ".git")); // what Tamp finds the root by
+        Pack();
+    }
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_temp, recursive: true); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* the OS temp directory */ }
+    }
+
+    private const string Key = "TAMP_MIGRATE_TESTS_START_KEY";
+
+    // Whatever way it runs, it leaves a file: when Main starts, and when a target does.
+    private static string Build(string constructor) => $$"""
+        using System;
+        using System.IO;
+        using Tamp;
+
+        class Build : TampBuild
+        {
+            public static int Main(string[] args) => Execute<Build>(args);
+
+            public Build()
+            {
+                {{constructor}}
+            }
+
+            Target Default => _ => _.Default().Executes(() => File.WriteAllText(RootDirectory / "TARGET-RAN.txt", ""));
+        }
+
+        """;
+
+    /// <summary>The whole command. The build reads its standard input first: it is closed, so nothing waits there.</summary>
+    [Fact]
+    public void A_Build_Whose_Constructor_Throws_Is_Not_Clean_And_Once_Fixed_It_Is()
+    {
+        Write("repo/build/Build.cs", Build($"throw new ApplicationException($\"no access with {{Console.ReadLine() ?? Environment.GetEnvironmentVariable(\"{Key}\")}}\");"));
+        Environment.SetEnvironmentVariable(Key, "s3cr3t-start-value");
+        int exit;
+        try { exit = Verify(); }
+        finally { Environment.SetEnvironmentVariable(Key, null); }
+
+        var json = File.ReadAllText(Path.Combine(_root, "tamp-migration.json"));
+        var verify = VerifyReport.Read(json)!;
+        Assert.True(verify.Status == VerifyStatus.DoesNotStart, Describe(verify));
+        Assert.Equal(MigrateExitCodes.DoesNotStart, exit);
+        Assert.Equal(("System.ApplicationException", $"no access with (value of {Key})"), (verify.Start?.ExceptionType, verify.Start?.Message));
+        Assert.DoesNotContain("s3cr3t", json, StringComparison.Ordinal);
+        Assert.DoesNotContain("s3cr3t", File.ReadAllText(Path.Combine(_root, "tamp-migration.md")), StringComparison.Ordinal);
+
+        Write("repo/build/Build.cs", Build(""));
+
+        exit = Verify();
+
+        verify = VerifyReport.Read(File.ReadAllText(Path.Combine(_root, "tamp-migration.json")))!;
+        Assert.True(verify.Status == VerifyStatus.Clean, Describe(verify));
+        Assert.Equal((MigrateExitCodes.Success, StartOutcome.Started), (exit, verify.Start?.Outcome));
+        Assert.False(File.Exists(Path.Combine(_root, "TARGET-RAN.txt")));
+    }
+
+    /// <summary>The limit of the start alone is short here, however long the compile takes. The build would run for ever.</summary>
+    [Fact]
+    public void A_Build_That_Hangs_Is_Stopped_And_Is_Not_Verified()
+    {
+        Write("repo/build/Build.cs", Build("File.WriteAllText(RootDirectory / \"pid.txt\", Environment.ProcessId.ToString()); System.Threading.Thread.Sleep(-1);"));
+        var calls = new List<IReadOnlyList<string>>();
+        var starter = new BuildStarter((dotnet, arguments, directory, limit) =>
+        {
+            calls.Add(arguments);
+            return DotnetBuildCompiler.Run(dotnet, arguments, directory, arguments[0] == "run" ? TimeSpan.FromSeconds(15) : limit);
+        });
+
+        var start = starter.Start(_root, Path.Combine(_root, "build", "_build.csproj"), TimeSpan.FromMinutes(10));
+
+        Assert.Contains("did not end within the time limit and was stopped", start.Reason, StringComparison.Ordinal);
+        var report = VerifyReport.Compiled("build/_build.csproj", []).With(start);
+        Assert.Equal((VerifyStatus.StartNotVerified, MigrateExitCodes.NotVerified), (report.Status, report.ExitCode));
+        // --list, and nothing else.
+        Assert.Equal(["run", "--no-build", "--no-launch-profile", "--project", Path.Combine(_root, "build", "_build.csproj"), "--", "--list"], calls[^1]);
+        Assert.Equal(["build", "run"], calls.Select(c => c[0]));
+        var pid = Path.Combine(_root, "pid.txt");
+        if (File.Exists(pid)) Assert.False(IsRunning(int.Parse(File.ReadAllText(pid), CultureInfo.InvariantCulture)));
+    }
+
+    /// <summary>Either would run its default target, whatever it is given.</summary>
+    [Theory]
+    [InlineData("half migrated", "does not call TampBuild.Execute<T>")]
+    [InlineData("NUKE's", "resolves to the package Nuke.Common, so it is a NUKE build")]
+    [InlineData("arguments dropped", "does not use its arguments")]
+    public void A_Build_That_Would_Not_Just_List_Its_Targets_Is_Not_Started(string build, string reason)
+    {
+        var source = Build("").Replace("Execute<Build>(args)",
+            build == "arguments dropped" ? "Execute<Build>([\"Default\"])" : "Go()", StringComparison.Ordinal)
+            .Replace("public Build()", "static int Go() { File.WriteAllText(RootDirectory / \"TARGET-RAN.txt\", \"\"); return 0; }\n    public Build()", StringComparison.Ordinal);
+        Write("repo/build/Build.cs", source);
+        if (build == "NUKE's")
+        {
+            Write("repo/Nuke.Common/Nuke.Common.csproj", Project().Replace("<PackageReference Include=\"Tamp.Core\" Version=\"1.0.0\" />", "", StringComparison.Ordinal).Replace("Exe", "Library", StringComparison.Ordinal));
+            Write("repo/build/_build.csproj", Project().Replace("</ItemGroup>", "<ProjectReference Include=\"../Nuke.Common/Nuke.Common.csproj\" /></ItemGroup>", StringComparison.Ordinal));
+        }
+
+        var start = new BuildStarter(DotnetBuildCompiler.Run).Start(_root, Path.Combine(_root, "build", "_build.csproj"), TimeSpan.FromMinutes(10));
+
+        Assert.Equal(StartOutcome.NotVerified, start.Outcome);
+        Assert.Contains(reason, start.Reason, StringComparison.Ordinal);
+        Assert.False(File.Exists(Path.Combine(_root, "TARGET-RAN.txt")));
+        Assert.Equal(MigrateExitCodes.NotVerified, VerifyReport.Compiled("build/_build.csproj", []).With(start).ExitCode);
+    }
+
+    private int Verify() => Program.Run(["nuke", "--root", _root, "--dry-run", "--verify"], new DotnetBuildCompiler(Directory.CreateDirectory(Path.Combine(_temp, "scratch")).FullName));
+
+    private static string Describe(VerifyReport verify) =>
+        string.Join("\n", verify.BuildErrors.Concat(verify.Diagnostics.Select(d => $"{d.Id}: {d.Message}")).Append($"{verify.Status}: {verify.Start?.Why}"));
+
+    private static bool IsRunning(int id)
+    {
+        try
+        {
+            using var process = Process.GetProcessById(id);
+            return !process.HasExited;
+        }
+        catch (ArgumentException) { return false; }
+    }
+
+    private void Write(string path, string text)
+    {
+        var full = Path.Combine([_temp, .. path.Split('/')]);
+        Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+        File.WriteAllText(full, text);
+    }
+
+    private static string Project() => """
+        <Project Sdk="Microsoft.NET.Sdk">
+          <PropertyGroup>
+            <TargetFramework>net$(BundledNETCoreAppTargetFrameworkVersion)</TargetFramework>
+            <OutputType>Exe</OutputType>
+            <NuGetAudit>false</NuGetAudit>
+            <RestorePackagesPath>$(MSBuildThisFileDirectory)../../packages</RestorePackagesPath>
+          </PropertyGroup>
+          <ItemGroup><PackageReference Include="Tamp.Core" Version="1.0.0" /></ItemGroup>
+        </Project>
+
+        """;
+
+    // The Tamp.Core these tests run on, with what it needs beside it, so that the package depends on nothing.
+    private void Pack()
+    {
+        Directory.CreateDirectory(Path.Combine(_temp, "feed"));
+        using var package = ZipFile.Open(Path.Combine(_temp, "feed", "Tamp.Core.1.0.0.nupkg"), ZipArchiveMode.Create);
+        using (var nuspec = new StreamWriter(package.CreateEntry("Tamp.Core.nuspec").Open()))
+            nuspec.Write("<package><metadata><id>Tamp.Core</id><version>1.0.0</version><authors>test</authors><description>test</description></metadata></package>");
+        var from = Path.GetDirectoryName(typeof(TampBuild).Assembly.Location)!;
+        foreach (var dll in new[] { "Tamp.Core.dll", "Microsoft.Extensions.FileSystemGlobbing.dll" })
+            package.CreateEntryFromFile(Path.Combine(from, dll), $"lib/net{Environment.Version.Major}.0/{dll}");
+    }
+}

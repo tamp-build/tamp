@@ -4,14 +4,14 @@ using System.Text.Json.Serialization;
 namespace Tamp.Migrate.Verify;
 
 // The `verify` section of tamp-migration.json: what `tamp migrate nuke --verify` found when it compiled the
-// migrated build. This file is the contract, and it is self-contained on purpose: System.Text.Json and
+// migrated build and, if that worked, started it. This file is the contract, and it is self-contained on purpose: System.Text.Json and
 // MigrateExitCodes.cs, nothing else from Tamp.Migrate, no Roslyn. A consumer that must not reference
 // Tamp.Migrate, such as `tamp mcp` in Tamp.Cli, links this file and reads the section with VerifyReport.Read.
 
 /// <summary>The outcomes of a verify run. The exit code follows from it (<see cref="MigrateExitCodes"/>).</summary>
 internal static class VerifyStatus
 {
-    /// <summary>The build compiles.</summary>
+    /// <summary>The build compiles, and it starts: <c>--list</c> ran to its end.</summary>
     public const string Clean = "clean";
 
     /// <summary>There are compiler errors, the list is the whole list, and a marker accounts for every one of them.</summary>
@@ -28,6 +28,50 @@ internal static class VerifyStatus
 
     /// <summary>The build never reached the compiler (no project, no dotnet, a failed restore, a timeout): nothing was counted.</summary>
     public const string NotCompiled = "not-compiled";
+
+    /// <summary>The build compiles, and every run of it fails before a target runs: <c>--list</c> did.</summary>
+    public const string DoesNotStart = "does-not-start";
+
+    /// <summary>The build compiles, and it is not known whether it starts: it was not started, or stopped at the time limit. Not a pass.</summary>
+    public const string StartNotVerified = "start-not-verified";
+}
+
+/// <summary>What came of starting a build that compiles.</summary>
+internal static class StartOutcome
+{
+    /// <summary>It listed its targets and exited 0.</summary>
+    public const string Started = "started";
+
+    /// <summary>It ended with another exit code.</summary>
+    public const string Failed = "failed";
+
+    /// <summary>It was not started, or stopped at the time limit: nothing is known about it.</summary>
+    public const string NotVerified = "not-verified";
+}
+
+/// <summary>What came of running a build that compiles with <c>--list</c>, which builds its target graph and runs no target.</summary>
+internal sealed record BuildStart
+{
+    /// <summary>One of <see cref="StartOutcome"/>.</summary>
+    public required string Outcome { get; init; }
+
+    /// <summary>With <see cref="StartOutcome.Failed"/>: what it exited with.</summary>
+    public int? ExitCode { get; init; }
+
+    /// <summary>With <see cref="StartOutcome.Failed"/>: the type of the exception that stopped it, when it named one.</summary>
+    public string? ExceptionType { get; init; }
+
+    /// <summary>The first line of that exception's message, with the values of environment variables taken out.</summary>
+    public string? Message { get; init; }
+
+    /// <summary>In this tool's words: why nothing is known, or that no exception was named.</summary>
+    public string? Reason { get; init; }
+
+    /// <summary>All of it in one line; empty for a build that started.</summary>
+    [JsonIgnore]
+    public string Why => ExceptionType is null ? Reason ?? "" : string.IsNullOrEmpty(Message) ? ExceptionType : $"{ExceptionType}: {Message}";
+
+    public static BuildStart NotVerified(string reason) => new() { Outcome = StartOutcome.NotVerified, Reason = reason };
 }
 
 /// <summary>How an error was tied to a marker.</summary>
@@ -120,6 +164,9 @@ internal sealed record VerifyReport
     /// </summary>
     public bool GeneratedSourcesIncluded { get; init; }
 
+    /// <summary>What came of starting the build. Null when it was not tried: it does not compile.</summary>
+    public BuildStart? Start { get; init; }
+
     /// <summary>In place of the path of a file outside the repository.</summary>
     public const string Outside = "(outside the repository)";
 
@@ -132,6 +179,7 @@ internal sealed record VerifyReport
     {
         VerifyStatus.Clean or VerifyStatus.Flagged => MigrateExitCodes.Success,
         VerifyStatus.Unflagged => MigrateExitCodes.UnflaggedErrors,
+        VerifyStatus.DoesNotStart => MigrateExitCodes.DoesNotStart,
         _ => MigrateExitCodes.NotVerified,
     };
 
@@ -168,6 +216,18 @@ internal sealed record VerifyReport
 
     public static VerifyReport NotCompiled(string project, IReadOnlyList<string> why) =>
         new() { Project = project, Status = VerifyStatus.NotCompiled, Complete = false, BuildErrors = why };
+
+    /// <summary>This result, of a build that compiles, with what came of starting it.</summary>
+    public VerifyReport With(BuildStart start) => this with
+    {
+        Start = start,
+        Status = start.Outcome switch
+        {
+            StartOutcome.Started => Status,
+            StartOutcome.Failed => VerifyStatus.DoesNotStart,
+            _ => VerifyStatus.StartNotVerified,
+        },
+    };
 
     private static bool UnderAMarker(VerifiedError e) => e.FlaggedBy?.Via == FlaggedVia.Marker;
 
@@ -210,6 +270,16 @@ internal sealed record VerifyReport
                     d.ValueKind == JsonValueKind.Object && d.TryGetProperty("flaggedBy", out var by) && by.ValueKind == JsonValueKind.Object
                         ? new FlaggedBy(Text(by, "via") ?? "", Text(by, "ruleId") ?? "", Text(by, "file") ?? "", Number(by, "line"))
                         : null)).ToList(),
+                Start = v.TryGetProperty("start", out var s) && s.ValueKind == JsonValueKind.Object
+                    ? new BuildStart
+                    {
+                        Outcome = Text(s, "outcome") ?? StartOutcome.NotVerified,
+                        ExitCode = s.TryGetProperty("exitCode", out _) ? Number(s, "exitCode") : null,
+                        ExceptionType = Text(s, "exceptionType"),
+                        Message = Text(s, "message"),
+                        Reason = Text(s, "reason"),
+                    }
+                    : null,
                 BuildErrors = Items(v, "buildErrors").Where(e => e.ValueKind == JsonValueKind.String).Select(String).OfType<string>().ToList(),
             };
         }

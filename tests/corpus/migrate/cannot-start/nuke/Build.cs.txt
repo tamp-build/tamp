@@ -1,0 +1,21 @@
+using System;
+using Nuke.Common;
+using static Nuke.Common.Tools.DotNet.DotNetTasks;
+
+// Migrate corpus, case "cannot-start": the migrated build compiles, and every run of it stops while Tamp builds the
+// target graph, "--list" included. Tamp takes the name of a target in DependsOn, not an expression that gives one.
+class Build : NukeBuild
+{
+    public static int Main() => Execute<Build>(x => x.Pack);
+
+    Target Compile => _ => _
+        .Executes(() => DotNetBuild(s => s.SetProjectFile("Example.sln")));
+
+    Target Test => _ => _
+        .DependsOn(Compile)
+        .Executes(() => DotNetTest(s => s.SetProjectFile("Example.sln")));
+
+    Target Pack => _ => _
+        .DependsOn(IsServerBuild ? Test : Compile)
+        .Executes(() => Console.WriteLine("pack"));
+}

@@ -7,14 +7,14 @@ description: The loop an agent follows after `tamp migrate nuke` to take a migra
 
 You are finishing a migration that `tamp migrate nuke` started. The rewriter converted what it could and left a `// TAMP-MIGRATE(<rule-id>): …` marker at what it could not. You need this page, the [mapping reference](mapping-reference.md) and the tools below. Read this page to the end before you edit anything.
 
-**No markers and a clean compile is the halfway point, not the end.** Some code compiles, carries no marker and is still wrong when it runs. [Phase 3](#phase-3-run-it) is where you find it.
+**No markers and a `clean` verify is the halfway point, not the end.** `clean` covers two things: the build compiles, and it starts (it was run with `--list`, so Tamp could construct it and build its target graph). It does not cover **what the targets do when they run**: `--list` runs none of them, and some code compiles, carries no marker and still does the wrong thing, or nothing. [Phase 3](#phase-3-run-it) is where you find it.
 
 ## Tools
 
 | To learn | MCP (`tamp mcp`) | Command line |
 |---|---|---|
 | markers left | `migration_status` | search `build/` for `TAMP-MIGRATE(`, the `.csproj` included |
-| compiler errors, and which marker explains each | `compile_diagnostics` | `tamp migrate nuke --dry-run --verify --allow-dirty` |
+| compiler errors, which marker explains each, and whether a build without errors starts | `compile_diagnostics` | `tamp migrate nuke --dry-run --verify --allow-dirty` |
 | Tamp's targets and edges | `migration_status` (parity), `list_targets` | `dotnet run --project build -- --list-tree`, or `--list --format=json` for every kind of edge |
 | which targets a target pulls in | `plan` | `dotnet run --project build -- <Target> --plan` |
 | the command lines it would run | | `dotnet run --project build -- <Target> --dry-run` |
@@ -24,7 +24,7 @@ You are finishing a migration that `tamp migrate nuke` started. The rewriter con
 
 If `compile_diagnostics` is missing, your Tamp predates it: use the command line.
 
-`incomplete` and `not-compiled` (exit code 5) are not a pass. Fix the syntax error or the restore first. `not-run` says nothing about the build: the check itself could not be made, and `notVerified` says why.
+`incomplete`, `not-compiled` and `start-not-verified` (exit code 5) are not a pass. For the first two, fix the syntax error or the restore first; for the third, `start.reason` says why the build was not started, or that it ran past the time limit. `does-not-start` (exit code 7) means that it compiles and every run of it fails: `start` has the exception, and it is yours to fix before anything else. `not-run` says nothing about the build: the check itself could not be made, and `notVerified` says why.
 
 ## Phase 1: record what NUKE does
 
@@ -55,7 +55,7 @@ For each step:
 3. Compile. This rewrites `tamp-migration.md` and `.json`: commit `build/` only, and `git restore` those two. Errors should fall and unflagged errors must stay at 0. If a new unflagged error appears, fix it before you go on.
 4. Commit, with the rule id and the decision in the message.
 
-The graph cannot be checked in this phase: Tamp has no graph to show until the build compiles.
+The graph cannot be checked in this phase: Tamp has no graph to show until the build compiles. From the first compile without errors on, verify starts the build too. That runs the build class's constructor and field initializers, and no target.
 
 ### Components: restate the whole behaviour
 
@@ -86,7 +86,7 @@ The first two can be in code with no marker. The rewriter marks the second, and 
 ## Phase 3: run it
 
 1. Build the project and read the `TAMP…` warnings. `--verify` counts errors only.
-2. `--list-tree`. If it throws "expects a simple target reference", the message names the target and what to write.
+2. `--list-tree`. It works if verify is `clean`. If verify says `does-not-start` with "expects a simple target reference", the message names the target and what to write.
 3. Compare with the NUKE list from phase 1: every target, every dependency. Use `--list --format=json` for `Before`, `After` and `Triggers`.
 4. Run the safe targets in dependency order and compare each command line with NUKE's (`--events build.ndjson` records them as `tool.invoked`). Every difference is either fixed or written down.
 5. Check that what a target `Produces` shows up in `outputs` of its `target.finished` event.
@@ -103,7 +103,7 @@ On a finished build, `tamp migrate nuke --dry-run --verify` says that 0 files wo
 ## Done when
 
 - no marker is left, in the `.csproj` either;
-- the compile is `clean`;
+- verify is `clean`: the build compiles and starts;
 - every NUKE target exists with the same dependencies and order, and you can explain each extra one;
 - the safe targets ran, and their commands match NUKE's or the difference is written down;
 - your report lists the behaviour that changed, the targets you did not run, and what CI still needs.

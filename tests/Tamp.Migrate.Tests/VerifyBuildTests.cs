@@ -4,7 +4,7 @@ using Xunit;
 namespace Tamp.Migrate.Tests;
 
 /// <summary>
-/// The one place the real compile runs: <c>--verify</c> through <see cref="DotnetBuildCompiler"/>, which starts
+/// The place the real compile runs (<see cref="BuildStartTests"/> has the real start): <c>--verify</c> through <see cref="DotnetBuildCompiler"/>, which starts
 /// <c>dotnet build</c> with the injected targets file and the embedded probe. Everything else about the compile
 /// is tested from canned input; what is here can only be seen in a real build:
 /// <list type="bullet">
@@ -198,8 +198,10 @@ public sealed class VerifyBuildTests : IDisposable
         var again = Program.Run(["nuke", "--root", root, "--dry-run", "--verify"], new DotnetBuildCompiler(scratch));
 
         var clean = VerifyReport.Read(File.ReadAllText(Path.Combine(real, "tamp-migration.json")))!;
-        Assert.True(clean.Status == VerifyStatus.Clean, string.Join("\n", clean.BuildErrors.Concat(clean.Diagnostics.Select(d => $"{d.Id}: {d.Message}"))));
-        Assert.Equal(MigrateExitCodes.Success, again);
+        // It compiles. It has nothing of Tamp's in it, so it was not started, and that is no pass (BuildStartTests has one that is).
+        Assert.True(clean.Status == VerifyStatus.StartNotVerified, string.Join("\n", clean.BuildErrors.Concat(clean.Diagnostics.Select(d => $"{d.Id}: {d.Message}"))));
+        Assert.Contains("could not be shown to be a Tamp build, so it was not run", clean.Start?.Reason, StringComparison.Ordinal);
+        Assert.Equal(MigrateExitCodes.NotVerified, again);
         Assert.Empty(Directory.EnumerateFileSystemEntries(scratch));
         Assert.Equal(before, Listing(real));
     }
