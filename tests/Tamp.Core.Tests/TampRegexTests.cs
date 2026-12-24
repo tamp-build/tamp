@@ -23,7 +23,6 @@ public sealed class TampRegexTests : IDisposable
     // ------------------------------------------------------------------ one timeout, in one place
 
     [Theory]
-    [InlineData(typeof(GitRepository), "RemoteUrlRegex")]
     [InlineData(typeof(Solution), "ProjectLineRegex")]
     [InlineData(typeof(TargetDefinition), "SimpleIdentifier")]
     public void Every_Site_Uses_The_Shared_Timeout(Type owner, string field)
@@ -68,9 +67,7 @@ public sealed class TampRegexTests : IDisposable
     {
         // The old lazy `(.+?)\s*$` re-tried the tail at every character: quadratic on a long whitespace run.
         var line = "\turl = a" + new string(' ', 200_000) + "b" + new string(' ', 200_000);
-        // No stopwatch (#202): a backtracking pattern hits TampRegex.MatchTimeout on this input and
-        // TampRegex.Match throws InvalidDataException, which fails the assertions below. Timing the call
-        // measured file I/O and runner load, not the regex.
+        // The value is now read one character at a time (#294), so there is no pattern to time out.
         var repo = LoadRepo(line);
         Assert.StartsWith("a ", repo.RemoteUrl, StringComparison.Ordinal);
         Assert.EndsWith(" b", repo.RemoteUrl, StringComparison.Ordinal);

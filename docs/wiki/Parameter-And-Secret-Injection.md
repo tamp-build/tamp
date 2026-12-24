@@ -199,17 +199,27 @@ Override the discovery with an explicit path:
 
 Reads `.git/HEAD`, `.git/refs/heads/*`, and `.git/config` directly — no shell-out to `git`. Works on machines without git installed, as long as the working tree was cloned.
 
-In a linked worktree (`git worktree add`) or a submodule, the values are the worktree's or submodule's own, not those of the checkout around it. The repository it belongs to must be there too: a worktree mounted alone into a container has no `HEAD` to read, and the error says which path is missing. `GIT_DIR` and `GIT_WORK_TREE` are not read. If `build/` itself is a submodule shared between repositories, `[GitRepository]` describes the build scripts; for the product's branch and commit, declare `GitRepository Repo => GitRepository.Load(RootDirectory.Parent);` instead.
+In a linked worktree (`git worktree add`) or a submodule, the values are the worktree's or submodule's own, not those of the checkout around it. The repository it belongs to must be there too: a worktree mounted alone into a container has no `HEAD` to read, and the error says which path is missing. If `build/` itself is a submodule shared between repositories, `[GitRepository]` describes the build scripts; for the product's branch and commit, declare `GitRepository Repo => GitRepository.Load(RootDirectory.Parent);` instead.
 
 ```csharp
 [GitRepository] readonly GitRepository Git;
 
 Git.Branch         // current branch name, null on detached HEAD
-Git.Commit         // 40-char SHA
-Git.RemoteUrl      // origin URL
+Git.Commit         // 40-char SHA (64 in a SHA-256 repository)
+Git.RemoteUrl      // origin URL, as .git/config has it
 Git.IsDetachedHead
 Git.Root           // working-tree root (AbsolutePath)
 ```
+
+`RemoteUrl` is null without an `origin`. An `[include]` in the config file is not followed, and `url.<base>.insteadOf` is not applied.
+
+What it can't read stops the build with the reason, instead of giving a wrong commit:
+
+| Repository | What to do |
+|---|---|
+| Refs in the reftable format (`git init --ref-format=reftable`) | Ask `git` (`git rev-parse HEAD`), or convert with `git refs migrate --ref-format=files` (git 2.46 or later) |
+| Bare, so without a working tree | Build in a clone or a `git worktree add` of it |
+| Git directory named only by `GIT_DIR` | Tamp does not read `GIT_DIR` or `GIT_WORK_TREE`. Write a file named `.git` at the root of the working tree with the line `gitdir: <path>` |
 
 ### `[NuGetPackage]`
 

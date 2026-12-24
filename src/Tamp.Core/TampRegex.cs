@@ -7,15 +7,15 @@ namespace Tamp;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Every pattern Tamp.Core runs is anchored and linear-time, over small inputs: one line of
-/// <c>.git/config</c>, one <c>Project(...)</c> line of a <c>.sln</c>, one target name. A normal match
-/// takes microseconds, so <see cref="MatchTimeout"/> is a ceiling at least five orders of magnitude
-/// above real use. It isn't a budget. It exists so that a future pattern edit that introduces
+/// Every pattern Tamp.Core runs is anchored and linear-time, over small inputs: one
+/// <c>Project(...)</c> line of a <c>.sln</c>, one target name. A normal match takes microseconds, so
+/// <see cref="MatchTimeout"/> is a ceiling at least five orders of magnitude above real use.
+/// It isn't a budget. It exists so that a future pattern edit that introduces
 /// backtracking, or a pathological file, fails with a diagnostic instead of hanging the build.
 /// </para>
 /// <para>
 /// A timeout is never read as "no match". A silent miss would mean a project quietly dropped from a
-/// solution, or a remote URL quietly unknown. <see cref="Match"/> throws <see cref="InvalidDataException"/>
+/// solution. <see cref="Match"/> throws <see cref="InvalidDataException"/>
 /// naming what was being parsed and how long the input was.
 /// </para>
 /// </remarks>
