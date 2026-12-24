@@ -274,17 +274,13 @@ License: MIT — see [LICENSE](LICENSE) and [ADR 0007](docs/adr/0007-license-mit
 
 ## CI platform coverage
 
-Every release is built and tested on **Linux, Windows and macOS**, on both `net10.0` and `net11.0`.
+Every pull request and every push to `main` is built and tested on **Linux and Windows**, on both `net10.0` and
+`net11.0`. **macOS** is built and tested every night, and on a manual run of the CI workflow, not on each change
+([tamp#296](https://github.com/tamp-build/tamp/issues/296)). So a release has passed Linux and Windows on its own
+commit, and macOS on a commit that can be up to a day older.
 
-> **macOS CI was suspended 2026-11-05 and restored 2026-11-25** ([tamp#162](https://github.com/tamp-build/tamp/issues/162)).
-> GitHub's macOS arm64 runner pool had been failing to assign a machine: the job sat with an empty
-> `runner_name` and zero steps for about fifteen minutes and was then cancelled, so it never ran a
-> step and produced no log — a GitHub-side assignment failure, not a workflow problem, reporting as a
-> red check on pull requests that were otherwise green.
+> Hosted macOS runners are scarce. With macOS on every change, a job could wait a day for a runner and then be
+> cancelled, which marked a run as failed although every test in it had passed.
 >
-> It is **not entirely gone**, and the rate is worth knowing rather than discovering: measured across
-> run *attempts* (not just latest-attempt results, which hide anything that was re-run), stranding
-> runs at about **0.6% at rest and 1.9% while many repos' CI is pushed at once**.
->
-> If you see it, the signature is unambiguous — **`conclusion=cancelled`, empty `runner_name`,
-> `steps=0`** — and **re-running the job is the fix**. It is never a test failure, because no test ran.
+> If a macOS job is **cancelled with an empty `runner_name` and no steps**, no runner was assigned to it. That is
+> capacity, never a test failure, because no test ran, and **re-running the job is the fix**.

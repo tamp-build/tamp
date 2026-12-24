@@ -18,9 +18,13 @@ the packages actually arrived; a green workflow is not proof.
 
 ## Why "wait for CI first"
 
-Every publishing repo's release refuses to publish until CI has passed on the tagged commit, and gives up after
-**10 minutes**. Tag too early and the release fails having published nothing. A stranded macOS CI job takes 15
-minutes to be cancelled, so tagging straight after a merge can fail for no reason in the code.
+Every publishing repo's release refuses to publish until the **Ubuntu and Windows** CI jobs have passed on the tagged
+commit, and gives up after **20 minutes**. Tag too early and the release waits for them. Tag a commit on which either
+did not pass and it publishes nothing.
+
+macOS is not part of this. It runs on a schedule and not on each commit
+([tamp#296](https://github.com/tamp-build/tamp/issues/296)), and a release does not wait for a macOS job that has no
+runner. A job that has *failed* in the newest CI run on the commit still blocks the release, whichever job it is.
 
 ## Authentication
 
