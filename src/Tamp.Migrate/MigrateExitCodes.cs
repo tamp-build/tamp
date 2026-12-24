@@ -31,7 +31,7 @@ internal static class MigrateExitCodes
     /// dotnet, a failed restore, a compile that ran past its time limit), or the compiler stopped early and its
     /// error list is partial, with no unflagged error in the part it did report, or it compiles and it could not be
     /// told whether it starts (it was not shown to be a Tamp build and so not started, or it ran past the time
-    /// limit). Not a pass: nobody knows yet what is wrong with it, if anything.
+    /// limit), or the output of one of these steps could not be read to its end. Not a pass: nobody knows yet what is wrong with it, if anything.
     /// </summary>
     public const int NotVerified = 5;
 

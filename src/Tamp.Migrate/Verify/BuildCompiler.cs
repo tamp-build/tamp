@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
+using Tamp.Cli;
 
 namespace Tamp.Migrate.Verify;
 
@@ -78,8 +79,11 @@ internal interface IBuildCompiler
 /// When the build has source generators of its own, a second pass compiles their output in (see the probe).
 /// </summary>
 /// <param name="scratchRoot">Where the per-run scratch directory is made; the OS temp directory by default.</param>
-internal sealed class DotnetBuildCompiler(string? scratchRoot = null) : IBuildCompiler
+/// <param name="run">Runs <c>dotnet</c>: executable, arguments, working directory, time limit. <see cref="Run(string, IReadOnlyList{string}, string, TimeSpan)"/> by default.</param>
+internal sealed class DotnetBuildCompiler(string? scratchRoot = null, Func<string, IReadOnlyList<string>, string, TimeSpan, DotnetBuildCompiler.Finished>? run = null) : IBuildCompiler
 {
+    private readonly Func<string, IReadOnlyList<string>, string, TimeSpan, Finished> _run = run ?? Run;
+
     private const string ProbeResource = "Tamp.Migrate.Probe.dll";
     private const string ScratchPrefix = "tamp-migrate-verify-";
 
@@ -112,8 +116,8 @@ internal sealed class DotnetBuildCompiler(string? scratchRoot = null) : IBuildCo
 
             // Is it NUKE's? Only the resolved graph knows. When the restore fails there is no answer, and the build
             // below fails on the same restore and says why.
-            var resolved = Run(dotnet, ResolvedPackages.Arguments(projectPath), projectDirectory, timeout - clock.Elapsed);
-            if (resolved.TimedOut) return TimedOut(timeout);
+            var resolved = _run(dotnet, ResolvedPackages.Arguments(projectPath), projectDirectory, timeout - clock.Elapsed);
+            if (NoAnswer(resolved, "The restore of the build project", timeout) is { } unresolved) return unresolved;
             var packages = ResolvedPackages.Read(ResolvedPackages.AssetsFile(resolved.StandardOutput, projectDirectory));
             if (packages.Nuke is { } nuke)
                 return new CompileResult { Succeeded = false, Complete = false, NukePackage = nuke };
@@ -121,18 +125,18 @@ internal sealed class DotnetBuildCompiler(string? scratchRoot = null) : IBuildCo
 
             // The property that imports the targets file is global, so it replaces the repository's own value
             // of it. Read that first, and import it from the targets file.
-            var evaluated = Run(dotnet, EvaluateArguments(projectPath), projectDirectory, timeout - clock.Elapsed);
-            if (evaluated.TimedOut) return TimedOut(timeout);
+            var evaluated = _run(dotnet, EvaluateArguments(projectPath), projectDirectory, timeout - clock.Elapsed);
+            if (NoAnswer(evaluated, "The evaluation of the build project", timeout) is { } unevaluated) return unevaluated;
             var chained = evaluated.ExitCode == 0 ? ChainedTargets(evaluated.StandardOutput, projectDirectory) : null;
 
             // Every file the evaluated project is made of, each named on a line of its own.
             var whole = Path.Combine(scratch, "project.xml");
-            var preprocessed = Run(dotnet, ["msbuild", projectPath, "-nologo", "-pp:" + whole], projectDirectory, timeout - clock.Elapsed);
-            if (preprocessed.TimedOut) return TimedOut(timeout);
+            var preprocessed = _run(dotnet, ["msbuild", projectPath, "-nologo", "-pp:" + whole], projectDirectory, timeout - clock.Elapsed);
+            if (NoAnswer(preprocessed, "The evaluation of the build project", timeout) is { } unlisted) return unlisted;
 
             var first = Path.Combine(scratch, "1") + Path.DirectorySeparatorChar;
-            var build = Run(dotnet, BuildArguments(projectPath, targets, first, chained), projectDirectory, timeout - clock.Elapsed);
-            if (build.TimedOut) return TimedOut(timeout);
+            var build = _run(dotnet, BuildArguments(projectPath, targets, first, chained), projectDirectory, timeout - clock.Elapsed);
+            if (NoAnswer(build, "dotnet build", timeout) is { } unbuilt) return unbuilt;
             var inputs = preprocessed.ExitCode == 0 ? Inputs(whole, first, dotnet, scratch) : null;
             if (build.ExitCode == 0) return new CompileResult { Succeeded = true, Inputs = inputs };
 
@@ -147,8 +151,8 @@ internal sealed class DotnetBuildCompiler(string? scratchRoot = null) : IBuildCo
                 // The probe saw the compilation before the build's other generators added to it. Compile again,
                 // with what they wrote handed back for the probe to add.
                 var second = Path.Combine(scratch, "2") + Path.DirectorySeparatorChar;
-                var again = Run(dotnet, BuildArguments(projectPath, targets, second, chained, generatedDirectory), projectDirectory, timeout - clock.Elapsed);
-                if (again.TimedOut) return TimedOut(timeout);
+                var again = _run(dotnet, BuildArguments(projectPath, targets, second, chained, generatedDirectory), projectDirectory, timeout - clock.Elapsed);
+                if (NoAnswer(again, "dotnet build, run a second time with the generated code,", timeout) is { } notAgain) return notAgain;
                 var withGenerated = Logs(second);
                 if (withGenerated.Any(l => l.GeneratedIncluded > 0))
                 {
@@ -180,7 +184,7 @@ internal sealed class DotnetBuildCompiler(string? scratchRoot = null) : IBuildCo
         }
     }
 
-    public BuildStart Start(string root, string projectPath, TimeSpan timeout) => new BuildStarter(Run).Start(root, projectPath, timeout);
+    public BuildStart Start(string root, string projectPath, TimeSpan timeout) => new BuildStarter(_run).Start(root, projectPath, timeout);
 
     // A scratch directory, so best effort; but a process that was just stopped can hold a file in it for a
     // moment longer, so not on the first refusal.
@@ -309,21 +313,41 @@ internal sealed class DotnetBuildCompiler(string? scratchRoot = null) : IBuildCo
     private static string Escape(string value) =>
         value.Replace("%", "%25", StringComparison.Ordinal).Replace(";", "%3B", StringComparison.Ordinal).Replace(",", "%2C", StringComparison.Ordinal);
 
+    /// <summary>What came of a process.</summary>
+    /// <param name="ExitCode">Its exit code; meaningless when it timed out.</param>
+    /// <param name="StandardOutput">Everything it wrote there, unless <see cref="OutputIncomplete"/>.</param>
+    /// <param name="StandardError">Everything it wrote there, unless <see cref="OutputIncomplete"/>.</param>
+    /// <param name="TimedOut">It ran past its time limit and was stopped.</param>
     internal sealed record Finished(int ExitCode, string StandardOutput, string StandardError, bool TimedOut)
     {
+        /// <summary>
+        /// Its output was not read to the end: what is here is only the part that was, possibly nothing. No verdict can
+        /// come from such a run, whatever the exit code (#321).
+        /// </summary>
+        public bool OutputIncomplete { get; init; }
+
+        /// <summary>What to say about <see cref="OutputIncomplete"/>, after what ended.</summary>
+        public string CutOff =>
+            $"ended with exit code {ExitCode}, but its output could not be read to the end within {ProcessOutput.AfterTheEnd.TotalSeconds:0} seconds after that (a process it started may still be running and hold the output open)";
+
         public string Output => StandardOutput + "\n" + StandardError;
     }
 
-    // One dotnet process, run to its end or to the deadline. On the deadline the whole process tree goes:
+    // One process, run to its end or to the deadline. On the deadline the whole process tree goes:
     // MSBuild's worker nodes and the compiler are children, and would otherwise keep running (and keep this
     // process's pipes open). `slow` is told once when it is still running after a while.
-    internal static Finished Run(string dotnet, IReadOnlyList<string> arguments, string workingDirectory, TimeSpan remaining) =>
-        Run(dotnet, arguments, workingDirectory, remaining, slow: null);
+    internal static Finished Run(string executable, IReadOnlyList<string> arguments, string workingDirectory, TimeSpan remaining) =>
+        Run(executable, arguments, workingDirectory, remaining, slow: null);
 
-    internal static Finished Run(string dotnet, IReadOnlyList<string> arguments, string workingDirectory, TimeSpan remaining, (TimeSpan After, Action Say)? slow)
+    internal static Finished Run(string executable, IReadOnlyList<string> arguments, string workingDirectory, TimeSpan remaining, (TimeSpan After, Action Say)? slow) =>
+        Run(executable, arguments, workingDirectory, remaining, slow, ProcessOutput.AfterTheEnd, stream => stream);
+
+    /// <summary>The same with <paramref name="afterTheEnd"/> as the wait for the rest of the output, and each stream read <paramref name="through"/> something else (tests).</summary>
+    internal static Finished Run(string executable, IReadOnlyList<string> arguments, string workingDirectory, TimeSpan remaining, (TimeSpan After, Action Say)? slow,
+        TimeSpan afterTheEnd, Func<TextReader, TextReader> through)
     {
         if (remaining <= TimeSpan.Zero) return new Finished(-1, "", "", TimedOut: true);
-        var psi = new ProcessStartInfo(dotnet)
+        var psi = new ProcessStartInfo(executable)
         {
             WorkingDirectory = workingDirectory, // the repository's global.json picks the SDK
             RedirectStandardInput = true, // closed below: the build must not read what this tool was given (an MCP stream, say)
@@ -337,8 +361,7 @@ internal sealed class DotnetBuildCompiler(string? scratchRoot = null) : IBuildCo
 
         using var process = Process.Start(psi)!;
         process.StandardInput.Close();
-        var stdout = process.StandardOutput.ReadToEndAsync();
-        var stderr = process.StandardError.ReadToEndAsync();
+        var output = new ProcessOutput(through(process.StandardOutput), through(process.StandardError));
         if (slow is { } notice && notice.After < remaining && !process.WaitForExit(notice.After))
         {
             notice.Say();
@@ -353,13 +376,16 @@ internal sealed class DotnetBuildCompiler(string? scratchRoot = null) : IBuildCo
         }
         // The streams end when the last process holding them does. That is normally this one; a straggler it
         // left behind must not turn a build that finished into one that never returns.
-        if (!Task.WaitAll([stdout, stderr], StreamGrace)) return new Finished(process.ExitCode, "", "", TimedOut: false);
-        return new Finished(process.ExitCode, stdout.Result, stderr.Result, TimedOut: false);
+        var complete = output.WaitForEnd(afterTheEnd);
+        return new Finished(process.ExitCode, output.Stdout, output.Stderr, TimedOut: false) { OutputIncomplete = !complete };
     }
 
-    private static readonly TimeSpan StreamGrace = TimeSpan.FromSeconds(30);
-
     private static CompileResult NotBuilt(string why) => new() { Succeeded = false, Complete = false, BuildErrors = [why] };
+
+    // Why nothing can be concluded from a run; null when something can. For every run, also one whose output is not looked at:
+    // what a run printed is known as a whole or the run is not used.
+    private static CompileResult? NoAnswer(Finished run, string what, TimeSpan timeout) =>
+        run.TimedOut ? TimedOut(timeout) : run.OutputIncomplete ? NotBuilt($"{what} {run.CutOff}. No error was counted.") : null;
 
     private static CompileResult TimedOut(TimeSpan timeout) => NotBuilt(
         $"dotnet build did not finish within {timeout.TotalSeconds.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)} s and was stopped (--verify-timeout <seconds> raises the limit).");

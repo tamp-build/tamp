@@ -43,6 +43,11 @@
     <Compile Include="..\Tamp.Cli\Mcp\BuildEntryPoint.cs" Link="Verify\BuildEntryPoint.cs" />
   </ItemGroup>
 
+  <!-- How a child process's output is read, one copy: on threads of its own, and it says when it was not read to the end (#321). -->
+  <ItemGroup>
+    <Compile Include="..\Tamp.Cli\ProcessOutput.cs" Link="Verify\ProcessOutput.cs" />
+  </ItemGroup>
+
   <!--
     The verify option (tamp-build/tamp#198): the probe is a source generator handed to the compile of the migrated
     build, where it reports every compiler error at every stage (csc alone stops at declaration errors). It

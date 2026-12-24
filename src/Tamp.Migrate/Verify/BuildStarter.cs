@@ -35,11 +35,13 @@ internal sealed class BuildStarter(Func<string, IReadOnlyList<string>, string, T
         {
             var built = run(dotnet, BuildGuard.Arguments(project), root, timeout);
             if (built.TimedOut) return BuildStart.NotVerified($"The time limit was reached before the build could be started. {RaiseIt}");
+            if (built.OutputIncomplete) return BuildStart.NotVerified($"Compiling the build to check it {built.CutOff}, so the build was not started.");
             if (BuildGuard.Problem(project, built.ExitCode, built.StandardOutput, built.StandardError) is { } refused) return BuildStart.NotVerified(refused);
 
             var ran = run(dotnet, Arguments(project), root, timeout - clock.Elapsed);
             return ran.TimedOut
                 ? BuildStart.NotVerified($"Run with --list, the build did not end within the time limit and was stopped. Its constructor or a field initializer may be waiting for something. {RaiseIt}")
+                : ran.OutputIncomplete ? BuildStart.NotVerified($"Run with --list, the build {ran.CutOff}.")
                 : Read(ran.ExitCode, ran.StandardError, root, Environment.GetEnvironmentVariables());
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)

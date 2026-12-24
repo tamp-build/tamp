@@ -88,7 +88,7 @@ internal sealed class TampMcpToolset
         + "run the build class's constructor and field initializers; one that can't be shown to be Tamp's is not run. "
         + "Returns JSON: status (clean: it compiles and starts | flagged: every error has a marker | "
         + "unflagged: at least one has none | incomplete: the compiler stopped early and the list is partial, not a pass | "
-        + "not-compiled: the build never reached the compiler and nothing was counted, not a pass | "
+        + "not-compiled: the build never reached the compiler, ran out of time or its output could not be read to the end, and nothing was counted, not a pass | "
         + "does-not-start: it compiles and --list failed, so every run of it fails | start-not-verified: it compiles and it is not known whether it starts, not a pass | not-run: the check itself "
         + "could not be made (the tool could not be fetched, crashed, ran out of time, or tamp-migration.json is damaged), which "
         + "says nothing about the build), project, complete, errors, "

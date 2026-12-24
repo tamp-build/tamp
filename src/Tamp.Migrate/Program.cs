@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using Tamp.Migrate.Mapping;
@@ -324,8 +323,9 @@ internal static class Program
         w.WriteLine("  2 usage, 3 uncommitted changes,");
         w.WriteLine("  4 --verify found unflagged compiler errors, 5 --verify could not verify the build: it did not");
         w.WriteLine("  compile at all (no project, a failed restore, the time limit), the compiler stopped early");
-        w.WriteLine("  (a syntax error) and its partial error list has no unflagged error in it, or it compiles and was");
-        w.WriteLine("  not started or did not finish starting in time. 5 is not a pass.");
+        w.WriteLine("  (a syntax error) and its partial error list has no unflagged error in it, it compiles and was");
+        w.WriteLine("  not started or did not finish starting in time, or the output of one of these steps could not be");
+        w.WriteLine("  read to the end. 5 is not a pass.");
         w.WriteLine("  6 a report file at the root can't be read or replaced. Checked before anything is changed.");
         w.WriteLine("  7 --verify: the build compiles and does not start. The report has the exception.");
     }
@@ -340,32 +340,19 @@ internal static class CleanTree
 
     /// <param name="root">The repository root.</param>
     /// <param name="git">The resolved git executable; null when there is none.</param>
-    internal static string? Problem(string root, string? git)
+    /// <param name="run">Runs it: executable, arguments, working directory, time limit.</param>
+    internal static string? Problem(string root, string? git, Func<string, IReadOnlyList<string>, string, TimeSpan, DotnetBuildCompiler.Finished>? run = null)
     {
         if (git is null) return "git wasn't found on PATH, so a clean working tree can't be confirmed";
 
-        var psi = new ProcessStartInfo(git)
-        {
-            WorkingDirectory = root,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-        };
-        foreach (var a in new[] { "status", "--porcelain", "--untracked-files=normal" }) psi.ArgumentList.Add(a);
         try
         {
-            using var p = Process.Start(psi)!;
-            var stdout = p.StandardOutput.ReadToEndAsync();
-            var stderr = p.StandardError.ReadToEndAsync();
-            if (!p.WaitForExit(30_000))
-            {
-                try { p.Kill(entireProcessTree: true); } catch { /* best effort */ }
-                return "git status timed out, so a clean working tree can't be confirmed";
-            }
-            if (p.ExitCode != 0) return $"{root} isn't a git working tree ({stderr.Result.Trim()})";
+            var status = (run ?? DotnetBuildCompiler.Run)(git, ["status", "--porcelain", "--untracked-files=normal"], root, TimeSpan.FromSeconds(30));
+            if (status.TimedOut) return "git status timed out, so a clean working tree can't be confirmed";
+            if (status.OutputIncomplete) return $"git status {status.CutOff}, so a clean working tree can't be confirmed";
+            if (status.ExitCode != 0) return $"{root} isn't a git working tree ({status.StandardError.Trim()})";
             // This tool's own report files don't count: re-running after a migration is normal.
-            var changed = stdout.Result.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            var changed = status.StandardOutput.Split('\n', StringSplitOptions.RemoveEmptyEntries)
                 .Count(l => !ReportWriter.IsTemporary(l.TrimEnd('\r', '"'))
                          && !l.TrimEnd('\r').EndsWith("tamp-migration.json", StringComparison.Ordinal)
                          && !l.TrimEnd('\r').EndsWith("tamp-migration.md", StringComparison.Ordinal));

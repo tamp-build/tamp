@@ -26,13 +26,13 @@ internal static class VerifyStatus
     /// <summary>At least one compiler error has no marker behind it: the tool left broken code without saying so.</summary>
     public const string Unflagged = "unflagged";
 
-    /// <summary>The build never reached the compiler (no project, no dotnet, a failed restore, a timeout): nothing was counted.</summary>
+    /// <summary>The build never reached the compiler (no project, no dotnet, a failed restore, a timeout), or what it printed could not be read to the end: nothing was counted.</summary>
     public const string NotCompiled = "not-compiled";
 
     /// <summary>The build compiles, and every run of it fails before a target runs: <c>--list</c> did.</summary>
     public const string DoesNotStart = "does-not-start";
 
-    /// <summary>The build compiles, and it is not known whether it starts: it was not started, or stopped at the time limit. Not a pass.</summary>
+    /// <summary>The build compiles, and it is not known whether it starts: it was not started, stopped at the time limit, or its output could not be read to the end. Not a pass.</summary>
     public const string StartNotVerified = "start-not-verified";
 }
 
@@ -45,7 +45,7 @@ internal static class StartOutcome
     /// <summary>It ended with another exit code.</summary>
     public const string Failed = "failed";
 
-    /// <summary>It was not started, or stopped at the time limit: nothing is known about it.</summary>
+    /// <summary>It was not started, stopped at the time limit, or its output could not be read to the end: nothing is known about it.</summary>
     public const string NotVerified = "not-verified";
 }
 

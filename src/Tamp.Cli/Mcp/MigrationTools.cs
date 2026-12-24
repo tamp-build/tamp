@@ -182,7 +182,7 @@ internal sealed class MigrationTools
                 VerifyStatus.Incomplete =>
                     "The compiler stopped before its later stages (it does on a syntax error), so this list is partial. No error in it is unflagged, "
                     + "but the ones not reported yet may be. This is not a pass: fix these and run compile_diagnostics again.",
-                VerifyStatus.NotCompiled => "The build never reached the compiler, so no error was counted. This is not a pass: see buildErrors.",
+                VerifyStatus.NotCompiled => "The build never reached the compiler, or what came of it could not be read, so no error was counted. This is not a pass: see buildErrors.",
                 _ => $"The report's verify status '{v.Status}' is not one this version of tamp knows. It is treated as not verified.",
             },
             BuildErrors = v.Status == VerifyStatus.NotCompiled ? Capped(v.BuildErrors) : null,
