@@ -14,14 +14,19 @@ public sealed class InterruptTests(InterruptedBuild repository) : IClassFixture<
     private static void AssertCleanedUp(InterruptedBuild.Run tamp, int expectedExitCode, string signal)
     {
         var code = tamp.WaitForEnd();
-        var output = tamp.Output;
-        Assert.True(code == expectedExitCode, $"Exit code {code}, not the build's own {expectedExitCode}:\n{output}");
-        Assert.Contains($"tamp: {signal} received", output);
-        Assert.Contains("CLEANUP DONE.", output);
-        Assert.Contains("BUILD ENDS WITH", output);
-        Assert.DoesNotContain("forcing exit", output);   // what a second signal does
-        Assert.True(tamp.BuildIsGone(), $"The build is still running:\n{output}");
+        Assert.True(code == expectedExitCode, $"Exit code {code}, not the build's own {expectedExitCode}: {tamp.Report}");
+        AssertPrinted(tamp, $"tamp: {signal} received");
+        AssertPrinted(tamp, "CLEANUP DONE.");
+        AssertPrinted(tamp, "BUILD ENDS WITH");
+        AssertNotPrinted(tamp, "forcing exit");   // what a second signal does
+        Assert.True(tamp.BuildIsGone(), $"The build is still running: {tamp.Report}");
     }
+
+    private static void AssertPrinted(InterruptedBuild.Run tamp, string text) =>
+        Assert.True(tamp.Output.Contains(text, StringComparison.Ordinal), $"'{text}' was not printed: {tamp.Report}");
+
+    private static void AssertNotPrinted(InterruptedBuild.Run tamp, string text) =>
+        Assert.False(tamp.Output.Contains(text, StringComparison.Ordinal), $"'{text}' was printed: {tamp.Report}");
 
     [Fact]
     public void Without_A_Signal_The_Exit_Code_Is_The_Childs()
@@ -50,10 +55,10 @@ public sealed class InterruptTests(InterruptedBuild repository) : IClassFixture<
         tamp.Type(CtrlC);
 
         var code = tamp.WaitForEnd();
-        Assert.Contains("tamp: forcing exit: second interrupt (SIGINT)", tamp.Output);
-        Assert.DoesNotContain("CLEANUP DONE.", tamp.Output);
-        Assert.True(code == 130, $"Exit code {code}:\n{tamp.Output}");
-        Assert.True(tamp.BuildIsGone(), tamp.Output);
+        AssertPrinted(tamp, "tamp: forcing exit: second interrupt (SIGINT)");
+        AssertNotPrinted(tamp, "CLEANUP DONE.");
+        Assert.True(code == 130, $"Exit code {code}, not 130: {tamp.Report}");
+        Assert.True(tamp.BuildIsGone(), $"The build is still running: {tamp.Report}");
     }
 
     [LinuxFact("setsid")]
@@ -94,8 +99,8 @@ public sealed class InterruptTests(InterruptedBuild repository) : IClassFixture<
         using var tamp = repository.StartAndWaitForTheCompile();
         tamp.Signal(signal);
         var code = tamp.WaitForEnd();
-        Assert.True(code == 128 + signal, $"Exit code {code}, not {128 + signal}:\n{tamp.Output}");
-        Assert.DoesNotContain("BUILD PID", tamp.Output);
+        Assert.True(code == 128 + signal, $"Exit code {code}, not {128 + signal}: {tamp.Report}");
+        AssertNotPrinted(tamp, "BUILD PID");
     }
 
     [WindowsFact]
@@ -110,8 +115,8 @@ public sealed class InterruptTests(InterruptedBuild repository) : IClassFixture<
     {
         using var tamp = repository.StartOnConsoleThatGets(1); // CTRL_BREAK_EVENT
         var code = tamp.WaitForEnd();
-        Assert.True(code == InterruptedBuild.OwnCodeForCtrlBreak, $"Exit code {code}, not the build's own:\n{tamp.Output}");
-        Assert.Contains("CTRL+BREAK HANDLED.", tamp.Output);
-        Assert.True(tamp.BuildIsGone(), tamp.Output);
+        Assert.True(code == InterruptedBuild.OwnCodeForCtrlBreak, $"Exit code {code}, not the build's own: {tamp.Report}");
+        AssertPrinted(tamp, "CTRL+BREAK HANDLED.");
+        Assert.True(tamp.BuildIsGone(), $"The build is still running: {tamp.Report}");
     }
 }

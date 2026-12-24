@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Xunit;
 
 namespace Tamp.Cli.Tests;
@@ -88,33 +89,115 @@ public sealed class MigrateForwarderTests
     public void A_Captured_Run_Returns_What_The_Process_Printed_And_Its_Exit_Code()
     {
         // `dotnet --version`: no build, no network. What it prints is returned, not written to this process's output.
-        var run = MigrateForwarder.CaptureProcess(Dotnet, ["--version"], TimeSpan.FromMinutes(5));
+        var (run, report) = ProcessReport.Of(() => MigrateForwarder.CaptureProcess(Dotnet, ["--version"], TimeSpan.FromMinutes(5)));
 
-        Assert.Equal(0, run.ExitCode);
-        Assert.False(run.TimedOut);
-        Assert.Null(run.StartFailure);
-        Assert.Matches(@"^\d+\.\d+\.\d+", run.Stdout.Trim());
+        Assert.True(run is { ExitCode: 0, TimedOut: false, OutputIncomplete: false, StartFailure: null }, report);
+        Assert.True(Regex.IsMatch(run.Stdout.Trim(), @"^\d+\.\d+\.\d+", RegexOptions.None, TimeSpan.FromSeconds(5)), report);
+    }
+
+    /// <summary>
+    /// #319: the process ended with exit code 0 and nothing of its output had been read when the wait for it was over. That
+    /// came back as a finished run that printed nothing. Whichever stream it is, the result has to say so.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_Captured_Run_Whose_Output_Was_Not_Read_To_The_End_Says_So(bool stdout)
+    {
+        using var never = new ManualResetEvent(false);
+        var streams = 0;
+
+        var (run, report) = ProcessReport.Of(() => MigrateForwarder.CaptureProcess(Dotnet, ["--version"], TimeSpan.FromMinutes(5), TimeSpan.FromMilliseconds(200),
+            stream => streams++ == (stdout ? 0 : 1) ? new HeldUp(never) : stream));
+        never.Set();
+
+        Assert.True(run is { ExitCode: 0, TimedOut: false, OutputIncomplete: true, StartFailure: null }, report);
+        Assert.Equal("half", stdout ? run.Stdout : run.Stderr);
+    }
+
+    /// <summary>A stream that breaks off has not been read to its end either.</summary>
+    [Fact]
+    public void A_Captured_Run_Whose_Output_Breaks_Off_Is_Incomplete()
+    {
+        var (run, report) = ProcessReport.Of(() => MigrateForwarder.CaptureProcess(Dotnet, ["--version"], TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(1), _ => new HeldUp(null)));
+
+        Assert.True(run is { ExitCode: 0, OutputIncomplete: true, Stdout: "half" }, report);
+    }
+
+    /// <summary>
+    /// #319: the pool may have no thread to spare for as long as anyone waits, and `tamp mcp` runs its tools on it. So
+    /// what a process prints is read on other threads.
+    /// </summary>
+    [Fact]
+    public void The_Output_Is_Not_Read_On_The_Thread_Pool()
+    {
+        var readers = new System.Collections.Concurrent.ConcurrentBag<bool>();
+
+        var (run, report) = ProcessReport.Of(() => MigrateForwarder.CaptureProcess(Dotnet, ["--version"], TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(1),
+            stream => new Observed(stream, () => readers.Add(Thread.CurrentThread.IsThreadPoolThread))));
+
+        Assert.True(run is { ExitCode: 0, OutputIncomplete: false }, report);
+        Assert.True(readers.Count >= 2, $"{readers.Count} reads; {report}");
+        Assert.DoesNotContain(true, readers);
+    }
+
+    /// <summary>Gives "half", and then no more until the event; without one, it fails.</summary>
+    private sealed class HeldUp(WaitHandle? until) : TextReader
+    {
+        private bool _given;
+
+        public override int Read(char[] buffer, int index, int count)
+        {
+            if (!_given)
+            {
+                _given = true;
+                "half".CopyTo(0, buffer, index, 4);
+                return 4;
+            }
+            if (until is null) throw new IOException("broken off");
+            until.WaitOne();
+            return 0;
+        }
+
+        public override ValueTask<int> ReadAsync(Memory<char> buffer, CancellationToken cancellationToken = default) =>
+            new(Task.Run(() =>
+            {
+                var chars = new char[buffer.Length];
+                var n = Read(chars, 0, chars.Length);
+                chars.AsSpan(0, n).CopyTo(buffer.Span);
+                return n;
+            }, cancellationToken));
+    }
+
+    private sealed class Observed(TextReader inner, Action onRead) : TextReader
+    {
+        public override int Read(char[] buffer, int index, int count)
+        {
+            onRead();
+            return inner.Read(buffer, index, count);
+        }
+
+        public override ValueTask<int> ReadAsync(Memory<char> buffer, CancellationToken cancellationToken = default) =>
+            new(Task.Run(() => { onRead(); return inner.Read(buffer.Span); }, cancellationToken));
     }
 
     [Fact]
     public void A_Captured_Run_That_Fails_Returns_Its_Exit_Code_And_What_It_Said()
     {
-        var run = MigrateForwarder.CaptureProcess(Dotnet, ["no-such-file-to-execute.dll"], TimeSpan.FromMinutes(5));
+        var (run, report) = ProcessReport.Of(() => MigrateForwarder.CaptureProcess(Dotnet, ["no-such-file-to-execute.dll"], TimeSpan.FromMinutes(5)));
 
-        Assert.NotEqual(0, run.ExitCode);
-        Assert.True(MigrateForwarder.DispatchFailed(run.ExitCode));
-        Assert.False(run.TimedOut);
-        Assert.Contains("no-such-file-to-execute.dll", run.Stdout + run.Stderr, StringComparison.Ordinal);
+        Assert.True(run is { ExitCode: not 0, TimedOut: false, OutputIncomplete: false, StartFailure: null }, report);
+        Assert.True(MigrateForwarder.DispatchFailed(run.ExitCode), report);
+        Assert.True((run.Stdout + run.Stderr).Contains("no-such-file-to-execute.dll", StringComparison.Ordinal), report);
     }
 
     [Fact]
     public void A_Captured_Run_Past_Its_Time_Limit_Is_Stopped_And_Says_So()
     {
         // No time at all: the process is stopped before it can finish, and the call still returns.
-        var run = MigrateForwarder.CaptureProcess(Dotnet, ["--info"], TimeSpan.Zero);
+        var (run, report) = ProcessReport.Of(() => MigrateForwarder.CaptureProcess(Dotnet, ["--info"], TimeSpan.Zero));
 
-        Assert.True(run.TimedOut);
-        Assert.Null(run.StartFailure);
+        Assert.True(run is { TimedOut: true, StartFailure: null }, report);
     }
 
     /// <summary>
@@ -144,11 +227,9 @@ public sealed class MigrateForwarderTests
             ? (Path.Combine(Environment.SystemDirectory, "findstr.exe"), new[] { "x" })
             : ("/bin/cat", Array.Empty<string>());
 
-        var run = MigrateForwarder.CaptureProcess(reader, arguments, TimeSpan.FromSeconds(60));
+        var (run, report) = ProcessReport.Of(() => MigrateForwarder.CaptureProcess(reader, arguments, TimeSpan.FromSeconds(60)));
 
-        Assert.Null(run.StartFailure);
-        Assert.False(run.TimedOut);
-        Assert.Equal("", run.Stdout);
+        Assert.True(run is { TimedOut: false, OutputIncomplete: false, StartFailure: null, Stdout: "" }, report);
     }
 
     // ------------------------------------------------------------------ the build project behind `tamp mcp`
@@ -181,13 +262,57 @@ public sealed class MigrateForwarderTests
         Assert.Contains("did not compile within 10 minutes", stderr, StringComparison.Ordinal);
     }
 
+    /// <summary>#319: a compile whose answer was cut off is no answer, even if the part that came looks like one.</summary>
+    [Fact]
+    public void A_Build_Is_Not_Started_On_Half_An_Answer_From_The_Compile()
+    {
+        using var build = new GuardedBuild();
+        build.Compile("class Build : Tamp.TampBuild { static int Main(string[] args) => Execute<Build>(args); }", ["Tamp.Core"]);
+
+        var (exit, stdout, stderr) = build.Invoker(cutOff: "build").Run(["--list"]);
+
+        Assert.Equal((-1, ""), (exit, stdout));
+        Assert.Contains("compiled, but its output could not be read to the end", stderr, StringComparison.Ordinal);
+        Assert.Contains("Nothing was run.", stderr, StringComparison.Ordinal);
+        Assert.False(build.WasRun);
+    }
+
+    /// <summary>#319: every tool that answers with what the build printed gives an error instead of the part that was read.</summary>
+    [Fact]
+    public void A_List_Or_Plan_That_Was_Cut_Off_Is_An_Error()
+    {
+        using var build = new GuardedBuild();
+        build.Compile("class Build : Tamp.TampBuild { static int Main(string[] args) => Execute<Build>(args); }", ["Tamp.Core"]);
+        var tools = new Mcp.TampMcpTools(build.Invoker(cutOff: "run"));
+
+        foreach (var answer in new[] { tools.ListTargets(), tools.DescribeTarget("Pack"), tools.Plan("Pack") })
+        {
+            using var document = System.Text.Json.JsonDocument.Parse(answer);
+            Assert.Contains("ended with exit code 0, but its output could not be read to the end",
+                document.RootElement.GetProperty("error").GetString(), StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>A target that did run is not reported as one that did not: its exit code does not come from the output. The text says it may be cut short.</summary>
+    [Fact]
+    public void A_Target_That_Ran_Keeps_Its_Exit_Code_And_Says_The_Output_Was_Cut_Off()
+    {
+        using var build = new GuardedBuild();
+        build.Compile("class Build : Tamp.TampBuild { static int Main(string[] args) => Execute<Build>(args); }", ["Tamp.Core"]);
+
+        using var result = System.Text.Json.JsonDocument.Parse(new Mcp.TampMcpTools(build.Invoker(cutOff: "run")).RunTarget("Deploy"));
+
+        Assert.Equal(0, result.RootElement.GetProperty("exitCode").GetInt32());
+        Assert.Contains("its output could not be read to the end", result.RootElement.GetProperty("stderr").GetString(), StringComparison.Ordinal);
+    }
+
     [Fact]
     public void A_Captured_Run_That_Cannot_Start_Says_Why_Instead_Of_Throwing()
     {
-        var run = MigrateForwarder.CaptureProcess(Path.Combine(Path.GetTempPath(), "no-such-dotnet-" + Guid.NewGuid().ToString("N")), ["--version"], TimeSpan.FromMinutes(5));
+        var (run, report) = ProcessReport.Of(() =>
+            MigrateForwarder.CaptureProcess(Path.Combine(Path.GetTempPath(), "no-such-dotnet-" + Guid.NewGuid().ToString("N")), ["--version"], TimeSpan.FromMinutes(5)));
 
-        Assert.NotNull(run.StartFailure);
-        Assert.False(run.TimedOut);
+        Assert.True(run is { TimedOut: false, StartFailure: not null }, report);
     }
 
     [Fact]

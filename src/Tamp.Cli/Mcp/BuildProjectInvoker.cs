@@ -38,17 +38,26 @@ internal sealed class BuildProjectInvoker : IBuildInvoker
         var built = _run(dotnet, BuildGuard.Arguments(_buildProject), ReadLimit);
         if (built.StartFailure is { } notStarted) return (NotRun, string.Empty, notStarted);
         if (built.TimedOut) return (NotRun, string.Empty, $"the build project did not compile within {ReadLimit.TotalMinutes:0} minutes and was stopped. Nothing was run.");
+        if (built.OutputIncomplete) return (NotRun, string.Empty, $"the build project was compiled, but {MigrateRun.IncompleteOutput} Nothing was run.");
         if (BuildGuard.Problem(_buildProject, built.ExitCode, built.Stdout, built.Stderr) is { } refused)
             return (NotRun, string.Empty, RestoreDowngradeDiagnostic.TryDescribe(_buildProject, built.Stdout + "\n" + built.Stderr) is { } downgrade
                 ? refused + Environment.NewLine + downgrade : refused); // #119
 
         // run_target runs the real thing, a deploy perhaps: how long that may take is the build's own business.
-        var limit = args.Contains("--list") || args.Contains("--plan") ? ReadLimit : Timeout.InfiniteTimeSpan;
+        var read = args.Contains("--list") || args.Contains("--plan");
+        var limit = read ? ReadLimit : Timeout.InfiniteTimeSpan;
         // No launch profile: it can name another program to start.
         var run = _run(dotnet, ["run", "--no-build", "--no-launch-profile", "--project", _buildProject, "--", .. args], limit);
-        if (run.StartFailure is { } why) return (NotRun, string.Empty, why);
+        if (run.StartFailure is { } unstarted) return (NotRun, string.Empty, unstarted);
         if (run.TimedOut)
             return (NotRun, string.Empty, $"the build project did not answer within {limit.TotalMinutes:0} minutes and was stopped.");
+        if (run.OutputIncomplete)
+        {
+            var why = $"the build project ended with exit code {run.ExitCode}, but {MigrateRun.IncompleteOutput}";
+            // A list or a plan is the output. A real run is over and done: its exit code stands (and its events are in a file),
+            // or a deploy that succeeded would be taken for one that did not run.
+            return read ? (NotRun, string.Empty, why) : (run.ExitCode, run.Stdout, $"{run.Stderr}{Environment.NewLine}tamp mcp: {why} This text may be cut short.");
+        }
 
         return (run.ExitCode, run.Stdout, run.Stderr);
     }

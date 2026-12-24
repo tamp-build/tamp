@@ -308,6 +308,9 @@ internal sealed class GuardedBuild : IDisposable
 
     public BuildProjectInvoker Invoker(Func<string, string>? answer = null) => Invoker(_properties, answer);
 
+    /// <summary>The invoker, where the output of <c>dotnet build</c> or <c>dotnet run</c> is not read to the end (#319).</summary>
+    public BuildProjectInvoker Invoker(string cutOff) => Invoker(_properties, null, null, cutOff);
+
     /// <summary>The invoker for this build with one property of the project (and the run arguments) different.</summary>
     public BuildProjectInvoker With(string name, string value, string runArguments = "") =>
         Invoker(new Dictionary<string, string>(_properties) { ["RunArguments"] = runArguments, [name] = value }, null);
@@ -320,12 +323,12 @@ internal sealed class GuardedBuild : IDisposable
 
     public BuildProjectInvoker InvokerFor(string project) => Invoker(_properties, null, project);
 
-    private BuildProjectInvoker Invoker(Dictionary<string, string> properties, Func<string, string>? answer, string? project = null) => new(project ?? Project, (_, arguments, limit) =>
+    private BuildProjectInvoker Invoker(Dictionary<string, string> properties, Func<string, string>? answer, string? project = null, string? cutOff = null) => new(project ?? Project, (_, arguments, limit) =>
     {
         Calls.Add(arguments);
         Limits.Add(limit);
         var json = JsonSerializer.Serialize(new { Properties = properties });
-        return arguments[0] == "build" ? new MigrateRun(0, answer?.Invoke(json) ?? json, "") : new MigrateRun(0, "ran", "");
+        return new MigrateRun(0, arguments[0] == "build" ? answer?.Invoke(json) ?? json : "ran", "") { OutputIncomplete = arguments[0] == cutOff };
     });
 
     private static MetadataReference Library(string name, string source, params MetadataReference[] references)

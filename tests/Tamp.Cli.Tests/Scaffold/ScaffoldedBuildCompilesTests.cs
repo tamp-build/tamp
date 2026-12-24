@@ -392,8 +392,9 @@ public sealed class ScaffoldedBuildCompilesTests : IDisposable
 
     private string RunDotnet(string workingDirectory, params string[] args)
     {
+        var clock = Stopwatch.StartNew();
         var (exitCode, output) = TryDotnet(workingDirectory, args);
-        Assert.True(exitCode == 0, output);
+        Assert.True(exitCode == 0, $"`{string.Join(' ', args)}`: {ProcessReport.Of(exitCode, output, "(above)", clock.Elapsed)}");
         return output;
     }
 
@@ -410,14 +411,17 @@ public sealed class ScaffoldedBuildCompilesTests : IDisposable
         // `dotnet test` points its children at its own SDK.
         foreach (var name in start.Environment.Keys.Where(k => k.StartsWith("MSBUILD", StringComparison.OrdinalIgnoreCase)).ToList())
             start.Environment.Remove(name);
+        var clock = Stopwatch.StartNew();
         using var process = Process.Start(start)!;
-        var stderr = process.StandardError.ReadToEndAsync();
-        var stdout = process.StandardOutput.ReadToEndAsync();
+        var output = new ProcessOutput(process.StandardOutput, process.StandardError);
         if (!process.WaitForExit(TimeSpan.FromMinutes(3)))
         {
+            var report = ProcessReport.Of(null, output.Stdout, output.Stderr, clock.Elapsed);
             process.Kill(entireProcessTree: true);
-            Assert.Fail($"`{string.Join(' ', args)}` did not finish within three minutes.");
+            Assert.Fail($"`{string.Join(' ', args)}` did not finish within three minutes: {report}");
         }
-        return (process.ExitCode, stdout.GetAwaiter().GetResult() + stderr.GetAwaiter().GetResult());
+        Assert.True(output.WaitForEnd(TimeSpan.FromMinutes(3)),
+            $"`{string.Join(' ', args)}` ended and its output did not: {ProcessReport.Of(process.ExitCode, output.Stdout, output.Stderr, clock.Elapsed)}");
+        return (process.ExitCode, output.Stdout + output.Stderr);
     }
 }
