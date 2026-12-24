@@ -165,12 +165,13 @@ public sealed class VerifyBuildTests : IDisposable
         var root = Linked(real);
         var scratch = Directory.CreateDirectory(Path.Combine(_temp, "scratch")).FullName;
         var before = Listing(real);
+        var runs = new RunReport();
 
-        var exit = Program.Run(["nuke", "--root", root, "--dry-run", "--verify"], new DotnetBuildCompiler(scratch));
+        var exit = Program.Run(["nuke", "--root", root, "--dry-run", "--verify"], new DotnetBuildCompiler(scratch, runs.Run));
 
         var verify = VerifyReport.Read(File.ReadAllText(Path.Combine(real, "tamp-migration.json")))!;
-        Assert.True(verify.Status != VerifyStatus.NotCompiled, string.Join("\n", verify.BuildErrors));
-        Assert.True(verify.Complete, "the probe did not run: " + string.Join("\n", verify.Diagnostics.Select(d => $"{d.File}:{d.Line} {d.Id}: {d.Message}")));
+        Assert.True(verify.Status != VerifyStatus.NotCompiled, string.Join("\n", verify.BuildErrors.Append(runs.ToString())));
+        Assert.True(verify.Complete, "the probe did not run: " + string.Join("\n", verify.Diagnostics.Select(d => $"{d.File}:{d.Line} {d.Id}: {d.Message}").Append(runs.ToString())));
         // The base type is a declaration-stage error: csc reports it and stops. The two names are in a method
         // body it never binds; they are here because the probe relayed them. The two [GeneratedRegex] methods
         // are not here: the regex generator implements them, and its output was compiled in on a second pass.
@@ -196,11 +197,12 @@ public sealed class VerifyBuildTests : IDisposable
         // The agent's next turn: fix it, check again.
         File.WriteAllText(Path.Combine(real, "build", "Build.cs"), Fixed);
 
-        var again = Program.Run(["nuke", "--root", root, "--dry-run", "--verify"], new DotnetBuildCompiler(scratch));
+        runs = new RunReport();
+        var again = Program.Run(["nuke", "--root", root, "--dry-run", "--verify"], new DotnetBuildCompiler(scratch, runs.Run));
 
         var clean = VerifyReport.Read(File.ReadAllText(Path.Combine(real, "tamp-migration.json")))!;
         // It compiles. It has nothing of Tamp's in it, so it was not started, and that is no pass (BuildStartTests has one that is).
-        Assert.True(clean.Status == VerifyStatus.StartNotVerified, string.Join("\n", clean.BuildErrors.Concat(clean.Diagnostics.Select(d => $"{d.Id}: {d.Message}"))));
+        Assert.True(clean.Status == VerifyStatus.StartNotVerified, string.Join("\n", clean.BuildErrors.Concat(clean.Diagnostics.Select(d => $"{d.Id}: {d.Message}")).Append(runs.ToString())));
         Assert.Contains("could not be shown to be a Tamp build, so it was not run", clean.Start?.Reason, StringComparison.Ordinal);
         Assert.Equal(MigrateExitCodes.NotVerified, again);
         Assert.Empty(Directory.EnumerateFileSystemEntries(scratch));

@@ -325,9 +325,9 @@ the `Tamp.Migrate` tool (.NET 10 SDK). Arguments: `unflaggedOnly` (default `fals
 | `flagged` | every error has a marker that accounts for it |
 | `unflagged` | at least one error has none |
 | `incomplete` | the compiler stopped early and the list is partial: **not a pass** |
-| `not-compiled` | the build never reached the compiler (or ran out of time), so nothing was counted: **not a pass** |
+| `not-compiled` | the build never reached the compiler, ran out of time, or its output could not be read to the end, so nothing was counted: **not a pass** |
 | `does-not-start` | it compiles, and with `--list` it failed: every run of it fails. `start` has the exception |
-| `start-not-verified` | it compiles, and it is not known whether it starts, because it was not started or ran past the time limit: **not a pass** |
+| `start-not-verified` | it compiles, and it is not known whether it starts, because it was not started, ran past the time limit, or its output could not be read to the end: **not a pass** |
 | `not-run` | the check itself could not be made: the tool could not be fetched, crashed, ran out of time or its output was cut off, or `tamp-migration.json` is damaged. It says nothing about the build |
 
 The counts always cover every error; `unflaggedOnly` and `maxDiagnostics` bound the list only, and unflagged errors come

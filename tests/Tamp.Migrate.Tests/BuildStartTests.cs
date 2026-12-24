@@ -174,6 +174,31 @@ public sealed class BuildStartTests : IDisposable
         Assert.True(SpinWait.SpinUntil(() => !IsRunning(id), TimeSpan.FromSeconds(30)), "the build is still running");
     }
 
+    /// <summary>#321: a build that is fine, of which one of the two outputs was not read to the end: there is no verdict, whatever the part that was read says.</summary>
+    [Theory]
+    [InlineData("build", "so the build was not started")]
+    [InlineData("run", "Run with --list, the build ended with exit code 0, but")]
+    public void A_Start_Whose_Output_Was_Cut_Off_Is_Not_Verified(string cutOff, string reason)
+    {
+        Write("repo/build/Build.cs", Build(""));
+        var runs = new RunReport();
+        var calls = new List<string>();
+        var starter = new BuildStarter((dotnet, arguments, directory, limit) =>
+        {
+            calls.Add(arguments[0]);
+            var run = runs.Run(dotnet, arguments, directory, limit);
+            return run with { OutputIncomplete = run.OutputIncomplete || arguments[0] == cutOff };
+        });
+
+        var start = starter.Start(_root, Path.Combine(_root, "build", "_build.csproj"), TimeSpan.FromMinutes(10));
+
+        Assert.True(start.Outcome == StartOutcome.NotVerified, $"{start}\n{runs}");
+        Assert.True(start.Reason!.Contains(reason, StringComparison.Ordinal) && start.Reason.Contains("its output could not be read to the end", StringComparison.Ordinal), $"{start}\n{runs}");
+        Assert.Equal(cutOff == "build" ? ["build"] : ["build", "run"], calls);
+        var report = VerifyReport.Compiled("build/_build.csproj", []).With(start);
+        Assert.Equal((VerifyStatus.StartNotVerified, MigrateExitCodes.NotVerified), (report.Status, report.ExitCode));
+    }
+
     /// <summary>Either would run its default target, whatever it is given.</summary>
     [Theory]
     [InlineData("half migrated", "does not call TampBuild.Execute<T>")]

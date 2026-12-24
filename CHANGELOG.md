@@ -24,6 +24,12 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
   - If it still can't be read to the end, `list_targets`, `describe_target`, `plan`, `migration_status` and `compile_diagnostics` return an error that says so. `run_target` keeps the build's exit code and status and adds a note to `stderr`.
   - Nothing to do after upgrading. If you now get this error every time, something your build project starts stays running with the output open.
 
+- **`tamp migrate nuke --verify` no longer takes output it could not finish reading for the whole answer** ([#321](https://github.com/tamp-build/tamp/issues/321)). `--verify` is new in this version (see Added), so this concerns you only if you built Tamp from `main`. When a step of the check had ended but its output was not read within 30 seconds, as could happen on a very busy machine, the check went on as if the step had printed nothing. It could then compile a build that is still NUKE's, or leave out a targets file the repository adds with `CustomAfterMicrosoftCommonTargets`, count the wrong errors, and even exit `0`.
+
+  - The output is now read independently of how busy the tool is.
+  - If it still can't be read to the end, the exit code is `5`, status `not-compiled` or `start-not-verified`, and the report says why. If you get this every time, something your build starts stays running with the output open.
+  - The check for uncommitted changes before a migration does the same: it refuses with exit code `3`, where it could wait for ever.
+
 - **Ctrl+C through the `tamp` command waits for the build to clean up** ([#305](https://github.com/tamp-build/tamp/issues/305)). `tamp` ended at once, before the build it had started. What the build printed after that, its cleanup targets included, was lost or appeared after the prompt, the exit code was the signal's and not the build's, and on a Linux terminal the build could be forced to exit without cleanup. Now `tamp` stays until the build has ended and exits with the build's exit code; a second Ctrl+C still forces the exit. This applies to Linux, macOS and Windows (there also to Ctrl+Break), and to `tamp migrate`. A build started with `dotnet run --project build` was not affected.
 
   - **SIGINT or SIGTERM sent to `tamp` alone**, as some CI runners and supervisors do, used to leave the build running. It is now passed on, up to a second later.

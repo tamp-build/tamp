@@ -34,15 +34,17 @@ internal sealed record ProjectEvaluation
     public static ProjectEvaluation Of(string root, string project) => Of(root, project, Patience, Console.Error);
 
     // After `patience`, `say` gets a line on what is being waited for.
-    internal static ProjectEvaluation Of(string root, string project, TimeSpan patience, TextWriter say)
+    internal static ProjectEvaluation Of(string root, string project, TimeSpan patience, TextWriter say,
+        Func<string, IReadOnlyList<string>, string, TimeSpan, (TimeSpan After, Action Say)?, DotnetBuildCompiler.Finished>? start = null)
     {
         var directory = Path.GetDirectoryName(project)!;
         if (ExecutableLocator.Current.ResolveDotnet(directory) is not { } dotnet) return new ProjectEvaluation { Problem = "dotnet wasn't found" };
         try
         {
-            var run = DotnetBuildCompiler.Run(dotnet, Arguments(project), directory, Limit, (patience, () => say.WriteLine(
+            var run = (start ?? DotnetBuildCompiler.Run)(dotnet, Arguments(project), directory, Limit, (patience, () => say.WriteLine(
                 $"tamp-migrate: waiting for `dotnet msbuild` to say which files {Path.GetFileName(project)} compiles (it is stopped after {Limit.TotalMinutes:0} minutes, and the run goes on without the answer).")));
             return run.TimedOut ? new ProjectEvaluation { Problem = "it did not answer in time" }
+                : run.OutputIncomplete ? new ProjectEvaluation { Problem = "its answer could not be read to the end" }
                 : run.ExitCode != 0 ? new ProjectEvaluation { Problem = $"dotnet msbuild exited {run.ExitCode}" }
                 : Read(run.StandardOutput, root, project);
         }
