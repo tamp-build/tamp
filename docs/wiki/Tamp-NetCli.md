@@ -55,6 +55,15 @@ DotNet.Build(s => s
 
 Settings: `Project`, `Configuration`, `NoRestore`, `NoIncremental`, `NoDependencies`, `Output`, `Runtime`, `Framework`, `VersionSuffix`, plus arbitrary MSBuild properties via `SetProperty(name, value)` → emitted as `-p:Name=value` pairs.
 
+Pass the plain value to `SetProperty`; Tamp quotes it for MSBuild where that is needed:
+
+```csharp
+.SetProperty("NoWarn", "CS1591;CS1573")                  // two warnings
+.SetProperty("RuntimeIdentifiers", "win-x64;linux-x64")  // two runtime identifiers
+```
+
+`%XX` keeps its MSBuild meaning, an escaped character. A list written as `win-x64%3Blinux-x64` therefore arrives as **one** item that contains a semicolon, and a literal `%41` is written `%2541`. A value that you already put in double quotes yourself is passed on as it is, and MSBuild drops those quotes.
+
 ## DotNet.Test
 
 ```csharp

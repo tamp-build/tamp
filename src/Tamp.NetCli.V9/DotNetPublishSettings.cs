@@ -29,6 +29,10 @@ public sealed class DotNetPublishSettings : DotNetSettingsBase
     public DotNetPublishSettings SetPublishTrimmed(bool v) { PublishTrimmed = v; return this; }
     public DotNetPublishSettings SetPublishReadyToRun(bool v) { PublishReadyToRun = v; return this; }
     public DotNetPublishSettings SetVersionSuffix(string? suffix) { VersionSuffix = suffix; return this; }
+    /// <summary>
+    /// Set an MSBuild property (<c>-p:</c>). Pass the plain value: <c>;</c>, <c>,</c>, quotes, spaces and a trailing
+    /// backslash arrive as written. <c>%XX</c> is an MSBuild escape, so write a literal <c>%41</c> as <c>%2541</c>.
+    /// </summary>
     public DotNetPublishSettings SetProperty(string name, string value) { Properties[name] = value; return this; }
     public DotNetPublishSettings SetVerbosity(DotNetVerbosity v) { Verbosity = v; return this; }
     public DotNetPublishSettings SetWorkingDirectory(string? cwd) { WorkingDirectory = cwd; return this; }
@@ -50,6 +54,6 @@ public sealed class DotNetPublishSettings : DotNetSettingsBase
         if (PublishReadyToRun) yield return "-p:PublishReadyToRun=true";
         if (!string.IsNullOrEmpty(VersionSuffix)) { yield return "--version-suffix"; yield return VersionSuffix!; }
         foreach (var (k, v) in Properties)
-            yield return $"-p:{k}={v}";
+            yield return PropertySwitch(k, v);
     }
 }
