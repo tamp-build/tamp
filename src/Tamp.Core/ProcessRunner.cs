@@ -31,6 +31,7 @@ public static class ProcessRunner
     /// dispatch where the output should just stream through, use
     /// <see cref="Execute"/>.
     /// </remarks>
+    /// <exception cref="CapabilityDeniedException">The build enforces capabilities and denies this command; it was not started.</exception>
     public static CaptureResult Capture(CommandPlan plan, TextWriter? alsoStdout = null, TextWriter? alsoStderr = null)
     {
         if (plan is null) throw new ArgumentNullException(nameof(plan));
@@ -66,6 +67,7 @@ public static class ProcessRunner
             });
         var cancellation = BuildInterrupt.CurrentToken;
         cancellation.ThrowIfCancellationRequested();
+        BuildEvents.ThrowIfDenied(plan);
         process.Start();
         RunToExit(process, plan, output, cancellation);
         ThrowIfStoppedByCancellation(plan, cancellation, process.ExitCode);
@@ -82,9 +84,12 @@ public static class ProcessRunner
     /// can correlate command spans with parent target spans without relying
     /// solely on the activity context chain.
     /// </param>
+    /// <exception cref="CapabilityDeniedException">The build enforces capabilities and denies this command; it was not started.</exception>
     public static int Execute(CommandPlan plan, TextWriter? stdout = null, TextWriter? stderr = null, string? sourceTargetName = null)
     {
         if (plan is null) throw new ArgumentNullException(nameof(plan));
+        // #245: before the span below, so a command that never ran leaves none.
+        BuildEvents.ThrowIfDenied(plan);
 
         var stdoutSink = stdout ?? Console.Out;
         var stderrSink = stderr ?? Console.Error;
@@ -145,7 +150,7 @@ public static class ProcessRunner
         // #125: a cancelled build starts nothing new.
         var cancellation = BuildInterrupt.CurrentToken;
         cancellation.ThrowIfCancellationRequested();
-        var cmdEventSpanId = BuildEvents.ToolInvoked(plan);
+        var cmdEventSpanId = BuildEvents.Announce(plan);
 
         process.Start();
         RunToExit(process, plan, output, cancellation);

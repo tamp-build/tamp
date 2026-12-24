@@ -215,7 +215,8 @@ public interface ITargetDefinition
     /// side effects that don't go through a <see cref="CommandPlan"/> (e.g. a REST client
     /// that mutates a remote system) — mark the target
     /// <see cref="CapabilityTier.SideEffectful"/> so it's gated in agent mode. Command-based
-    /// side effects are covered automatically by <see cref="CommandPlan.RequiredCapability"/>.
+    /// side effects are covered automatically by <see cref="CommandPlan.RequiredCapability"/>, whether the
+    /// target returns the plan or its body starts it with <see cref="ProcessRunner"/> or <see cref="ManagedProcess"/>.
     /// </summary>
     ITargetDefinition Capability(CapabilityTier tier);
     ITargetDefinition RequiresTool(string toolName, string? minVersion = null);

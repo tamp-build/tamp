@@ -10,6 +10,14 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
 
 ### Fixed
 
+- **`--enforce=agent` also covers failure handlers and commands a target starts itself** ([#245](https://github.com/tamp-build/tamp/issues/245)). Without `--allow-side-effects`, side-effectful work is denied. Two kinds were not: the `OnFailureOf` handlers of a failed target, which also ran when that target had itself been denied, and commands that a target's code started with `ProcessRunner.Execute`, `Run` or `Capture`, or with `ManagedProcess`. They are now denied like a command the target returns, with a `gate.evaluated` event. `tamp mcp`'s `run_target` uses the same enforcement. Without `--enforce=agent` nothing changes.
+
+  - **If a target now stops with `BLOCKED`**, it was running a command that publishes, deploys or uses a secret. Pass `--allow-side-effects` (`allowSideEffects` in `run_target`) if that is intended.
+  - In target code the denied call throws the new `CapabilityDeniedException`. `BuildEvents.ToolInvoked` throws it too, so call it before you start a process, not after.
+  - **Work that is not a command**, such as an HTTP client or an SDK, is still covered only by `.Capability(CapabilityTier.SideEffectful)` on the target. Check that your failure handlers have it. [What the gate covers](https://github.com/tamp-build/tamp/blob/main/docs/agent-first.md#capability-tiers--correct-by-default).
+
+- **A component target implemented explicitly is one target, not two** ([#312](https://github.com/tamp-build/tamp/issues/312)). A build class with `Target IPack.Pack => ...` got `Pack` and a second target with the interface's full name, such as `Tamp.Components.IPack.Pack`. `--list` showed both, and one build could run the same body twice: when one target depended on each, or as a failure handler. With `.Default()` on it the build did not start at all. Now there is only `Pack`. **If you used the long name**, on the command line or in `DependsOn("...")`, write `Pack`.
+
 - **`tamp mcp` no longer takes output it could not finish reading for the whole answer** ([#319](https://github.com/tamp-build/tamp/issues/319)). When a build or `tamp migrate` had ended but its output was not read to the end within 30 seconds, the tools went on with the part they had, possibly nothing: `list_targets` and `plan` returned a cut-off or empty text with no error. This could happen on a very busy machine, or when something the build started kept the output open.
 
   - The output is now read independently of how busy `tamp` is.

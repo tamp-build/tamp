@@ -214,8 +214,9 @@ await using var api = await ManagedProcess.StartAsync(plan, new ManagedProcessOp
 
 For a service `ManagedProcess` doesn't fit, emit the events yourself with `BuildEvents.ServiceReady(...)` /
 `BuildEvents.ServiceStopped(...)`. Pass the command span `BuildEvents.ToolInvoked(plan)` returned, so all four
-events share one span. Those emitters flow through `AsyncLocal`, so call them from the target's own flow, not from
-a signal handler; `ManagedProcess` handles that for you.
+events share one span, and call it before you start the process: under `--enforce=agent` it throws for a
+[side-effectful plan](#capability-tiers--correct-by-default). Those emitters flow through `AsyncLocal`, so call them from
+the target's own flow, not from a signal handler; `ManagedProcess` handles that for you.
 
 ## `tamp mcp` — the control surface
 
@@ -435,7 +436,7 @@ fails, that is a caveat.
 
 An agent iterating on a test target should not be able to publish a package or deploy a service
 because a dependency happened to be side-effectful. Targets and commands carry a capability tier
-(`Safe` / `Grey` / `SideEffectful`; revealing a `Secret` implies side-effectful). Under agent
+(`Safe` / `Grey` / `SideEffectful`; a command that declares a `Secret` is side-effectful). Under agent
 enforcement, side-effectful work is **denied by default** and each decision is emitted as a
 `gate.evaluated` event:
 
@@ -447,6 +448,22 @@ dotnet tamp Deploy --enforce=agent --allow-side-effects   # explicit elevation
 `--enforce` **fails closed**: a misspelled value (`--enforce=agnet`) or flag is a hard error, never
 a silent Off — a safety flag must not disable on a typo. Unknown flags in general are rejected (run
 `--help` for the list).
+
+**What the gate covers in a run.** A denied command is not started, and its `secret.access.requested` is not emitted.
+
+- **A target** declared `.Capability(CapabilityTier.SideEffectful)`, before its body.
+- **A command a target returns** from `Executes(...)`.
+- **A command target code starts itself** with `ProcessRunner.Execute`, `Run` or `Capture`, with `ManagedProcess`, or
+  announces with `BuildEvents.ToolInvoked`. The call throws `CapabilityDeniedException`. Left uncaught, it fails the target and
+  stops the build, under `FailureMode.Continue` too. A body that catches it goes on without the command, and
+  `gate.evaluated` still says `blocks: true`.
+- **`OnFailureOf` handlers and their dependencies**, in all of these ways. A denied target or command ends that handler,
+  the other handlers still run, and the original failure stands. Handlers also run when the target that failed was itself
+  denied.
+
+**It judges by the declared tier.** Work that is not a `CommandPlan`, such as an HTTP client, an SDK or
+`System.Diagnostics.Process`, has none: put `.Capability(CapabilityTier.SideEffectful)` on the target that does it.
+Declare it on a failure handler as well.
 
 **Declaring the tier + requirements (fluent API).** A target states its own capability and host
 requirements, which `--list --format json` (and `describe_target`) then report and `--enforce=agent`
@@ -461,7 +478,7 @@ Target Deploy => _ => _
     .Executes(() => ...);
 ```
 
-Revealing a `Secret` implies `SideEffectful` even without `.Capability(...)`. These surface as
+A command that declares a `Secret` is `SideEffectful` even without `.Capability(...)`. The declarations surface as
 `capability` / `requires_network` / `requires_docker` / `requires_admin` in the target catalog, so
 an agent can see what a target needs before running it.
 

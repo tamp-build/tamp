@@ -141,6 +141,10 @@ class Build : TampBuild, ITest, IDotNetCompile   // ITest's shape, but not IDotN
 **Change the target entirely** — declare a `Target` property of the same name on your build. Yours
 wins; the interface's default implementation is not used.
 
+The explicit form, `Target IPack.Pack => _ => ...`, does the same: it is the body of the target `Pack`. If the class
+also declares `Pack` itself, that one is used and the explicit one is not. When two interfaces both have a `Pack`, explicit
+implementations don't settle which one is meant: declare `Pack` on the class.
+
 ---
 
 ## Gotchas
