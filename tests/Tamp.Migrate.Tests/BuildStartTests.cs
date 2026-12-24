@@ -12,8 +12,12 @@ namespace Tamp.Migrate.Tests;
 /// never runs. The builds use the in-tree Tamp.Core, as a package in a folder the test makes: nothing comes from the network, and
 /// the packages are restored beside the project. What is made of the output is in <see cref="BuildStarterTests"/>.
 /// </summary>
+[Collection(RealBuilds)]
 public sealed class BuildStartTests : IDisposable
 {
+    /// <summary>The classes that start real builds, one test at a time: each is several <c>dotnet</c> processes.</summary>
+    internal const string RealBuilds = "real builds";
+
     private readonly string _temp = PhysicalPath.Of(Directory.CreateTempSubdirectory("tamp-migrate-start-").FullName);
     private readonly string _root;
 

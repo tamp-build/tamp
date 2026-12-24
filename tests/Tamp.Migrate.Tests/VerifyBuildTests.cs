@@ -22,6 +22,7 @@ namespace Tamp.Migrate.Tests;
 /// under a NuGet.config with no package source, so the build needs nothing but the SDK the tests already run
 /// on: no network, no Tamp package. Nothing here is timed.
 /// </summary>
+[Collection(BuildStartTests.RealBuilds)]
 public sealed class VerifyBuildTests : IDisposable
 {
     private readonly string _temp = Directory.CreateTempSubdirectory("tamp-migrate-tests-").FullName;
@@ -169,7 +170,7 @@ public sealed class VerifyBuildTests : IDisposable
 
         var verify = VerifyReport.Read(File.ReadAllText(Path.Combine(real, "tamp-migration.json")))!;
         Assert.True(verify.Status != VerifyStatus.NotCompiled, string.Join("\n", verify.BuildErrors));
-        Assert.True(verify.Complete);
+        Assert.True(verify.Complete, "the probe did not run: " + string.Join("\n", verify.Diagnostics.Select(d => $"{d.File}:{d.Line} {d.Id}: {d.Message}")));
         // The base type is a declaration-stage error: csc reports it and stops. The two names are in a method
         // body it never binds; they are here because the probe relayed them. The two [GeneratedRegex] methods
         // are not here: the regex generator implements them, and its output was compiled in on a second pass.
