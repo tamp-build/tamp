@@ -16,18 +16,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS was SUSPENDED 2026-11-05 and RESTORED 2026-11-25 (tamp#162). GitHub's macOS arm64
-        # pool had been failing to assign a runner: the job sat with runner_name empty and zero steps
-        # for ~15 minutes, then was cancelled having executed nothing.
+        # macOS runs every night in nightly.yml, and on a manual run of this workflow: not on pull
+        # requests or pushes (tamp-build/tamp#296). Hosted macOS runners are scarce. With macOS on every
+        # change, a day of fleet-wide changes left 520 runs marked failed whose only job that had not
+        # passed was a macOS job that waited 24 hours for a runner and was cancelled. Ubuntu and Windows
+        # are the required checks, and their job names are unchanged.
         #
-        # Restored on measurement, not on hope: 168 macOS jobs across 14 tamp-build repos that kept
-        # the leg showed 0 stranded and 98.2% success (the 3 failures were real test/tool failures
-        # with a runner and steps). The last stranding anywhere was 2026-11-20, during a burst that
-        # pushed ~45 repos' CI at once -- self-inflicted contention rather than the original defect.
+        # A scheduled or manual run includes Ubuntu and Windows as well, so that it is a complete CI
+        # run: the release workflow reads the newest CI run on a commit and requires both in it.
         #
-        # The tell, if it ever comes back: conclusion=cancelled, runner_name empty, steps=0. That is
-        # runner assignment failing, never a test failure, and re-running the job is the fix.
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # A macOS job that is cancelled with an empty runner_name and no steps was never given a runner.
+        # That is capacity, never a test failure, and re-running the job is the fix.
+        os: ${{ fromJSON((github.event_name == 'push' || github.event_name == 'pull_request') && '["ubuntu-latest","windows-latest"]' || '["ubuntu-latest","windows-latest","macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     env:
       DOTNET_NOLOGO: '1'
