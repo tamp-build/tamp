@@ -64,17 +64,7 @@ internal sealed class ProjectUsings(MigrationMapping mapping, MigrationOptions o
             .Select(f => new UsingsFile(f.Path, f.Text!, UsingsFrom.Project)).ToList();
         foreach (var (name, shared) in new[] { ("Directory.Build.props", UsingsFrom.SharedProps), ("Directory.Build.targets", UsingsFrom.SharedTargets) })
         {
-            for (var at = directory; ; at = Parent(at))
-            {
-                var path = at.Length == 0 ? name : $"{at}/{name}";
-                if (readFile(path) is { } text)
-                {
-                    files.Add(new UsingsFile(path, text, at == directory ? UsingsFrom.Own : shared));
-                    if (Load(text)?.Root is not { } root || !root.Descendants().Any(e => e.Name.LocalName == "Import"
-                        && e.Attribute("Project")?.Value.Contains(name, StringComparison.OrdinalIgnoreCase) == true)) break;
-                }
-                if (at.Length == 0) break;
-            }
+            files.AddRange(PropsFile.Imported(directory, name, readFile).Select(f => new UsingsFile(f.Path, f.Text, f.Own ? UsingsFrom.Own : shared)));
         }
         return files;
 

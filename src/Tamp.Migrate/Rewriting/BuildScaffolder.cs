@@ -28,6 +28,11 @@ internal sealed class BuildScaffolder(
 {
     private static readonly string[] SupportedFrameworks = ["net10.0", "net11.0"];
 
+    private readonly PackageVersions _versions = new(options.BuildDirectory, readFile);
+
+    // A build project was migrated whose package versions are managed centrally.
+    private bool _centralVersions;
+
     public List<GeneratedFile> Generated { get; } = [];
     public List<MigrationSite> Sites { get; } = [];
     public List<string> Warnings { get; } = [];
@@ -56,6 +61,7 @@ internal sealed class BuildScaffolder(
             {
                 case "build-project":
                     foreach (var project in matched) BuildProject(rule, project, packages, usings, shared);
+                    if (_centralVersions && _versions.OwnFile(TampVersion) is { } versions) Generated.Add(versions);
                     break;
                 case "scaffold-bootstrap":
                     // A script someone has since pointed at Tamp is the build's own.
@@ -101,6 +107,7 @@ internal sealed class BuildScaffolder(
         }
         var project = doc.Root!;
         var notes = new List<string>();
+        var style = _versions.StyleOf(project);
 
         // NUKE's own properties (NukeRootDirectory, NukeScriptDirectory, NukeTelemetryVersion, ...).
         foreach (var p in project.Elements("PropertyGroup").Elements().Where(e => e.Name.LocalName.StartsWith("Nuke", StringComparison.Ordinal)).ToList())
@@ -135,8 +142,9 @@ internal sealed class BuildScaffolder(
             var group = References(project).FirstOrDefault()?.Parent ?? AddItemGroup(project);
             var childIndent = Indent(group) + "  ";
             foreach (var id in wanted)
-                InsertLast(group, childIndent, new XElement("PackageReference", new XAttribute("Include", id), new XAttribute("Version", TampVersion)));
+                InsertLast(group, childIndent, PackageVersions.Reference(id, TampVersion, style));
         }
+        var versioned = style == VersionStyle.Central ? _versions.InProject(project, wanted) : [];
 
         if (inherited is null && ToText(doc, text) == text)
         {
@@ -151,11 +159,23 @@ internal sealed class BuildScaffolder(
         // would be gone on the next run, and `--verify` ties an unresolved `using` of a package NUKE brought in
         // transitively to this one. `--` can't appear in an XML comment (a note may quote a version such as 1.0--rc).
         var marker = rule.Marker + (notes.Count > 0 ? " Changed: " + string.Join("; ", notes) + "." : "");
+        if (style != VersionStyle.Own)
+        {
+            marker += " " + _versions.Note(style, versioned);
+            if (_versions.Leftovers() is { } left && !_centralVersions) Warnings.Add($"{left} It is outside the build directory, so it was not changed.");
+            _centralVersions = true;
+        }
         while (marker.Contains("--", StringComparison.Ordinal)) marker = marker.Replace("--", "- -", StringComparison.Ordinal);
         // The usings' markers go below it: `--verify` takes the first one in the file for the project's.
         var references = References(project).First(r => Include(r).Equals("Tamp.Core", StringComparison.OrdinalIgnoreCase)).Parent!;
         if (!ProjectMarkers(project, rule.Id).Any()) AddMarker(references, rule.Id, marker);
         foreach (var m in usingMarkers) AddMarker(references, UsingsRule, m);
+        if (versioned.Count > 0)
+        {
+            var group = new XElement("ItemGroup", new XText("\n" + Indent(references)));
+            foreach (var id in versioned) InsertLast(group, Indent(references) + "  ", PackageVersions.Version(id, TampVersion));
+            references.AddAfterSelf(new XText("\n\n" + Indent(references)), group);
+        }
         if (inherited is not null) TakeOut(references, inherited);
         UsingSites(path, project);
         Generated.Add(new GeneratedFile(path, ToText(doc, text), Created: false));

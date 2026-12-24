@@ -301,10 +301,10 @@ internal static class Program
         w.WriteLine();
         w.WriteLine("  Preview. Rewrites a NUKE build to Tamp in place: its C# files, its build project, NUKE's <Using>");
         w.WriteLine("  items in a Directory.Build.props or .targets in the build directory, and the tamp init bootstrap");
-        w.WriteLine("  (tamp.sh, tamp.cmd, the dotnet-tamp entry in .config/dotnet-tools.json). A Directory.Build file");
-        w.WriteLine("  above the build directory is not changed. Auto-tier mappings are");
-        w.WriteLine("  applied; every other recognised site gets a // TAMP-MIGRATE(<id>) marker. Writes");
-        w.WriteLine("  tamp-migration.json and tamp-migration.md to the root.");
+        w.WriteLine("  (tamp.sh, tamp.cmd, the dotnet-tamp entry in .config/dotnet-tools.json). NUKE's package versions in a");
+        w.WriteLine("  Directory.Packages.props in the build directory become Tamp's. A Directory.Build or Directory.Packages");
+        w.WriteLine("  file above the build directory is not changed. Auto-tier mappings are applied; every other recognised");
+        w.WriteLine("  site gets a // TAMP-MIGRATE(<id>) marker. Writes tamp-migration.json and tamp-migration.md to the root.");
         w.WriteLine();
         w.WriteLine("  --root           repository root (default: current directory)");
         w.WriteLine("  --build-dir      the NUKE build project's directory, relative to the root (default: build)");
