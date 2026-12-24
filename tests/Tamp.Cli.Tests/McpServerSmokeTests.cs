@@ -30,7 +30,7 @@ public sealed class McpServerSmokeTests
 
     private sealed class FakeInvoker : IBuildInvoker
     {
-        public (int ExitCode, string Stdout, string Stderr) Run(IReadOnlyList<string> args)
+        public (int ExitCode, string Stdout, string Stderr) Run(IReadOnlyList<string> args, CancellationToken cancel = default)
             => args.Contains("--list") ? (0, Catalog, "") : (0, "", "");
     }
 
@@ -39,7 +39,7 @@ public sealed class McpServerSmokeTests
     {
         public List<IReadOnlyList<string>> Calls { get; } = [];
 
-        public MigrateRun Run(IReadOnlyList<string> args, TimeSpan timeout)
+        public MigrateRun Run(IReadOnlyList<string> args, TimeSpan timeout, CancellationToken cancel = default)
         {
             Calls.Add(args);
             return MigrateRun.NotStarted("no tamp migrate in this test");
@@ -119,6 +119,14 @@ public sealed class McpServerSmokeTests
             var describeText = TextOf(describe);
             Assert.Contains("SideEffectful", describeText);
             Assert.Contains("artifacts/*.nupkg", describeText);
+            Assert.NotEqual(true, describe.IsError);
+
+            // An error object is marked as one (#237), and the text is what it was. Neither tool asks for a cancellation token.
+            var unknown = await client.CallToolAsync("describe_target",
+                new Dictionary<string, object?> { ["name"] = "Nope" }, cancellationToken: cts.Token);
+            Assert.True(unknown.IsError);
+            Assert.StartsWith("{\"error\":\"unknown target", TextOf(unknown), StringComparison.Ordinal);
+            Assert.All(tools, t => Assert.DoesNotContain("cancel\"", t.JsonSchema.GetRawText(), StringComparison.Ordinal));
 
             // migration_status with no arguments: its defaults bind, and it answers from the repository.
             var status = TextOf(await client.CallToolAsync("migration_status",

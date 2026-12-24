@@ -67,13 +67,23 @@ internal sealed class ChildSignals : IDisposable
     private int _signal;            // the first one
     private bool? _programStarted;  // by the last signal; null if that could not be seen
 
-    internal ChildSignals()
+    private readonly bool _once;
+
+    /// <param name="once">
+    /// Pass on one interrupt and no more. For <c>tamp mcp</c>: a client ends its server with the end of its input, SIGINT and
+    /// SIGTERM in quick succession, in whatever order. That is one wish, and to a build a second signal is the end of its cleanup.
+    /// </param>
+    internal ChildSignals(bool once = false)
     {
+        _once = once;
         _witness = StartWitness();
         _registrations.Add(PosixSignalRegistration.Create(PosixSignal.SIGINT, Handle));
         // On Windows SIGTERM is the system shutting down, and SIGQUIT is Ctrl+Break.
         _registrations.Add(PosixSignalRegistration.Create(OperatingSystem.IsWindows() ? PosixSignal.SIGQUIT : PosixSignal.SIGTERM, Handle));
     }
+
+    /// <summary>The process that shows whether a signal went to the whole group (tests).</summary>
+    internal int? WitnessId => _witness?.Id;
 
     /// <summary>A signal arrived while the child ran.</summary>
     internal bool Received => _signal != 0;
@@ -88,6 +98,24 @@ internal sealed class ChildSignals : IDisposable
     internal void Detach()
     {
         lock (_gate) _child = null;
+    }
+
+    /// <summary>
+    /// Interrupt the child for a reason other than a signal, or because of one that this process has been told of elsewhere:
+    /// it gets a SIGTERM unless it has had a signal already.
+    /// </summary>
+    internal void Interrupt()
+    {
+        lock (_gate)
+        {
+            if (_child is not { } child || Received) return;
+            // A signal to the whole group is the child's too, and the host may hear of it before Handle does.
+            if (_witness is { } witness && witness.WaitForExit(TimeSpan.FromMilliseconds(200))
+                && witness.ExitCode - 128 is 2 or 15) return;
+            _ = ReadTable(child);
+            _signal = Number(PosixSignal.SIGTERM);
+            if (!child.HasExited) Send(PosixSignal.SIGTERM, [child.Id]);
+        }
     }
 
     /// <summary>
@@ -107,6 +135,7 @@ internal sealed class ChildSignals : IDisposable
         {
             if (_child is null) return;
             context.Cancel = true;
+            if (_once && Received) return;
             if (!Received) _signal = Number(context.Signal);
             if (OperatingSystem.IsWindows()) return;
 

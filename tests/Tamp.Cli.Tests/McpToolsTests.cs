@@ -1,4 +1,5 @@
 using System.IO;
+using System.Text.Json;
 using Tamp;
 using Tamp.Cli.Mcp;
 using Xunit;
@@ -15,7 +16,7 @@ public sealed class McpToolsTests
     private sealed class FakeInvoker : IBuildInvoker
     {
         public Func<IReadOnlyList<string>, (int, string, string)> Handler = _ => (0, "", "");
-        public (int ExitCode, string Stdout, string Stderr) Run(IReadOnlyList<string> args) => Handler(args);
+        public (int ExitCode, string Stdout, string Stderr) Run(IReadOnlyList<string> args, CancellationToken cancel = default) => Handler(args);
     }
 
     private const string Catalog = """
@@ -126,6 +127,91 @@ public sealed class McpToolsTests
         {
             try { Directory.Delete(Path.GetDirectoryName(full)!, recursive: true); } catch { }
         }
+    }
+
+    // ------------------------------------------------------------------ a build that fails, or answers something else (#322)
+
+    private static List<string> ReadTools(int exit, string stdout, string stderr)
+    {
+        var tools = new TampMcpTools(new FakeInvoker { Handler = _ => (exit, stdout, stderr) });
+        return [tools.ListTargets(), tools.DescribeTarget("Push"), tools.Plan("Push")];
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(Catalog)] // a list from a build that failed is not one to go by
+    public void A_Build_That_Fails_Is_An_Error_With_Its_Exit_Code_And_Message(string stdout)
+    {
+        foreach (var answer in ReadTools(1, stdout, "tamp: Could not resolve ref 'refs/heads/main'\n"))
+        {
+            Assert.True(TampMcpTools.IsError(answer), answer);
+            using var error = JsonDocument.Parse(answer);
+            Assert.Contains("exit code 1 ", error.RootElement.GetProperty("error").GetString(), StringComparison.Ordinal);
+            Assert.Equal(1, error.RootElement.GetProperty("exitCode").GetInt32());
+            Assert.Equal("tamp: Could not resolve ref 'refs/heads/main'", error.RootElement.GetProperty("stderr").GetString());
+            Assert.Equal(stdout.Length == 0 ? null : stdout.Trim(), error.RootElement.GetProperty("stdout").GetString());
+        }
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("Usage: build [target]")]
+    [InlineData("null")]
+    [InlineData("[]")]
+    [InlineData("""{"name":"Push"}""")]
+    [InlineData("""{"targets":"Push","order":"Push"}""")]
+    [InlineData("""{"targets":["Push"],"order":["Push"]}""")]
+    [InlineData("""{"targets":[{"name":1}],"order":[{"name":1}]}""")]
+    [InlineData("""{"targets":[{"name":"\ud800"}],"order":[{"name":"\ud800"}]}""")]
+    [InlineData("""{"targets":[{"name":"Push"}""")]
+    public void An_Answer_That_Is_Not_The_Expected_Json_Is_An_Error(string stdout)
+    {
+        foreach (var answer in ReadTools(0, stdout, ""))
+        {
+            Assert.True(TampMcpTools.IsError(answer), answer);
+            using var error = JsonDocument.Parse(answer);
+            Assert.Contains("did not print the JSON", error.RootElement.GetProperty("error").GetString(), StringComparison.Ordinal);
+            Assert.Equal(0, error.RootElement.GetProperty("exitCode").GetInt32());
+            Assert.Equal(stdout.Length == 0 ? null : stdout, error.RootElement.GetProperty("stdout").GetString());
+        }
+    }
+
+    /// <summary>A build's constructor or Main may print. What is returned is the JSON alone.</summary>
+    [Fact]
+    public void What_A_Build_Prints_Around_The_Json_Is_Left_Out()
+    {
+        const string both = """{"targets":[{"name":"Push"}],"order":[{"name":"Push"}]}""";
+
+        var answers = ReadTools(0, "\uFEFFhello\n{ not json\n" + both + "\r\nbye \u001b[0m\n", "warning: something");
+
+        Assert.Equal([both, """{"name":"Push"}""", both], answers);
+    }
+
+    [Fact]
+    public void A_Long_Message_Is_Cut_In_The_Middle()
+    {
+        var stderr = "Unhandled exception. " + new string('x', 100_000) + "\ud83d\ude00 the last line";
+
+        foreach (var answer in ReadTools(134, "", stderr))
+        {
+            using var error = JsonDocument.Parse(answer);
+            var text = error.RootElement.GetProperty("stderr").GetString()!;
+            Assert.StartsWith("Unhandled exception.", text, StringComparison.Ordinal);
+            Assert.EndsWith("the last line", text, StringComparison.Ordinal);
+            Assert.Contains($"[... {stderr.Length - TampMcpTools.ExcerptLength} characters left out ...]", text, StringComparison.Ordinal);
+            Assert.InRange(text.Length, TampMcpTools.ExcerptLength, TampMcpTools.ExcerptLength + 100);
+        }
+    }
+
+    /// <summary>What a build that fails before its first event printed is the only trace of it.</summary>
+    [Fact]
+    public void RunTarget_Has_The_Output_Of_A_Build_That_Reported_Nothing()
+    {
+        static JsonElement Run(int exit) =>
+            JsonDocument.Parse(new TampMcpTools(new FakeInvoker { Handler = _ => (exit, "no such region\n", "") }).RunTarget("Push")).RootElement;
+
+        Assert.Equal("no such region", Run(3).GetProperty("stdout").GetString());
+        Assert.Equal(JsonValueKind.Null, Run(0).GetProperty("stdout").ValueKind);
     }
 
     private static BuildEvent Ev(string type, string target, BuildEventPayload payload) => new()

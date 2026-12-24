@@ -67,9 +67,10 @@ internal static class MigrateForwarder
     /// The same dispatch for a caller that must not share its console with the tool: <c>tamp mcp</c>, whose
     /// standard output is the MCP transport. The tool gets no standard input (ours is the transport's other
     /// half) and everything it prints is captured, never written through. Past <paramref name="timeout"/> the
-    /// process tree is stopped.
+    /// process tree is stopped, and so it is when <paramref name="cancel"/> is.
     /// </summary>
-    public static MigrateRun Capture(IReadOnlyList<string> args, TimeSpan timeout) => CaptureWith(CaptureProcess, args, timeout);
+    public static MigrateRun Capture(IReadOnlyList<string> args, TimeSpan timeout, CancellationToken cancel = default) =>
+        CaptureWith((executable, arguments, limit) => CaptureProcess(executable, arguments, limit, new StopRequest(cancel)), args, timeout);
 
     internal static MigrateRun CaptureWith(Func<string, IReadOnlyList<string>, TimeSpan, MigrateRun> run, IReadOnlyList<string> args, TimeSpan timeout) =>
         ExecutableLocator.Current.ResolveDotnet() is { } dotnet
@@ -77,12 +78,13 @@ internal static class MigrateForwarder
             : MigrateRun.NotStarted(Mcp.BuildProjectInvoker.DotnetNotFound);
 
     /// <summary><see cref="Capture"/> for a given executable and its whole argument list.</summary>
-    internal static MigrateRun CaptureProcess(string executable, IReadOnlyList<string> arguments, TimeSpan timeout) =>
-        CaptureProcess(executable, arguments, timeout, ProcessOutput.AfterTheEnd, stream => stream);
+    internal static MigrateRun CaptureProcess(string executable, IReadOnlyList<string> arguments, TimeSpan timeout, StopRequest stop = default) =>
+        CaptureProcess(executable, arguments, timeout, ProcessOutput.AfterTheEnd, stream => stream, stop);
 
     /// <summary>The same with <paramref name="afterTheEnd"/> as the wait for the rest of the output, and each stream read <paramref name="through"/> something else (tests).</summary>
-    internal static MigrateRun CaptureProcess(string executable, IReadOnlyList<string> arguments, TimeSpan timeout, TimeSpan afterTheEnd, Func<TextReader, TextReader> through)
+    internal static MigrateRun CaptureProcess(string executable, IReadOnlyList<string> arguments, TimeSpan timeout, TimeSpan afterTheEnd, Func<TextReader, TextReader> through, StopRequest stop = default)
     {
+        if (stop.Token.IsCancellationRequested) return MigrateRun.NotStarted("The request was cancelled, or the server is stopping. Nothing was run.");
         var psi = new ProcessStartInfo(executable)
         {
             UseShellExecute = false,
@@ -93,25 +95,86 @@ internal static class MigrateForwarder
         };
         foreach (var a in arguments) psi.ArgumentList.Add(a);
 
+        // A signal to this process while the child runs is the child's too, if it is one that gets time to clean up.
+        using var signals = stop.Grace > TimeSpan.Zero && !OperatingSystem.IsWindows() ? new ChildSignals(once: true) : null;
         try
         {
             using var process = Process.Start(psi);
             if (process is null) return MigrateRun.NotStarted($"failed to start {Path.GetFileName(executable)}.");
+            signals?.Attach(process);
             process.StandardInput.Close();
             var output = new ProcessOutput(through(process.StandardOutput), through(process.StandardError));
-            var timedOut = !process.WaitForExit(timeout);
-            if (timedOut)
+            var ending = WaitForExit(process, timeout, stop, signals);
+            signals?.Detach();
+            // Nobody waits for the answer of a process that was told to stop.
+            var complete = output.WaitForEnd(ending is Ending.Stopped or Ending.Killed && afterTheEnd > AfterAStop ? AfterAStop : afterTheEnd);
+            var exitCode = ending switch
             {
-                try { process.Kill(entireProcessTree: true); }
-                catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException) { /* it ended on its own */ }
-            }
-            var complete = output.WaitForEnd(afterTheEnd);
-            return new MigrateRun(timedOut ? -1 : process.ExitCode, output.Stdout, output.Stderr) { TimedOut = timedOut, OutputIncomplete = !complete };
+                Ending.TimedOut => -1,
+                Ending.Killed => KilledExitCode,
+                _ => signals?.ExitCode(process.ExitCode) ?? process.ExitCode,
+            };
+            return new MigrateRun(exitCode, output.Stdout, output.Stderr)
+            {
+                TimedOut = ending is Ending.TimedOut,
+                Stopped = ending is Ending.Stopped or Ending.Killed,
+                Killed = ending is Ending.Killed,
+                OutputIncomplete = !complete,
+            };
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or IOException)
         {
             return MigrateRun.NotStarted($"couldn't run {Path.GetFileName(executable)}: {ex.Message}");
         }
+        finally { signals?.Detach(); }
+    }
+
+    /// <summary>128 + SIGKILL, on Windows too: there a killed process has -1, which is also "not run" here.</summary>
+    internal const int KilledExitCode = 137;
+
+    private static readonly TimeSpan AfterAStop = TimeSpan.FromSeconds(2);
+
+    // How long it may take to notice that a process has to stop. Its end is noticed at once.
+    private static readonly TimeSpan Look = TimeSpan.FromMilliseconds(100);
+
+    private enum Ending { Ended, TimedOut, Stopped, Killed }
+
+    /// <summary>Wait for the end of <paramref name="process"/>, and see to it when it has to end sooner.</summary>
+    private static Ending WaitForExit(Process process, TimeSpan timeout, StopRequest stop, ChildSignals? signals)
+    {
+        var clock = Stopwatch.StartNew();
+        while (true)
+        {
+            var left = timeout == Timeout.InfiniteTimeSpan ? Look : timeout - clock.Elapsed;
+            if (process.WaitForExit(left < TimeSpan.Zero ? TimeSpan.Zero : left < Look ? left : Look)) return Ending.Ended;
+            if (stop.Token.IsCancellationRequested)
+            {
+                if (stop.Grace > TimeSpan.Zero && Interrupt(process, signals) && process.WaitForExit(stop.Grace)) return Ending.Stopped;
+                return KillTree(process) ? Ending.Killed : Ending.Stopped;
+            }
+            if (timeout != Timeout.InfiniteTimeSpan && clock.Elapsed >= timeout)
+            {
+                KillTree(process);
+                return Ending.TimedOut;
+            }
+        }
+    }
+
+    private static bool Interrupt(Process process, ChildSignals? signals)
+    {
+        if (signals is null) return ConsoleInterrupt.Send(process);
+        signals.Interrupt();
+        return true;
+    }
+
+    // False when it ended on its own just before.
+    private static bool KillTree(Process process)
+    {
+        if (process.HasExited) return false;
+        try { process.Kill(entireProcessTree: true); }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException or AggregateException) { /* it ended on its own, or a part of it is out of reach */ }
+        process.WaitForExit(AfterAStop);
+        return true;
     }
 
     /// <summary>
@@ -140,6 +203,14 @@ internal static class MigrateForwarder
     }
 }
 
+/// <summary>When a captured process has to end before it is done, and how.</summary>
+/// <param name="Token">Cancelled when it has to.</param>
+/// <param name="Grace">
+/// How long it gets to clean up after it was interrupted, before its process tree is killed. Zero: the tree is killed at
+/// once, which will do for something that has nothing to clean up.
+/// </param>
+internal readonly record struct StopRequest(CancellationToken Token, TimeSpan Grace = default);
+
 /// <summary>What a captured <c>tamp migrate</c> run did (<see cref="MigrateForwarder.Capture"/>).</summary>
 /// <param name="ExitCode">The process's exit code; meaningless when it timed out or never started.</param>
 /// <param name="Stdout">Everything it wrote to standard output, unless <see cref="OutputIncomplete"/>.</param>
@@ -148,6 +219,12 @@ internal sealed record MigrateRun(int ExitCode, string Stdout, string Stderr)
 {
     /// <summary>It ran past its time limit and was stopped.</summary>
     public bool TimedOut { get; init; }
+
+    /// <summary>It was stopped before its end because of its <see cref="StopRequest"/>.</summary>
+    public bool Stopped { get; init; }
+
+    /// <summary><see cref="Stopped"/>, and not by an interrupt: its process tree was killed.</summary>
+    public bool Killed { get; init; }
 
     /// <summary>
     /// Its output was not read to the end: what is here is only the part that was, possibly nothing. Whoever asked the

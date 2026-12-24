@@ -18,6 +18,17 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
 
 - **A component target implemented explicitly is one target, not two** ([#312](https://github.com/tamp-build/tamp/issues/312)). A build class with `Target IPack.Pack => ...` got `Pack` and a second target with the interface's full name, such as `Tamp.Components.IPack.Pack`. `--list` showed both, and one build could run the same body twice: when one target depended on each, or as a failure handler. With `.Default()` on it the build did not start at all. Now there is only `Pack`. **If you used the long name**, on the command line or in `DependsOn("...")`, write `Pack`.
 
+- **`tamp mcp` says so when the build fails** ([#322](https://github.com/tamp-build/tamp/issues/322), [#237](https://github.com/tamp-build/tamp/issues/237)). `list_targets`, `describe_target` and `plan` ignored the build's exit code. `plan` for a target that does not exist, or for a build that fails before it prints anything, answered with an empty text and no error. They now return an error object with the exit code and what the build wrote to standard error, cut in the middle when it is long.
+
+  - **Output that is not the expected JSON is an error too.** Text a build prints before or after the JSON is now left out; it used to be returned with it.
+  - **Every answer that is an error object is now marked `isError: true`** in the MCP result. Its text is still `{"error": …}`.
+  - `run_target` has a new field `stdout`: what the build printed, when it failed without reporting a single event. Otherwise null.
+  - Nothing to do after upgrading. [Details](https://github.com/tamp-build/tamp/blob/main/docs/agent-first.md#when-the-build-fails).
+
+- **`tamp mcp` stops a build that nobody waits for any more** ([#237](https://github.com/tamp-build/tamp/issues/237), [#317](https://github.com/tamp-build/tamp/issues/317)). When the client cancelled a `run_target` or went away, or the server was told to stop, the build went on to its end unseen, and a retry started a second one beside it. It is now interrupted as with Ctrl+C: cleanup targets run, and the build is killed only if it does not end 5 seconds after its grace period.
+
+  **Many clients cancel a tool call when their own time limit is over.** A long `run_target`, a deploy perhaps, that used to go on unseen after that is now interrupted. If yours take that long, raise the client's limit. A script that starts `run_target` and closes the server's input without waiting for the answer now has to wait. [Details](https://github.com/tamp-build/tamp/blob/main/docs/agent-first.md#cancelling-a-run).
+
 - **`tamp mcp` no longer takes output it could not finish reading for the whole answer** ([#319](https://github.com/tamp-build/tamp/issues/319)). When a build or `tamp migrate` had ended but its output was not read to the end within 30 seconds, the tools went on with the part they had, possibly nothing: `list_targets` and `plan` returned a cut-off or empty text with no error. This could happen on a very busy machine, or when something the build started kept the output open.
 
   - The output is now read independently of how busy `tamp` is.
