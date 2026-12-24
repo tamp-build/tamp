@@ -106,7 +106,11 @@ public sealed class BuildStartTests : IDisposable
         Assert.Equal(["run", "--no-build", "--no-launch-profile", "--project", Path.Combine(_root, "build", "_build.csproj"), "--", "--list"], calls[^1]);
         Assert.Equal(["build", "run"], calls.Select(c => c[0]));
         var pid = Path.Combine(_root, "pid.txt");
-        if (File.Exists(pid)) Assert.False(IsRunning(int.Parse(File.ReadAllText(pid), CultureInfo.InvariantCulture)));
+        if (!File.Exists(pid)) return; // a machine so slow that the build had not got to its constructor
+        // On Linux a process that was killed is listed until its parent has collected it, which takes a moment on a busy
+        // machine. One that was not killed sleeps for ever, and is still there at the end.
+        var id = int.Parse(File.ReadAllText(pid), CultureInfo.InvariantCulture);
+        Assert.True(SpinWait.SpinUntil(() => !IsRunning(id), TimeSpan.FromSeconds(30)), "the build is still running");
     }
 
     /// <summary>Either would run its default target, whatever it is given.</summary>
