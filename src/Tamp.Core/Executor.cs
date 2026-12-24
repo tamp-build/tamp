@@ -52,6 +52,8 @@ public sealed class Executor
     // that target's span; null between targets (ambient events parent to the build span).
     private string? _currentTargetId;
     private string? _currentTargetSpanId;
+    // #245: the failure handler (or a dependency of one) that is running. Its events keep the failed target as parent.
+    private string? _currentHandlerTargetId;
     // #20 capability enforcement.
     private readonly CapabilityMode _capabilityMode;
     private readonly bool _allowSideEffects;
@@ -255,7 +257,7 @@ public sealed class Executor
     /// <c>gate.evaluated</c> event and return whether it is blocked (agent mode + not elevated).
     /// Safe / Grey tiers are not gated (returns false, no event).
     /// </summary>
-    private bool GateSideEffectBlocked(CapabilityTier tier, string targetName, string targetSpanId, string what)
+    private bool GateSideEffectBlocked(CapabilityTier tier, string? targetName, string targetSpanId, string what)
     {
         if (tier != CapabilityTier.SideEffectful) return false;
         if (_capabilityMode != CapabilityMode.Agent) return false;   // Off: no enforcement, no gate event
@@ -267,6 +269,12 @@ public sealed class Executor
             new GateEvaluatedPayload { Gate = "capability", Verdict = blocked ? "fail" : "pass", Blocks = blocked, Reason = reason });
         return blocked;
     }
+
+    /// <summary><see cref="GateSideEffectBlocked"/> for one command.</summary>
+    private bool GateCommandBlocked(CommandPlan plan, string? targetName, string targetSpanId)
+        => GateSideEffectBlocked(plan.GatedTier, targetName, targetSpanId, $"command '{plan.Executable}'");
+
+    private const string TargetBlockedReason = "blocked: target requires side-effect capability (agent mode; elevate with --allow-side-effects)";
 
     /// <summary>
     /// #16: the reproduce command for a failed target. Echoes active <c>--rule</c> filters;
@@ -679,7 +687,12 @@ public sealed class Executor
             Emit(type, _currentTargetId, spanId ?? NewSpanId(), _currentTargetSpanId ?? _buildSpanId, payload);
         }, NewSpanId, _redactionTable,
             emitRaw: Emit,
-            currentParent: () => (_currentTargetId, _currentTargetSpanId ?? _buildSpanId)));
+            currentParent: () => (_currentTargetId, _currentTargetSpanId ?? _buildSpanId))
+        {
+            // #245: commands target code starts itself, and those of failure handlers, meet the same gate as the
+            // commands a target returns.
+            CommandBlocked = plan => GateCommandBlocked(plan, _currentHandlerTargetId ?? _currentTargetId, _currentTargetSpanId ?? _buildSpanId),
+        });
 
         // #17: load the per-worktree input-hash store for the would-skip advisory.
         if (_cacheAdvice)
@@ -808,10 +821,9 @@ public sealed class Executor
             if (spec.Capability == CapabilityTier.SideEffectful
                 && GateSideEffectBlocked(spec.Capability, spec.Name, targetSpanId, $"target '{spec.Name}'"))
             {
-                var capReason = "blocked: target requires side-effect capability (agent mode; elevate with --allow-side-effects)";
-                _log.WriteRaw($"==> {spec.Name} BLOCKED ({capReason})");
-                EmitTargetFailure(spec, targetSpanId, TimeSpan.Zero, capReason, isRequiresFailure: false, outputTail: null);
-                records.Add(TargetExecutionRecord.Failed(spec.Name, TimeSpan.Zero, capReason));
+                _log.WriteRaw($"==> {spec.Name} BLOCKED ({TargetBlockedReason})");
+                EmitTargetFailure(spec, targetSpanId, TimeSpan.Zero, TargetBlockedReason, isRequiresFailure: false, outputTail: null);
+                records.Add(TargetExecutionRecord.Failed(spec.Name, TimeSpan.Zero, TargetBlockedReason));
                 if (!buildFailedAt.HasValue)
                 {
                     buildFailedAt = (spec.Name, 1);
@@ -888,25 +900,8 @@ public sealed class Executor
                         // #20 capability gate at dispatch. A plan is side-effectful if it
                         // stamps SideEffectful or declares Secrets (secret reveal). Blocked
                         // in agent mode unless elevated — the command never runs.
-                        var planTier = plan.RequiredCapability;
-                        if (plan.Secrets.Count > 0 && planTier < CapabilityTier.SideEffectful)
-                            planTier = CapabilityTier.SideEffectful;
-                        if (GateSideEffectBlocked(planTier, spec.Name, targetSpanId, $"command '{plan.Executable}'"))
-                        {
-                            sw.Stop();
-                            capturingOutput.FlushPendingLine();
-                            var capReason = $"blocked: side-effect capability required for '{plan.Executable}' (agent mode; elevate with --allow-side-effects)";
-                            _log.WriteRaw($"==> {spec.Name} BLOCKED ({capReason})");
-                            EmitTargetFailure(spec, targetSpanId, sw.Elapsed, capReason, isRequiresFailure: false, outputTail: RedactedTail(outputBuffer));
-                            records.Add(TargetExecutionRecord.Failed(spec.Name, sw.Elapsed, capReason));
-                            DiagnosticsProjection.AnnotateTargetTerminal(targetSpan, spec, new TargetTerminalTelemetry(sw.Elapsed, swStartTicks, allocAtStart, workingSetAtStart, gen0AtStart, gen1AtStart, gen2AtStart, cpuAtStart, commandsForThisTarget, TampDiagnostics.Tags.OutcomeFailure, capReason));
-                            if (!buildFailedAt.HasValue)
-                            {
-                                buildFailedAt = (spec.Name, 1);
-                                handlersInvoked.AddRange(DispatchFailureHandlers(spec.Name));
-                            }
-                            goto nextSpec;
-                        }
+                        if (GateCommandBlocked(plan, spec.Name, targetSpanId))
+                            throw new CapabilityDeniedException(plan.Executable);
 
                         _redactionTable.RegisterAll(plan);
                         commandsForThisTarget++;
@@ -1023,6 +1018,22 @@ public sealed class Executor
                 EmitTargetCancelled(spec, targetSpanId, sw.Elapsed, cancelReason, RedactedTail(outputBuffer));
                 records.Add(TargetExecutionRecord.Cancelled(spec.Name, sw.Elapsed, cancelReason));
                 DiagnosticsProjection.AnnotateTargetTerminal(targetSpan, spec, new TargetTerminalTelemetry(sw.Elapsed, swStartTicks, allocAtStart, workingSetAtStart, gen0AtStart, gen1AtStart, gen2AtStart, cpuAtStart, commandsForThisTarget, TampDiagnostics.Tags.OutcomeCancelled, cancelReason));
+            }
+            catch (CapabilityDeniedException denied)
+            {
+                // #20, #245: a command the target returned, or one its body started itself, was denied and did not run.
+                // That stops the build under FailureMode.Continue too.
+                sw.Stop();
+                _log.WriteRaw($"==> {spec.Name} BLOCKED ({denied.Message})");
+                capturingOutput.FlushPendingLine();
+                EmitTargetFailure(spec, targetSpanId, sw.Elapsed, denied.Message, isRequiresFailure: false, outputTail: RedactedTail(outputBuffer));
+                records.Add(TargetExecutionRecord.Failed(spec.Name, sw.Elapsed, denied.Message));
+                DiagnosticsProjection.AnnotateTargetTerminal(targetSpan, spec, new TargetTerminalTelemetry(sw.Elapsed, swStartTicks, allocAtStart, workingSetAtStart, gen0AtStart, gen1AtStart, gen2AtStart, cpuAtStart, commandsForThisTarget, TampDiagnostics.Tags.OutcomeFailure, denied.Message));
+                if (!buildFailedAt.HasValue)
+                {
+                    buildFailedAt = (spec.Name, 1);
+                    handlersInvoked.AddRange(DispatchFailureHandlers(spec.Name));
+                }
             }
             catch (Exception ex) when (spec.FailureMode == FailureMode.Continue)
             {
@@ -1239,10 +1250,17 @@ public sealed class Executor
                 var subOrder = Graph.ComputeExecutionOrder(handler.Name);
                 foreach (var sub in subOrder)
                 {
+                    _currentHandlerTargetId = sub.Name;
                     if (CheckSkippedByCondition(sub) is { } skip)
                     {
                         _log.WriteRaw($"==> {sub.Name} (skipped: {skip})");
                         continue;
+                    }
+                    // #245: a denied target ends this handler: what depends on it must not run without it.
+                    if (GateSideEffectBlocked(sub.Capability, sub.Name, _currentTargetSpanId ?? _buildSpanId, $"target '{sub.Name}'"))
+                    {
+                        LogBlockedHandler(sub.Name, TargetBlockedReason);
+                        break;
                     }
                     _log.WriteRaw($"==> {sub.Name} (failure handler for {failedTargetName})");
                     foreach (var action in sub.Actions) action();
@@ -1265,12 +1283,23 @@ public sealed class Executor
                     }
                 }
             }
+            catch (CapabilityDeniedException denied)
+            {
+                LogBlockedHandler(_currentHandlerTargetId ?? handler.Name, denied.Message);
+            }
             catch (Exception hex)
             {
                 _log.WriteRaw($"==> {handler.Name} (handler) threw {hex.GetType().Name}: {hex.Message}; original failure stands");
             }
+            finally
+            {
+                _currentHandlerTargetId = null;
+            }
         }
     }
+
+    private void LogBlockedHandler(string name, string reason)
+        => _log.WriteRaw($"==> {name} (handler) BLOCKED ({reason}); original failure stands");
 
     private void WriteBuildSummary(IReadOnlyList<TargetExecutionRecord> records, TimeSpan duration, string? failedTargetName, string? cancelledReason = null)
     {

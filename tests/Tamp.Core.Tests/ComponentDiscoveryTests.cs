@@ -112,6 +112,107 @@ public sealed class ComponentDiscoveryTests
         Assert.Contains(nameof(IBravo), ex.Message);
     }
 
+    // ── A component's target implemented explicitly (#312) ───────────────────
+
+    private static readonly List<string> Bodies = [];
+    private static Action Body(string name) => () => Bodies.Add(name);
+
+    private interface IPackComp { Target Pack => _ => _.Executes(Body("component")); }
+
+    // Refers to Pack by its delegate, so the name comes from the method map.
+    private interface IReleaseComp : IPackComp, ICompileComp
+    {
+        Target Release => _ => _.DependsOn(Pack, Compile).Executes(Body("Release"));
+    }
+
+    private class ExplicitBuild : TampBuild, IReleaseComp
+    {
+        Target IPackComp.Pack => _ => _.Default().Executes(Body("explicit"));
+        public Target Ci => _ => _.DependsOn(nameof(IReleaseComp.Release), nameof(IPackComp.Pack)).Executes(Body("Ci"));
+    }
+
+    private sealed class ExplicitInABaseClassBuild : ExplicitBuild { }
+
+    private sealed class ExplicitAndPublicBuild : TampBuild, IReleaseComp
+    {
+        public Target Pack => _ => _.Executes(Body("public"));
+        Target IPackComp.Pack => _ => _.Executes(Body("explicit"));
+    }
+
+    private sealed class ExplicitHandlerBuild : TampBuild, IPackComp
+    {
+        private static void Fail() => throw new InvalidOperationException("broken");
+        public Target Broken => _ => _.Executes(() => Fail());
+        Target IPackComp.Pack => _ => _.OnFailureOf(nameof(Broken)).Executes(Body("explicit"));
+    }
+
+    private sealed class TwoExplicitBuild : TampBuild, IAlpha, IBravo
+    {
+        Target IAlpha.Dup => _ => _.Executes(Body("alpha"));
+        Target IBravo.Dup => _ => _.Executes(Body("bravo"));
+    }
+
+    private sealed class TwoExplicitSettledBuild : TampBuild, IAlpha, IBravo
+    {
+        public Target Dup => _ => _.Executes(Body("public"));
+        Target IAlpha.Dup => _ => _.Executes(Body("alpha"));
+        Target IBravo.Dup => _ => _.Executes(Body("bravo"));
+    }
+
+    private interface IHiddenComp { internal Target Hidden => _ => _; }
+
+    private sealed class ExplicitOfAnInternalMemberBuild : TampBuild, IHiddenComp
+    {
+        Target IHiddenComp.Hidden => _ => _.Executes(Body("hidden"));
+    }
+
+    private static List<string> BodiesRun(TampBuild build, string target)
+    {
+        Bodies.Clear();
+        Run(build, target);
+        return [.. Bodies];
+    }
+
+    public static TheoryData<TampBuild> ExplicitBuilds => [new ExplicitBuild(), new ExplicitInABaseClassBuild()];
+
+    [Theory]
+    [MemberData(nameof(ExplicitBuilds))]
+    public void An_Explicit_Implementation_Is_The_Components_Target_Not_A_Second_One(TampBuild build)
+    {
+        var targets = TampBuild.CollectTargets(build);
+        Assert.Equal(["Ci", "Compile", "Pack", "Release"], targets.Keys.Order(StringComparer.Ordinal));
+        Assert.Equal(["Pack", "Compile"], targets["Release"].Dependencies);
+        Assert.Equal("Pack", Assert.Single(targets.Values, t => t.IsDefault).Name);
+
+        Assert.Equal(["explicit", "Release", "Ci"], BodiesRun(build, "Ci"));   // Pack once, though two targets need it
+    }
+
+    [Fact]
+    public void An_Explicit_Failure_Handler_Runs_Once()
+        => Assert.Equal(["explicit"], BodiesRun(new ExplicitHandlerBuild(), "Broken"));
+
+    [Fact]
+    public void A_Public_Target_Wins_Over_An_Explicit_Implementation_Of_The_Same_Name()
+    {
+        var targets = TampBuild.CollectTargets(new ExplicitAndPublicBuild());
+        Assert.Equal(["Compile", "Pack", "Release"], targets.Keys.Order(StringComparer.Ordinal));
+        Assert.Equal(["public", "Release"], BodiesRun(new ExplicitAndPublicBuild(), "Release"));
+    }
+
+    [Fact]
+    public void Explicit_Implementations_For_Two_Interfaces_Stay_Ambiguous_Unless_The_Class_Declares_The_Name()
+    {
+        var ex = Assert.Throws<InvalidOperationException>(() => TampBuild.CollectTargets(new TwoExplicitBuild()));
+        Assert.Contains("Ambiguous component target 'Dup'", ex.Message);
+
+        Assert.Equal(["Dup"], TampBuild.CollectTargets(new TwoExplicitSettledBuild()).Keys);
+        Assert.Equal(["public"], BodiesRun(new TwoExplicitSettledBuild(), "Dup"));
+    }
+
+    [Fact]
+    public void An_Explicit_Implementation_The_Component_Walk_Does_Not_Find_Is_Still_Listed()
+        => Assert.EndsWith(".Hidden", Assert.Single(TampBuild.CollectTargets(new ExplicitOfAnInternalMemberBuild()).Keys));
+
     // ── A component's target reached through its interface (#279) ─────────────
 
     private static T From<T>(object build) => (T)build;

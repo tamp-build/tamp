@@ -94,7 +94,12 @@ Target Deploy => _ => _
 Those surface as `capability` / `requires_network` / `requires_docker` / `requires_admin` in the
 target catalog, so an agent can see what a target needs *before* running it.
 
-**Revealing a `Secret` implies `SideEffectful`** even with no `.Capability(...)` call.
+**A command that declares a `Secret` is `SideEffectful`** even with no `.Capability(...)` call.
+
+The gate covers targets, the commands they return, the commands their code starts through `ProcessRunner` or
+`ManagedProcess`, and all of these in `OnFailureOf` handlers. Work that is not a `CommandPlan` (an HTTP client, an SDK)
+is covered only by `.Capability(...)` on the target.
+[Details](https://github.com/tamp-build/tamp/blob/main/docs/agent-first.md#capability-tiers--correct-by-default).
 
 **`--enforce` fails closed.** A misspelled value (`--enforce=agnet`) is a hard error, never a silent
 Off — a safety flag must not disable itself on a typo. Unknown flags are rejected generally.
