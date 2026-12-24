@@ -1,4 +1,5 @@
 using System.IO;
+using Tamp.Tests;
 using Xunit;
 
 namespace Tamp.Core.Tests;
@@ -8,7 +9,7 @@ namespace Tamp.Core.Tests;
 /// unchanged input reports WouldSkip=true (advisory) but the target still runs; changed inputs
 /// report false; advice off / no InputHash report null and write no cache.
 /// </summary>
-public sealed class CacheAdvisoryTests
+public sealed class CacheAdvisoryTests : IDisposable
 {
     private sealed class CapturingSink : IBuildEventSink
     {
@@ -38,70 +39,55 @@ public sealed class CacheAdvisoryTests
         return (finished.WouldSkip, ran);
     }
 
-    private static AbsolutePath TempCache() =>
-        AbsolutePath.Create(Path.Combine(Path.GetTempPath(), $"tamp-hashcache-{Guid.NewGuid():N}.json"));
+    private readonly TempDirectory _temp = new();
+
+    public void Dispose() => _temp.Dispose();
 
     [Fact]
     public void Unchanged_Inputs_Report_WouldSkip_True_But_Still_Run()
     {
-        var path = TempCache();
+        var path = AbsolutePath.Create(_temp.File("hashcache.json"));
         Cfg.Hash = () => "h1";
-        try
-        {
-            var first = Run(advice: true, path);
-            Assert.False(first.WouldSkip);   // no prior hash yet
-            Assert.True(first.Ran);
+        var first = Run(advice: true, path);
+        Assert.False(first.WouldSkip);   // no prior hash yet
+        Assert.True(first.Ran);
 
-            var second = Run(advice: true, path);
-            Assert.True(second.WouldSkip);   // inputs unchanged → advisory
-            Assert.True(second.Ran);          // …but it STILL ran (advisory never skips)
-        }
-        finally { if (path.FileExists()) path.DeleteFile(); }
+        var second = Run(advice: true, path);
+        Assert.True(second.WouldSkip);   // inputs unchanged → advisory
+        Assert.True(second.Ran);          // …but it STILL ran (advisory never skips)
     }
 
     [Fact]
     public void Changed_Inputs_Report_WouldSkip_False()
     {
-        var path = TempCache();
-        try
-        {
-            Cfg.Hash = () => "h1";
-            Run(advice: true, path);
-            Cfg.Hash = () => "h2";
-            var changed = Run(advice: true, path);
-            Assert.False(changed.WouldSkip);
-        }
-        finally { if (path.FileExists()) path.DeleteFile(); }
+        var path = AbsolutePath.Create(_temp.File("hashcache.json"));
+        Cfg.Hash = () => "h1";
+        Run(advice: true, path);
+        Cfg.Hash = () => "h2";
+        var changed = Run(advice: true, path);
+        Assert.False(changed.WouldSkip);
     }
 
     [Fact]
     public void Advice_Off_Reports_Null_And_Writes_No_Cache()
     {
-        var path = TempCache();
+        var path = AbsolutePath.Create(_temp.File("hashcache.json"));
         Cfg.Hash = () => "h1";
-        try
-        {
-            var r = Run(advice: false, path);
-            Assert.Null(r.WouldSkip);
-            Assert.False(path.FileExists());
-        }
-        finally { if (path.FileExists()) path.DeleteFile(); }
+        var r = Run(advice: false, path);
+        Assert.Null(r.WouldSkip);
+        Assert.False(path.FileExists());
     }
 
     [Fact]
     public void No_InputHash_Reports_Null_Even_With_Advice()
     {
-        var path = TempCache();
-        try
-        {
-            var targets = TampBuild.CollectTargets(new NoHashCfg());
-            var sink = new CapturingSink();
-            new Executor(new TargetGraph(targets), output: TextWriter.Null, eventSink: sink,
-                cacheAdvice: true, hashCachePath: path).Run("Run");
-            var finished = (TargetFinishedPayload)sink.Events.Last(e => e.Type == BuildEventTypes.TargetFinished).Payload;
-            Assert.Null(finished.WouldSkip);
-        }
-        finally { if (path.FileExists()) path.DeleteFile(); }
+        var path = AbsolutePath.Create(_temp.File("hashcache.json"));
+        var targets = TampBuild.CollectTargets(new NoHashCfg());
+        var sink = new CapturingSink();
+        new Executor(new TargetGraph(targets), output: TextWriter.Null, eventSink: sink,
+            cacheAdvice: true, hashCachePath: path).Run("Run");
+        var finished = (TargetFinishedPayload)sink.Events.Last(e => e.Type == BuildEventTypes.TargetFinished).Payload;
+        Assert.Null(finished.WouldSkip);
     }
 
     [Fact]

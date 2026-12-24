@@ -242,17 +242,14 @@ public sealed class ManagedProcessTests
     public async Task The_Whole_Tree_Is_Killed()
     {
         if (Windows) return;
-        var pidFile = Path.Combine(Path.GetTempPath(), $"tamp-mp-{Guid.NewGuid():N}.pid");
-        try
-        {
-            var p = await ManagedProcess.StartAsync(
-                Shell($"sleep 30 & echo $! > '{pidFile}'; echo ready; wait", ""), Options(SaysReady()));
-            var grandchild = int.Parse(File.ReadAllText(pidFile).Trim(), System.Globalization.CultureInfo.InvariantCulture);
-            Assert.True(IsAlive(grandchild));
-            await p.DisposeAsync();
-            Assert.True(BuildCancellationTests.WaitUntil(() => !IsAlive(grandchild), TimeSpan.FromSeconds(5)), "the service's own child must die too");
-        }
-        finally { File.Delete(pidFile); }
+        using var temp = new Tamp.Tests.TempDirectory();
+        var pidFile = temp.File("grandchild.pid");
+        var p = await ManagedProcess.StartAsync(
+            Shell($"sleep 30 & echo $! > '{pidFile}'; echo ready; wait", ""), Options(SaysReady()));
+        var grandchild = int.Parse(File.ReadAllText(pidFile).Trim(), System.Globalization.CultureInfo.InvariantCulture);
+        Assert.True(IsAlive(grandchild));
+        await p.DisposeAsync();
+        Assert.True(BuildCancellationTests.WaitUntil(() => !IsAlive(grandchild), TimeSpan.FromSeconds(5)), "the service's own child must die too");
     }
 
     [Fact]

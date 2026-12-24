@@ -30,7 +30,8 @@ public sealed class BuildStartTests : IDisposable
         Write("repo/Directory.Packages.props", "<Project />\n");
         Write("repo/build/_build.csproj", Project());
         Directory.CreateDirectory(Path.Combine(_root, ".git")); // what Tamp finds the root by
-        Pack();
+        var from = Path.GetDirectoryName(typeof(TampBuild).Assembly.Location)!;
+        Pack("Tamp.Core", Path.Combine(from, "Tamp.Core.dll"), Path.Combine(from, "Microsoft.Extensions.FileSystemGlobbing.dll"));
     }
 
     public void Dispose()
@@ -111,6 +112,38 @@ public sealed class BuildStartTests : IDisposable
         Assert.True(verify.Status == VerifyStatus.Clean, Describe(verify));
         Assert.Equal(MigrateExitCodes.Success, exit);
         Assert.Equal(Items, File.ReadAllText(Path.Combine(_root, shared)));
+    }
+
+    /// <summary>
+    /// Every kind of NUKE build project in a repository with central package versions (#285), restored for real and with
+    /// warnings as errors. The repository gives every project an analyzer and leaves its version to the central file, and
+    /// that file is as it was afterwards, what it has of NUKE's included.
+    /// </summary>
+    [Theory]
+    [InlineData("central", "")]
+    [InlineData("central, in the build directory", "")]
+    [InlineData("overridden", " VersionOverride=\"9.0.4\"")]
+    [InlineData("opted out", " Version=\"9.0.4\"")]
+    public void A_Build_In_A_Repository_With_Central_Package_Versions_Restores_And_Starts(string versions, string nuke)
+    {
+        const string Central = "<Project>\n  <PropertyGroup>\n    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>\n  </PropertyGroup>\n  <ItemGroup>\n"
+            + "    <PackageVersion Include=\"Nuke.Common\" Version=\"9.0.4\" />\n    <PackageVersion Include=\"Acme.Analyzers\" Version=\"1.0.0\" />\n  </ItemGroup>\n</Project>\n";
+        Pack("Acme.Analyzers");
+        Write("repo/Directory.Packages.props", Central);
+        if (versions == "central, in the build directory") Write("repo/build/Directory.Packages.props", Central);
+        if (versions == "opted out") Write("repo/build/Directory.Packages.props", "<Project />\n");
+        else Write("repo/Directory.Build.props", "<Project>\n  <ItemGroup>\n    <PackageReference Include=\"Acme.Analyzers\" PrivateAssets=\"all\" />\n  </ItemGroup>\n</Project>\n");
+        Write("repo/build/_build.csproj", Project().Replace("Tamp.Core\" Version=\"1.0.0\"", $"Nuke.Common\"{nuke}", StringComparison.Ordinal)
+            .Replace("$(BundledNETCoreAppTargetFrameworkVersion)", $"{Environment.Version.Major}.0", StringComparison.Ordinal) // one the migration keeps
+            .Replace("<OutputType>", "<TreatWarningsAsErrors>true</TreatWarningsAsErrors>\n    <OutputType>", StringComparison.Ordinal));
+        Write("repo/build/Build.cs", "using Nuke.Common;\n\nclass Build : NukeBuild\n{\n    public static int Main() => Execute<Build>(x => x.A);\n    Target A => _ => _.Executes(() => { });\n}\n");
+
+        var exit = Program.Run(["nuke", "--root", _root, "--allow-dirty", "--tamp-version", "1.0.0", "--verify"], new DotnetBuildCompiler(Directory.CreateDirectory(Path.Combine(_temp, "scratch")).FullName));
+
+        var verify = VerifyReport.Read(File.ReadAllText(Path.Combine(_root, "tamp-migration.json")))!;
+        Assert.True(verify.Status == VerifyStatus.Clean, Describe(verify));
+        Assert.Equal(MigrateExitCodes.Success, exit);
+        Assert.Equal(Central, File.ReadAllText(Path.Combine(_root, "Directory.Packages.props")));
     }
 
     /// <summary>The limit of the start alone is short here, however long the compile takes. The build would run for ever.</summary>
@@ -201,15 +234,14 @@ public sealed class BuildStartTests : IDisposable
 
         """;
 
-    // The Tamp.Core these tests run on, with what it needs beside it, so that the package depends on nothing.
-    private void Pack()
+    // Of Tamp.Core, the one these tests run on, with what it needs beside it: a package here depends on nothing.
+    private void Pack(string id, params string[] assemblies)
     {
         Directory.CreateDirectory(Path.Combine(_temp, "feed"));
-        using var package = ZipFile.Open(Path.Combine(_temp, "feed", "Tamp.Core.1.0.0.nupkg"), ZipArchiveMode.Create);
-        using (var nuspec = new StreamWriter(package.CreateEntry("Tamp.Core.nuspec").Open()))
-            nuspec.Write("<package><metadata><id>Tamp.Core</id><version>1.0.0</version><authors>test</authors><description>test</description></metadata></package>");
-        var from = Path.GetDirectoryName(typeof(TampBuild).Assembly.Location)!;
-        foreach (var dll in new[] { "Tamp.Core.dll", "Microsoft.Extensions.FileSystemGlobbing.dll" })
-            package.CreateEntryFromFile(Path.Combine(from, dll), $"lib/net{Environment.Version.Major}.0/{dll}");
+        using var package = ZipFile.Open(Path.Combine(_temp, "feed", $"{id}.1.0.0.nupkg"), ZipArchiveMode.Create);
+        using (var nuspec = new StreamWriter(package.CreateEntry($"{id}.nuspec").Open()))
+            nuspec.Write($"<package><metadata><id>{id}</id><version>1.0.0</version><authors>test</authors><description>test</description></metadata></package>");
+        foreach (var dll in assemblies)
+            package.CreateEntryFromFile(dll, $"lib/net{Environment.Version.Major}.0/{Path.GetFileName(dll)}");
     }
 }

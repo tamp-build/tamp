@@ -82,6 +82,14 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
 
   **If you have already migrated**, search the build for `new Target` in an interface: that is the one the compiler does not report.
 
+- **`tamp migrate nuke` works in a repository that uses Central Package Management** ([#285](https://github.com/tamp-build/tamp/issues/285)). The migrated build project always had `Version=` on its Tamp references, so if the NUKE project took its versions from `Directory.Packages.props`, or used `VersionOverride`, the restore failed with NU1008. The Tamp references now get their version the way NUKE's had it. A build project that had opted out, or a repository without central versions, was not affected and gives the same result as before.
+
+  A `Directory.Packages.props` above the build directory is never changed, because other projects can use it. The Tamp `<PackageVersion>` items go into the build project instead, and the comment there says that you can move them. NUKE's own entries stay in the shared file. They do no harm, and the run names them so that you can delete them. In a `Directory.Packages.props` in the build directory, Tamp's replace NUKE's.
+
+  With `CentralPackageTransitivePinningEnabled`, the restore can still fail, with NU1109, if the repository pins an older version of a package that Tamp needs. `--verify` says so and what to do.
+
+  **If you migrated such a build with an earlier version**, remove `Version` from the `Tamp.*` references in the build project and add an `<ItemGroup>` to it with a `<PackageVersion Include="..." Version="..." />` for each.
+
 - **A push to DefectDojo or Dependency-Track that fails is now in the receipt** ([#288](https://github.com/tamp-build/tamp/issues/288)). When a server answered with an error or could not be reached, `SecurityPush` failed and the build was red, but `security-receipt.json` had no entry for that server and said `"reliable": true`, and `SecurityGate` passed. The publication is now listed as `failed`, or as `incomplete` when part of it arrived, with the reason; `reliable` is `false` and `SecurityGate` fails too. [What each case looks like](https://github.com/tamp-build/tamp/blob/main/docs/security-chain.md#a-push-that-failed).
 
   One failure no longer stops the rest: if Dependency-Track is down, DefectDojo still gets its reports, and if DefectDojo refuses one report the others are still sent. `SecurityPush` fails at the end and names everything that was not sent. With a server that does not answer, it can therefore take up to 100 seconds per report instead of 100 seconds in all.

@@ -27,4 +27,9 @@
     <Compile Include="..\..\tools\findings-ingest\SbomFileEvidence.cs" Link="SbomFileEvidence.cs" />
   </ItemGroup>
 
+  <!-- A test's own temporary directory, one copy (#285). -->
+  <ItemGroup>
+    <Compile Include="..\Shared\TempDirectory.cs" Link="TempDirectory.cs" />
+  </ItemGroup>
+
 </Project>
