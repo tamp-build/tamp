@@ -147,6 +147,15 @@ security pipeline uses it for `osv-scanner`, which exits `1` when it finds vulne
 5. **A second signal, or the grace period running out, forces the exit:** child process trees are killed,
    `build.finished` is recorded with `reason: "...; forced exit"`, and the process exits at once.
 
+The `tamp` command stays until the build it started has ended, and exits with the build's exit code. It also passes
+on a SIGINT or SIGTERM that a supervisor sent to `tamp` alone, up to a second later; one sent to the whole process
+group, as a terminal does, reaches the build directly and is not sent again. On Linux and macOS a signal that arrives
+while the build project is still compiling stops it before any target has run, with exit code `128 + signal`.
+
+**SIGTERM to the whole process group** (`timeout 600 tamp Ci`, systemd's default) forces the exit without cleanup:
+`dotnet run` passes on a SIGTERM that the build already has, so the build counts two. Signal `tamp` alone
+(`timeout --foreground`, `KillMode=mixed`), or use SIGINT.
+
 Target bodies get the token as a parameter, or read it ambiently:
 
 ```csharp
@@ -460,6 +469,8 @@ scoping: **correct-by-default, fast-by-explicit-scope, fail-closed.**
 treating upstream targets as already-satisfied — and **fail-closed**: if an assumed-satisfied
 upstream target's declared `Produces` artifacts are missing, the build fails rather than running
 on stale or absent inputs. An agent that just changed one file reruns exactly the affected slice.
+Add `--dry-run` or `--plan` to see the slice first: upstream targets are listed as skipped, and in
+`--plan --format json` they carry a `skipped` field with the reason.
 
 ## Agent economics
 

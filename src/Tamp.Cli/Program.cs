@@ -94,14 +94,12 @@ internal static class Program
 
         try
         {
-            using var process = Process.Start(psi);
-            if (process is null)
+            if (ForegroundProcess.Run(psi) is not { } build)
             {
                 Console.Error.WriteLine("tamp: failed to start dotnet.");
                 return ExitDispatchFailed;
             }
-            process.WaitForExit();
-            if (process.ExitCode != 0
+            if (build is { ExitCode: not 0, Interrupted: false }
                 && RestoreDowngradeDiagnostic.TryDescribe(buildProject) is { } diagnostic)
             {
                 // #119: a satellite built against a newer Tamp.Core fails restore with NU1605.
@@ -109,7 +107,7 @@ internal static class Program
                 Console.Error.WriteLine();
                 Console.Error.WriteLine(diagnostic);
             }
-            return process.ExitCode;
+            return build.ExitCode;
         }
         catch (Exception ex)
         {

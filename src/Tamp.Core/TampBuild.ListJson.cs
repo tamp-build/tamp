@@ -50,7 +50,10 @@ public abstract partial class TampBuild
     }
 
     /// <summary>JSON rendering of a plan (<c>--plan --format json</c>): the resolved execution order for the requested roots. Runs nothing. Powers the MCP <c>plan</c> tool (#22).</summary>
-    private static void PrintPlanJson(IReadOnlyList<string> roots, IReadOnlyList<TargetSpec> order)
+    /// <param name="roots">The requested targets.</param>
+    /// <param name="order">Every target in execution order, those outside the slice included.</param>
+    /// <param name="runOnly">The <c>--from</c> slice; null without <c>--from</c>. A target outside it gets <c>skipped</c> with the reason (#305).</param>
+    private static void PrintPlanJson(IReadOnlyList<string> roots, IReadOnlyList<TargetSpec> order, IReadOnlySet<string>? runOnly)
     {
         var dto = new PlanDto
         {
@@ -61,6 +64,7 @@ public abstract partial class TampBuild
                 Phase = t.Phase == Phase.None ? null : t.Phase.ToString(),
                 DependsOn = t.Dependencies,
                 Capability = t.Capability.ToString(),
+                Skipped = runOnly is null || runOnly.Contains(t.Name) ? null : Executor.AssumedSatisfied,
             }).ToList(),
         };
         Console.WriteLine(JsonSerializer.Serialize(dto, s_catalogJsonOptions));
@@ -199,6 +203,8 @@ public abstract partial class TampBuild
         [JsonPropertyName("phase")] public string? Phase { get; init; }
         [JsonPropertyName("depends_on")] public IReadOnlyList<string> DependsOn { get; init; } = Array.Empty<string>();
         [JsonPropertyName("capability")] public string Capability { get; init; } = "Safe";
+        /// <summary>Why a run would not start this target; absent when it would.</summary>
+        [JsonPropertyName("skipped")] public string? Skipped { get; init; }
     }
 
     internal sealed class ToolRequirementDto

@@ -10,6 +10,14 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
 
 ### Fixed
 
+- **Ctrl+C through the `tamp` command waits for the build to clean up** ([#305](https://github.com/tamp-build/tamp/issues/305)). `tamp` ended at once, before the build it had started. What the build printed after that, its cleanup targets included, was lost or appeared after the prompt, the exit code was the signal's and not the build's, and on a Linux terminal the build could be forced to exit without cleanup. Now `tamp` stays until the build has ended and exits with the build's exit code; a second Ctrl+C still forces the exit. This applies to Linux, macOS and Windows (there also to Ctrl+Break), and to `tamp migrate`. A build started with `dotnet run --project build` was not affected.
+
+  - **SIGINT or SIGTERM sent to `tamp` alone**, as some CI runners and supervisors do, used to leave the build running. It is now passed on, up to a second later.
+  - **On Linux and macOS, a signal while the build project is still compiling** stops it before any target runs, with exit code 130 or 143.
+  - **`timeout 600 tamp Ci` still forces the exit without cleanup**, because `dotnet run` makes two signals of the one. Use `timeout --foreground 600 tamp Ci`. [Details](https://github.com/tamp-build/tamp/blob/main/docs/agent-first.md#interrupts-ctrlc-sigterm-sighup).
+
+- **`--plan` respects `--from`** ([#305](https://github.com/tamp-build/tamp/issues/305)). It listed the targets upstream of the slice as if they would run. They are now marked `[skipped]`, as in `--dry-run`, and have a `skipped` field with the reason in `--plan --format json`. Without `--from` the output is unchanged.
+
 - **`[GitRepository]` reads `RemoteUrl` as git does, works in SHA-256 repositories, and says why when it can't read one** ([#294](https://github.com/tamp-build/tamp/issues/294)). An ordinary clone from an `https` or `ssh` URL is not affected.
 
   - **`RemoteUrl`** was the raw text of `.git/config`: a remote at `C:\repos\x` came back as `C:\\repos\\x`, and quotes and comments after the value were included. It is now what `git config` prints. **If you un-doubled the backslashes yourself, remove that**: on a UNC path (`\\server\share`) it now removes one too many.
