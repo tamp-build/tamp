@@ -20,7 +20,7 @@ You are finishing a migration that `tamp migrate nuke` started. The rewriter con
 | the command lines it would run | | `dotnet run --project build -- <Target> --dry-run` |
 | what a Tamp setter is called | | the package's XML docs, `~/.nuget/packages/<package>/<version>/lib/<tfm>/*.xml` |
 
-`--dry-run` shows only plans a body **returns**. A body that calls `ProcessRunner.Run(…)` prints nothing, so its commands can be checked only by running it.
+`--dry-run` shows only plans a body **returns**, and not those of an async body (it prints `[not shown]` for one). A body that calls `ProcessRunner.Run(…)` prints nothing, so its commands can be checked only by running it.
 
 If `compile_diagnostics` is missing, your Tamp predates it: use the command line.
 

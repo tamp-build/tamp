@@ -159,6 +159,8 @@ Target Publish => _ => _
 
 `--plan` prints requirements without evaluating them.
 
+If the requirement names a `[Secret]` without a value and you are at a terminal, the build asks for it instead of failing: see [The prompt](Parameter-And-Secret-Injection#the-prompt).
+
 ### Failure handling
 
 | Method | Purpose |
@@ -206,7 +208,7 @@ Built-in resource kinds: `Resource.BuildCache.Dotnet`, `Resource.BuildCache.Yarn
 |---|---|
 | `Idempotent()` | Same inputs → same result; safe to skip if cached. |
 | `InputHash(Func<string>)` | Hash function over inputs (file globs, env vars, parameters). |
-| `Produces(globPattern)` | Declarative outputs: a glob relative to `RootDirectory`, or an absolute path under it (`Artifacts / "*.nupkg"`). Nothing is recorded for an absolute path outside the root; the build warns. |
+| `Produces(globPattern)` | Declarative outputs: a glob relative to `RootDirectory`, or an absolute path under it (`Artifacts / "*.nupkg"`). An existing directory stands for all files in it. Nothing is recorded for a path outside the root, absolute or `../`; the build warns. |
 | `RunMode(RunMode)` | `Always` (default), `WhenInputsChanged`, or `Manual`. |
 
 ### The work
@@ -298,6 +300,8 @@ tamp --list            # list top-level targets (or all if none marked)
 tamp --list-tree       # list targets with their dependencies
 tamp --list --all      # include internal targets too
 ```
+
+`--dry-run` shows the commands that `Executes` bodies return. It does not run async bodies, because one may do real work before it returns its command, and prints `[not shown]` for a target that has them. With `--from`, targets outside the slice are listed as skipped, and it says if the run would fail there on a missing artifact.
 
 ## Skipping targets (1.9.0+)
 

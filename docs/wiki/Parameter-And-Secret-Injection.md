@@ -34,8 +34,11 @@ The binder converts PascalCase / camelCase member names to kebab-case for CLI fl
 | `RegistryUrl` | `--registry-url` | `REGISTRY_URL` |
 | `IPv6Enabled` | `--i-pv6-enabled` | `I_PV6_ENABLED` |
 | `awsRegion` (camelCase) | `--aws-region` | `AWS_REGION` |
+| `my_Value` | `--my_value` | `MY_VALUE` |
 
 **Single-word names lose no information** — `Configuration` becomes `--configuration` (lower-cased, no separator inserted). Multi-word names get hyphens (CLI) or underscores (env) at every camelCase boundary.
+
+An underscore in the name is kept and separates by itself. Up to 1.21 a capital after one got a second separator (`--my_-value`, `MY__VALUE`); those spellings still work, and win if both are set.
 
 **Case-sensitivity gotchas to know:**
 
@@ -105,14 +108,33 @@ when a target that `.Requires(...)` it is reached, not before the build starts
 2. **OS-native credential store** — consulted only when the env var is unset. macOS Keychain, the
    Linux Secret Service (libsecret), Windows Credential Manager.
 
-**EnsureResolved (lazy, just before a target that `.Requires(...)` the secret):**
+**Prompt (lazy, when a target that `.Requires(...)` the secret is reached):**
 
-3. **Interactive prompt**, when an interactive TTY is attached.
+3. **Interactive prompt**, when there is someone at a terminal ([below](#the-prompt)).
 
 An explicit assignment in the build script wins over all three — a bound member is never overwritten.
 
 > Both the keychain and the prompt leg are **implemented and on by default**
 > ([ADR 0024](https://github.com/tamp-build/tamp/blob/main/docs/adr/0024-os-secret-store.md)).
+
+#### The prompt
+
+```
+[tamp] Publish needs NuGet API key. Type it (hidden), or press Enter to go on without it (NU_GET_API_KEY):
+```
+
+A run asks when it reaches a target whose `Requires` does not hold and names a `[Secret]` member that has no value,
+that is, only where the build would otherwise fail. What you type is not shown and is redacted from then on. With the
+value entered, the requirement is checked again and the target runs. Enter alone fails the requirement, and Ctrl+C
+cancels the build.
+
+- **The requirement has to name the member**: `Requires(() => NuGetApiKey != null)`. Behind a property or a method
+  (`Requires(() => HasKey)`) it is not recognised, and the target fails without a question.
+- **The question comes when the target is reached**, after everything before it has run. To be asked first, put the
+  requirement on a target that runs first ([how](Build-Script-Authoring#when-requirements-are-checked)).
+- **Nobody is asked** when standard input or standard error is redirected, on a CI host, under the MCP server, with
+  `--reporter=json` or `--enforce=agent`, and by `--dry-run` and `--plan`. The target then fails at once and names the
+  variable to set: `secret 'NuGetApiKey' has no value: set the environment variable NU_GET_API_KEY`.
 
 #### The OS credential store
 
@@ -311,7 +333,7 @@ ParameterBinder runs **once at the start of `Execute<T>(args)`**, in this order:
 
 Targets are then collected, the graph is built, and the executor takes over. Properties are stable for the lifetime of the build invocation.
 
-`[Secret]` resolution is intentionally lazy — secrets resolve only when a target that requires them is about to run, so unrelated targets don't fail because an unrelated secret isn't available. (v0 currently resolves all secrets at bind time too; the lazy variant lands when interactive prompting + local stores arrive.)
+`[Secret]` members are read from the environment and the OS credential store right after that. One that has no value is no error until a target that requires it is reached, so unrelated targets don't fail because an unrelated secret isn't available.
 
 ## Where next
 

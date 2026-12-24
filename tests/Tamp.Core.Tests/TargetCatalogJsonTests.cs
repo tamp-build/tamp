@@ -198,4 +198,25 @@ public sealed class TargetCatalogJsonTests
             TampBuild.ParseInvocation(new[] { "--list", "--format=yaml" }, targets));
         Assert.Contains("--format", ex.Message);
     }
+
+    private sealed class NamesBuild : TampBuild
+    {
+        [Parameter] public string my_Value = "";
+        [Parameter] public string NuGetAPIKey = "";
+    }
+
+    [Fact]
+    public void Catalog_EnvVar_Is_The_Variable_The_Binder_Reads()
+    {
+        // #289: the catalog derived names its own way and listed MY__VALUE and NU_GET_APIKEY.
+        var stdout = new StringWriter();
+        var prev = Console.Out;
+        Console.SetOut(stdout);
+        try { TampBuild.Execute<NamesBuild>(["--list", "--format=json"]); }
+        finally { Console.SetOut(prev); }
+
+        var names = JsonDocument.Parse(stdout.ToString()).RootElement.GetProperty("parameters").EnumerateArray()
+            .Select(p => p.GetProperty("env_var").GetString());
+        Assert.Equal(["MY_VALUE", "NU_GET_API_KEY"], names.Order(StringComparer.Ordinal));
+    }
 }

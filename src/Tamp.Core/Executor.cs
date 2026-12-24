@@ -92,6 +92,12 @@ public sealed class Executor
     /// </summary>
     internal TimeProvider? GraceClockOverride { get; set; }
 
+    /// <summary>
+    /// #289: supplies a missing <c>[Secret]</c> a target requires. Null, as for an Executor constructed directly, means
+    /// a requirement that does not hold just fails.
+    /// </summary>
+    internal RequiredSecrets? RequiredSecrets { get; init; }
+
     public Executor(
         TargetGraph graph,
         ExecutionMode mode = ExecutionMode.Run,
@@ -143,6 +149,8 @@ public sealed class Executor
         RandomNumberGenerator.Fill(b);
         return Convert.ToHexString(b).ToLowerInvariant();
     }
+
+    private const string AssumedSatisfied = "assumed satisfied (outside --from slice)";
 
     /// <summary>Repo root for the build.started payload; null when it can't be resolved (RootDirectory throws off-repo).</summary>
     private static string? SafeWorktree()
@@ -284,8 +292,9 @@ public sealed class Executor
             try
             {
                 var root = TampBuild.RootDirectory;
-                if (GlobProduced(glob, root).Count == 0)
-                    missing.Add(ProducedPath.IsOutside(glob, root) ? $"{glob} (outside the repository root, where Tamp does not look)" : glob);
+                var (files, leavesRoot) = ProducedPath.Find(glob, root);
+                if (files.Count == 0)
+                    missing.Add(leavesRoot ? $"{glob} (outside the repository root, where Tamp does not look)" : glob);
             }
             catch { missing.Add(glob); }
         }
@@ -299,17 +308,13 @@ public sealed class Executor
         try { return spec.InputHashProducer(); } catch { return null; }
     }
 
-    /// <summary>The files a Produces pattern matches. An absolute pattern under the root is read as root-relative (#280).</summary>
-    private static IReadOnlyList<AbsolutePath> GlobProduced(string glob, AbsolutePath root)
-        => root.GlobFiles(ProducedPath.Normalize(glob, root));
-
     /// <summary>
     /// #280: an output outside the repository root is not recorded, because outputs are identified by their
     /// root-relative path. Say so on the console and the stream; the target itself succeeded.
     /// </summary>
     private void WarnProducesOutsideRoot(TargetSpec spec, string targetSpanId, string glob)
     {
-        var message = $"Produces(\"{glob}\") is outside the repository root, so no output was recorded for it. "
+        var message = $"Produces(\"{glob}\") points outside the repository root, and an output there is not recorded. "
             + "Tamp records outputs by their path relative to the root: write the file under the root, or remove the declaration.";
         _log.Warn($"{spec.Name}: {message}");
         Emit(BuildEventTypes.DiagnosticEmitted, spec.Name, NewSpanId(), targetSpanId,
@@ -324,9 +329,8 @@ public sealed class Executor
         var infos = new List<ArtifactInfo>();
         foreach (var glob in spec.ProducedGlobs)
         {
-            var files = GlobProduced(glob, root);
-            if (files.Count == 0 && ProducedPath.IsOutside(glob, root))
-                WarnProducesOutsideRoot(spec, targetSpanId, glob);
+            var (files, leavesRoot) = ProducedPath.Find(glob, root);
+            if (leavesRoot) WarnProducesOutsideRoot(spec, targetSpanId, glob);
             foreach (var file in files)
             {
                 if (!file.FileExists()) continue;
@@ -543,6 +547,14 @@ public sealed class Executor
         var unmet = new List<string>();
         foreach (var spec in order)
         {
+            if (_runOnly is not null && !_runOnly.Contains(spec.Name))
+            {
+                var missing = MissingDeclaredArtifacts(spec);
+                _log.WriteRaw($"[skipped] {spec.Name} — {AssumedSatisfied}"
+                    + (missing.Count == 0 ? "" : $". But a run would fail here: declared artifact(s) are missing: {string.Join(", ", missing)}"));
+                _log.WriteRaw();
+                continue;
+            }
             if (IsSkippedByUser(spec, rootSet, out var userSkipReason))
             {
                 _log.WriteRaw($"[skipped] {spec.Name} — {userSkipReason}");
@@ -555,9 +567,8 @@ public sealed class Executor
                 _log.WriteRaw();
                 continue;
             }
-            // #283: report unmet requirements, never fail on them. A target outside a --from slice won't run, so its
-            // requirements don't apply.
-            var unmetHere = _runOnly is null || _runOnly.Contains(spec.Name) ? EnumerateUnmetRequirements(spec).ToList() : [];
+            // #283: report unmet requirements, never fail on them.
+            var unmetHere = EnumerateUnmetRequirements(spec).ToList();
             unmet.AddRange(unmetHere.Select(r => $"{spec.Name}: {r}"));
             try
             {
@@ -575,6 +586,13 @@ public sealed class Executor
             {
                 // A run would have stopped at the requirement and never built this command from the missing value.
                 _log.WriteRaw($"[not shown] {spec.Name} — a command could not be built while a requirement is unmet ({ex.GetType().Name}: {ex.Message})");
+                _log.WriteRaw();
+            }
+            // #289: an async body awaits real work (an upload, a request) before it returns its command, so a dry run
+            // must not start it. Say that something is missing here instead.
+            if (spec.AsyncPlanFactories.Count is > 0 and var asyncBodies)
+            {
+                _log.WriteRaw($"[not shown] {spec.Name} — {asyncBodies} async {(asyncBodies == 1 ? "body" : "bodies")} that would return commands; a dry run does not run async code");
                 _log.WriteRaw();
             }
         }
@@ -688,11 +706,7 @@ public sealed class Executor
             // cancels when the shutdown grace period ends.
             if (interrupt.IsInterrupted && !spec.AssuredAfterFailure)
             {
-                var notRunReason = $"build cancelled ({interrupt.Reason})";
-                _log.WriteRaw($"==> {spec.Name} (not run: {notRunReason})");
-                Emit(BuildEventTypes.TargetFinished, spec.Name, targetSpanId, _buildSpanId,
-                    new TargetFinishedPayload { Target = spec.Name, Status = BuildEventStatus.NotRun, Reason = notRunReason });
-                records.Add(TargetExecutionRecord.NotRun(spec.Name));
+                records.Add(NotRunAfterInterrupt(spec, targetSpanId, interrupt));
                 continue;
             }
             using var cleanupScope = interrupt.IsInterrupted ? interrupt.EnterCleanup() : null;
@@ -726,13 +740,12 @@ public sealed class Executor
                     }
                     continue;
                 }
-                const string satisfied = "assumed satisfied (outside --from slice)";
-                _log.WriteRaw($"==> {spec.Name} ({satisfied})");
+                _log.WriteRaw($"==> {spec.Name} ({AssumedSatisfied})");
                 Emit(BuildEventTypes.TargetFinished, spec.Name, targetSpanId, _buildSpanId,
-                    new TargetFinishedPayload { Target = spec.Name, Status = BuildEventStatus.Skipped, Reason = satisfied });
+                    new TargetFinishedPayload { Target = spec.Name, Status = BuildEventStatus.Skipped, Reason = AssumedSatisfied });
                 skipped.Add(spec.Name);
-                records.Add(TargetExecutionRecord.Skipped(spec.Name, satisfied));
-                DiagnosticsProjection.EmitSkipped(spec, satisfied);
+                records.Add(TargetExecutionRecord.Skipped(spec.Name, AssumedSatisfied));
+                DiagnosticsProjection.EmitSkipped(spec, AssumedSatisfied);
                 continue;
             }
 
@@ -761,8 +774,14 @@ public sealed class Executor
             }
 
             // Hard preconditions (Requires) — failure here aborts the build.
-            if (CheckRequirementsFailed(spec) is { } reqFail)
+            if (CheckRequirementsFailed(spec, interrupt) is { } reqFail)
             {
+                // #289: Ctrl+C while the build was waiting for a secret. The target never started, and nothing failed.
+                if (interrupt.IsInterrupted && !spec.AssuredAfterFailure)
+                {
+                    records.Add(NotRunAfterInterrupt(spec, targetSpanId, interrupt));
+                    continue;
+                }
                 _log.WriteRaw($"==> {spec.Name} REQUIRES failed: {reqFail}");
                 EmitTargetFailure(spec, targetSpanId, TimeSpan.Zero, $"Requires failed: {reqFail}", isRequiresFailure: true, outputTail: null);
                 records.Add(TargetExecutionRecord.Failed(spec.Name, TimeSpan.Zero, $"Requires failed: {reqFail}"));
@@ -1156,20 +1175,42 @@ public sealed class Executor
         return null;
     }
 
-    /// <summary>Returns the failed expression text when a Requires precondition fails; null when all hold.</summary>
-    private static string? CheckRequirementsFailed(TargetSpec spec) => EnumerateUnmetRequirements(spec).FirstOrDefault();
-
-    /// <summary>The Requires preconditions that don't hold right now, evaluated one at a time as they are enumerated.</summary>
-    private static IEnumerable<string> EnumerateUnmetRequirements(TargetSpec spec)
+    /// <summary>
+    /// Returns the failed expression text when a Requires precondition fails; null when all hold. One that names a
+    /// missing [Secret] gets the chance to have it entered first (#289).
+    /// </summary>
+    private string? CheckRequirementsFailed(TargetSpec spec, BuildInterrupt interrupt)
     {
         foreach (var c in spec.Requirements)
         {
-            bool result;
-            string? error = null;
-            try { result = c.Predicate(); }
-            catch (Exception ex) { result = false; error = $" threw {ex.GetType().Name}: {ex.Message}"; }
-            if (!result) yield return c.ExpressionText + error;
+            var failure = Unmet(c);
+            if (failure is not null && RequiredSecrets is not null)
+                failure = RequiredSecrets.Complete(spec.Name, c.ExpressionText, failure, () => Unmet(c), _redactionTable.Register, interrupt.Token);
+            // A predicate that throws may quote the secret it was given.
+            if (failure is not null) return _redactionTable.Redact(failure);
         }
+        return null;
+    }
+
+    /// <summary>The Requires preconditions that don't hold right now, evaluated one at a time as they are enumerated.</summary>
+    private static IEnumerable<string> EnumerateUnmetRequirements(TargetSpec spec)
+        => spec.Requirements.Select(Unmet).OfType<string>();
+
+    /// <summary>Why a condition does not hold right now; null when it does.</summary>
+    private static string? Unmet(TargetCondition condition)
+    {
+        try { return condition.Predicate() ? null : condition.ExpressionText; }
+        catch (Exception ex) { return $"{condition.ExpressionText} threw {ex.GetType().Name}: {ex.Message}"; }
+    }
+
+    /// <summary>#125: report a target the interrupted build does not get to.</summary>
+    private TargetExecutionRecord NotRunAfterInterrupt(TargetSpec spec, string targetSpanId, BuildInterrupt interrupt)
+    {
+        var reason = $"build cancelled ({interrupt.Reason})";
+        _log.WriteRaw($"==> {spec.Name} (not run: {reason})");
+        Emit(BuildEventTypes.TargetFinished, spec.Name, targetSpanId, _buildSpanId,
+            new TargetFinishedPayload { Target = spec.Name, Status = BuildEventStatus.NotRun, Reason = reason });
+        return TargetExecutionRecord.NotRun(spec.Name);
     }
 
     private IEnumerable<string> DispatchFailureHandlers(string failedTargetName)

@@ -30,14 +30,14 @@ public sealed class ParameterAttribute : Attribute
 
 /// <summary>
 /// Marks a property or field on a <see cref="TampBuild"/> subclass as
-/// receiving a sensitive value. Resolution order: CI vendor's secret store,
-/// local secret store, environment variable, interactive prompt.
+/// receiving a sensitive value. Resolution order: environment variable
+/// (which is how CI vendors hand over their secrets), the OS credential
+/// store, interactive prompt.
 /// </summary>
 /// <remarks>
-/// The decorated member's type must be <see cref="Secret"/>. Secrets are
-/// resolved lazily — only when a target that requires the secret is about
-/// to run — so unrelated targets do not fail because an unrelated secret
-/// is missing.
+/// The decorated member's type must be <see cref="Secret"/>. A missing
+/// secret matters only when a target that requires it is reached, so
+/// unrelated targets do not fail because an unrelated secret is missing.
 /// </remarks>
 [AttributeUsage(AttributeTargets.Property | AttributeTargets.Field)]
 public sealed class SecretAttribute : Attribute
@@ -49,11 +49,12 @@ public sealed class SecretAttribute : Attribute
     public string? Name { get; init; }
 
     /// <summary>
-    /// When <c>true</c> (default), <see cref="SecretBinder.EnsureResolved"/>
-    /// may prompt for the value at run time if it wasn't supplied via
-    /// the earlier resolution legs and an interactive TTY is attached.
+    /// When <c>true</c> (default), a run asks for a value the earlier
+    /// resolution legs didn't supply, on reaching a target whose
+    /// <c>Requires</c> names this member. It asks only a person at a
+    /// terminal: not on CI, with redirected input, or in agent mode.
     /// Set to <c>false</c> on secrets that must come from CI / a secret
-    /// store — keeps a CI run from hanging waiting for input.
+    /// store.
     /// </summary>
     public bool AllowInteractivePrompt { get; init; } = true;
 

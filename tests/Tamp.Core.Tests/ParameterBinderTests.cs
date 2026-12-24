@@ -125,6 +125,11 @@ public sealed class ParameterBinderTests
     [InlineData("URLPath", "url-path")]
     [InlineData("simple", "simple")]
     [InlineData("X", "x")]
+    [InlineData("my_Value", "my_value")]   // #289: the underscore is the separator; no second one
+    [InlineData("My_LongName", "my_long-name")]
+    [InlineData("_Value", "_value")]
+    [InlineData("m_apiKey", "m_api-key")]
+    [InlineData("V2Beta", "v2-beta")]
     [InlineData("", "")]
     public void ToKebabCase_Converts_PascalCase(string input, string expected)
     {
@@ -135,10 +140,53 @@ public sealed class ParameterBinderTests
     [InlineData("Configuration", "CONFIGURATION")]
     [InlineData("MyValue", "MY_VALUE")]
     [InlineData("X", "X")]
+    [InlineData("my_Value", "MY_VALUE")]   // #289
+    [InlineData("My_LongName", "MY_LONG_NAME")]
+    [InlineData("_Value", "_VALUE")]
+    [InlineData("m_apiKey", "M_API_KEY")]
+    [InlineData("V2Beta", "V2_BETA")]
     [InlineData("", "")]
     public void ToUpperSnakeCase_Converts_PascalCase(string input, string expected)
     {
         Assert.Equal(expected, ParameterBinder.ToUpperSnakeCase(input));
+    }
+
+    // ---- #289: a name with an underscore before a capital used to get a doubled separator ----
+
+    private sealed class UnderscoreBuild : TampBuild
+    {
+        [Parameter] public string my_Value = "default";
+    }
+
+    private static string BindUnderscore(string[] args, params (string Name, string Value)[] env)
+    {
+        var build = new UnderscoreBuild();
+        ParameterBinder.Bind(build, args, name => env.FirstOrDefault(e => e.Name == name).Value);
+        return build.my_Value;
+    }
+
+    [Theory]
+    [InlineData("--my_value")]
+    [InlineData("--my_-value")]   // what it was called up to 1.21
+    public void A_Name_With_An_Underscore_Binds_From_Either_Switch(string flag)
+    {
+        Assert.Equal("x", BindUnderscore([flag, "x"], ("MY_VALUE", "env"), ("MY__VALUE", "old-env")));
+        Assert.Contains(flag[2..], ParameterBinder.CliKeys(typeof(UnderscoreBuild)));   // so it isn't refused as unknown
+    }
+
+    [Fact]
+    public void A_Name_With_An_Underscore_Binds_From_Either_Variable()
+    {
+        Assert.Equal("new", BindUnderscore([], ("MY_VALUE", "new")));
+        Assert.Equal("old", BindUnderscore([], ("MY__VALUE", "old")));
+    }
+
+    [Fact]
+    public void The_Old_Spelling_Wins_When_Both_Are_Set()
+    {
+        // Nobody sets the old one by accident, and a build that relied on it keeps its value.
+        Assert.Equal("old", BindUnderscore([], ("MY_VALUE", "new"), ("MY__VALUE", "old")));
+        Assert.Equal("old", BindUnderscore(["--my_value", "new", "--my_-value", "old"]));
     }
 
     // ---- End-to-end binding ----
