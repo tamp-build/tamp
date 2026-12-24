@@ -30,12 +30,19 @@ internal sealed partial class FileMigration
     private readonly Dictionary<SyntaxNode, List<(int Position, string Line)>> _markers = [];
     private readonly string _eol;
 
+    // Of a file that a link leads out of the build directory to, and that is never written: whether it is itself. The
+    // build's own files are migrated and it is still NUKE's.
+    private readonly bool _migrated;
+
     // Every namespace this file imports, wherever the using sits (another file's `global using` and the project's
     // <Using> items too), and the names using aliases take in it: a `type` rule can be scoped to a namespace, and
     // never speaks for a name the file gave another meaning.
     private readonly List<GlobalUsing> _usings;
     private readonly HashSet<string> _imports;
     private readonly Dictionary<string, string> _aliasTargets = new(StringComparer.Ordinal);
+
+    // `using static Nuke.Common.NukeBuild;`: RootDirectory and the like by their bare names, in any class.
+    private readonly bool _nukeBuildStatic;
 
     // Constraints a `type_constraint` rule removes, by the declaration that owns the clause (one edit each):
     // the clause's index there, and the constraint's index in the clause.
@@ -62,6 +69,7 @@ internal sealed partial class FileMigration
         _path = path;
         Tree = tree;
         _build = build;
+        _migrated = build.Outside.Contains(tree) ? build.OutsideMigrated.Contains(tree) : build.Migrated;
         _sites = sites;
         var text = tree.GetText().ToString();
         _eol = text.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
@@ -73,6 +81,8 @@ internal sealed partial class FileMigration
         _imports = _usings.Where(u => u is { Alias: null, Static: false }).Select(u => u.Name).ToHashSet(StringComparer.Ordinal);
         foreach (var u in _usings.Where(u => u.Alias is not null)) _aliasTargets.TryAdd(u.Alias!, u.Name);
 
+        _nukeBuildStatic = _usings.Any(u => u.Static && u.Name == NukeBuildClass);
+
         foreach (var trivia in tree.GetRoot().DescendantTrivia())
         {
             if (!trivia.IsKind(SyntaxKind.SingleLineCommentTrivia) && !trivia.IsKind(SyntaxKind.MultiLineCommentTrivia)) continue;
@@ -83,6 +93,10 @@ internal sealed partial class FileMigration
     }
 
     public SyntaxTree Tree { get; }
+
+    /// <summary>The lines of the file with something the migration converts or marks (1-based).</summary>
+    public IEnumerable<int> Lines => _edits.Keys.Concat(_markers.Keys).Concat(Root.DescendantNodes().OfType<UsingDirectiveSyntax>().Where(u => u.Name is { } name && _mapping.IsNukeNamespace(Syntax.WithoutGlobal(name.ToString()))))
+        .Select(n => n.GetLocation().GetLineSpan().StartLinePosition.Line + 1).Distinct().Order();
 
     /// <summary>The Tamp packages this file's converted code needs (tool wrappers, Tamp.Components).</summary>
     public HashSet<string> Packages { get; } = new(StringComparer.Ordinal);
@@ -135,6 +149,7 @@ internal sealed partial class FileMigration
         ExecuteCalls();
         ExecutesOrder();
         AnalyseComponents();
+        UnmappedNames();
         DropSuperseded();
     }
 
@@ -189,7 +204,7 @@ internal sealed partial class FileMigration
         if (name == "Parameter" && siblings.Contains("Secret")) return;
 
         // A property only NUKE's attribute has. The rest of the attribute is still looked at, but not called applied.
-        var arguments = Rules("attribute").Where(r => r.Arguments.Count > 0 && r.Names.Contains(name) && r.Arguments.Any(x => Property(a, x) is not null)).ToList();
+        var arguments = Rules("attribute").Where(r => r.Arguments.Count > 0 && r.Names.Contains(name) && Sets(a, r) && (!_build.DeclaredAttributes.Contains(name) || IsMarked(a, r.Id))).ToList();
         foreach (var rule in arguments)
         {
             if (rule.Handler == "generated-projects") GeneratedProjects(a, rule);
@@ -270,11 +285,7 @@ internal sealed partial class FileMigration
             return;
         }
 
-        if (receiverName is not null && _mapping.Gaps.FirstOrDefault(g => g.NukeClasses.Contains(receiverName)) is { } gap)
-        {
-            Mark(inv, gap.Id, Outcome.Unmapped, $"{receiverName}.{name}: {gap.Text}");
-            return;
-        }
+        if (receiverName is not null && _mapping.Gaps.Any(g => g.NukeClasses.Contains(receiverName))) return; // UnmappedNames
 
         if (receiver is null && inv.Expression is IdentifierNameSyntax field && _build.ToolFields.Contains(field.Identifier.Text))
         {
@@ -355,13 +366,18 @@ internal sealed partial class FileMigration
 
     private void Identifier(IdentifierNameSyntax id)
     {
+        string? unknown = null;
         // Invoked names belong to the invocation rules; names inside usings, attribute names and qualified
         // names (namespaces) aren't the build's API surface. The first name of a qualified one is: `x is
         // GitProtocol.Ssh` reads as a type name, and names the enum all the same.
         if (id.Parent is InvocationExpressionSyntax inv && inv.Expression == id) return;
         if (id.Parent is MemberAccessExpressionSyntax ma && ma.Name == id
-            && ma.Expression is not (ThisExpressionSyntax or BaseExpressionSyntax or IdentifierNameSyntax { Identifier.Text: "NukeBuild" }))
+            && ma.Expression is not (ThisExpressionSyntax or BaseExpressionSyntax or IdentifierNameSyntax { Identifier.Text: "NukeBuild" }) && !IsProtectedOnBuild(ma, out unknown))
+        {
+            if (unknown is not null && Rules("identifier").FirstOrDefault(r => r.Names.Contains(id.Identifier.Text)) is { } of && (!_migrated || IsMarked(id, of.Id)))
+                Mark(id, of.Id, Outcome.Manual, $"{ma} was left as written: {((IdentifierNameSyntax)ma.Expression).Identifier.Text} derives from {unknown}, which isn't in the build's files, so it isn't known whether this is NUKE's or one that {unknown} declares. NUKE's is protected in Tamp: read it in the build class.");
             return;
+        }
         if (id.Parent is MemberAccessExpressionSyntax { Parent: InvocationExpressionSyntax } ima && ima.Name == id) return;
         if (id.Parent is QualifiedNameSyntax qualified && qualified.Left != id) return;
         if (id.FirstAncestorOrSelf<UsingDirectiveSyntax>() is not null) return;
@@ -379,7 +395,7 @@ internal sealed partial class FileMigration
         {
             if (IsOwnComponentName(id, rule)) continue; // the build's own interface that shares a NUKE component's name
             if (!IsNukes(id, rule, id.Identifier.Text)) continue;
-            if (rule.RewriteKind is null && !_build.Migrated && IsBuildsOwn(id, rule)) continue;
+            if (rule.RewriteKind is null && !_migrated && IsBuildsOwn(id, rule)) continue;
             if (Qualified(id, rule))
             {
                 Site(id, rule, Outcome.Applied, null);
@@ -606,7 +622,7 @@ internal sealed partial class FileMigration
     // build declares (its own `InvokedTargets` parameter, its own `ReportSummary()`): what decides is whether the
     // marker is still there. Taking it off is how a person says it is settled (#282).
     private bool IsNukes(SyntaxNode node, MappingRule rule, string name) =>
-        !_build.Migrated || IsMarked(node, rule.Id) || !(rule.AlsoTamp || IsBuildsOwn(node, name));
+        !_migrated || IsMarked(node, rule.Id) || !(rule.AlsoTamp || IsBuildsOwn(node, name));
 
     // A field `GitVersion` doesn't make `[GitVersion]` the build's own: an attribute is bound to a type, a type
     // reference too, and a call to a method.
@@ -777,7 +793,7 @@ internal sealed partial class FileMigration
         }
         var literal = SyntaxFactory.Literal(name).Text;
         Edit(a, n => SyntaxFactory.ParseAttributeArgumentList($"({literal})") is var list
-            ? SyntaxFactory.Attribute(SyntaxFactory.IdentifierName("FromPath"), list).WithTriviaFrom(n)
+            ? SyntaxFactory.Attribute(SyntaxFactory.ParseName(InScope("FromPath")), list).WithTriviaFrom(n)
             : n);
         Resolve(a, rule);
     }
@@ -818,7 +834,7 @@ internal sealed partial class FileMigration
                 var result = f.WithAttributeLists(SyntaxFactory.List(lists));
                 if (needsType)
                     result = result.WithDeclaration(result.Declaration.WithType(
-                        SyntaxFactory.ParseTypeName(nullable ? "Secret?" : "Secret").WithTriviaFrom(result.Declaration.Type)));
+                        SyntaxFactory.ParseTypeName(InScope("Secret") + (nullable ? "?" : "")).WithTriviaFrom(result.Declaration.Type)));
                 return lists.Count > 0 ? result : result.WithLeadingTrivia(leading);
             });
         }
@@ -829,7 +845,7 @@ internal sealed partial class FileMigration
     // The marker for a parameter Tamp doesn't bind at all; null for one it does.
     private string? ParameterUnbound(AttributeSyntax a, MemberDeclarationSyntax? member, MappingRule rule)
     {
-        if (_build.Migrated && !IsMarked(a, rule.Id)) return null;
+        if (_migrated && !IsMarked(a, rule.Id)) return null;
         if (member is null || Unbound(member) is not { } why) return null;
         var text = new System.Text.StringBuilder($"Not bound, because {why}. {rule.Marker}");
         foreach (var name in DeclaredNames(member))
@@ -862,7 +878,7 @@ internal sealed partial class FileMigration
     // are settled: EnvironmentVariable is Tamp's own property, and in a migrated build the marker decides.
     private string? ParameterRenamed(AttributeSyntax a, MappingRule rule)
     {
-        if (_build.Migrated && !IsMarked(a, rule.Id)) return null;
+        if (_migrated && !IsMarked(a, rule.Id)) return null;
         if (ParameterNames.Argument(a, "EnvironmentVariable").Set && !IsMarked(a, rule.Id)) return null;
         var lines = new List<string>();
         foreach (var member in DeclaredNames(a.FirstAncestorOrSelf<MemberDeclarationSyntax>()))
@@ -1035,7 +1051,8 @@ internal sealed partial class FileMigration
         {
             var lambda = (LambdaExpressionSyntax)args.Arguments[0].Expression;
             var body = RewriteSettings((ExpressionSyntax)lambda.Body, family);
-            var newLambda = lambda.WithBody(body);
+            // `s => s` sets nothing. Tamp's verbs take an Action, and a name alone is no statement.
+            var newLambda = body is IdentifierNameSyntax ? lambda.WithBody(SyntaxFactory.ParseStatement("{ }").WithTriviaFrom(body)) : lambda.WithBody(body);
             args = args.WithArguments(SyntaxFactory.SingletonSeparatedList(args.Arguments[0].WithExpression(newLambda)));
         }
 
@@ -1045,7 +1062,7 @@ internal sealed partial class FileMigration
             args);
         if (statement)
             call = SyntaxFactory.InvocationExpression(
-                SyntaxFactory.ParseExpression("ProcessRunner.Run"),
+                SyntaxFactory.ParseExpression(InScope("ProcessRunner.Run")),
                 SyntaxFactory.ArgumentList(SyntaxFactory.SingletonSeparatedList(SyntaxFactory.Argument(call))));
         return call.WithTriviaFrom(inv);
     }
@@ -1263,7 +1280,7 @@ internal sealed partial class FileMigration
         }
         return rewritten.Count == 0
             ? cu
-            : cu.ReplaceNodes(rewritten.Keys, (container, current) => Syntax.WithUsings(current, rewritten[container].Usings, rewritten[container].Carried));
+            : cu.ReplaceNodes(rewritten.Keys, (container, current) => Syntax.WithUsings(current, rewritten[container].Usings, rewritten[container].Carried, _eol));
     }
 
     // The global usings of a file come first (CS8915), and are a list of their own: what replaces one is global too, or
@@ -1281,8 +1298,8 @@ internal sealed partial class FileMigration
         var carried = plain?.Carried ?? SyntaxTriviaList.Empty;
         if (global is { Carried: { Count: > 0 } left })
         {
-            if (rest.Count > 0) rest[0] = rest[0].WithLeadingTrivia(left.AddRange(rest[0].GetLeadingTrivia()));
-            else carried = left.AddRange(carried);
+            if (rest.Count > 0) rest[0] = rest[0].WithLeadingTrivia(Before(left, rest[0].GetLeadingTrivia()));
+            else carried = Before(left, carried);
         }
         return ([.. first, .. rest], carried);
     }
@@ -1354,6 +1371,15 @@ internal sealed partial class FileMigration
                 continue;
             }
 
+            // What it gave by its bare name is written out or marked where it is.
+            if (isStatic && name == NukeBuildClass)
+            {
+                add.Add("Tamp");
+                Site(original, usingsRule, Outcome.Applied, null);
+                Drop(u);
+                continue;
+            }
+
             if (isStatic && _mapping.Gaps.FirstOrDefault(g => g.NukeClasses.Any(c => name.EndsWith("." + c, StringComparison.Ordinal))) is { } gap)
             {
                 result.Add(MarkUsing(u, original, gap.Id, Outcome.Unmapped, gap.Text));
@@ -1372,8 +1398,21 @@ internal sealed partial class FileMigration
 
             // `using NC = Nuke.Common;`, `using Sln = Nuke.Common.ProjectModel.Solution;`: the alias stays, and names Tamp's.
             // What else the file writes without a qualifier (a base class, a handler's output) needs `using Tamp;`.
+            // One called Tamp already says that of the namespace, and can't of a type: `using Tamp = Tamp;` is no using.
             if (u.Alias is not null && (_mapping.Namespaces.GetValueOrDefault(name) ?? TampType(name)) is { } aliased)
             {
+                if (u.Alias.Name.Identifier.Text == "Tamp")
+                {
+                    add.Add("Tamp");
+                    if (aliased != "Tamp")
+                    {
+                        result.Add(MarkUsing(u, original, usingsRule.Id, Outcome.Manual, $"This alias hides Tamp's own namespace, so {aliased} can't be written through it: give the alias another name, here and where it is used, and point it at {aliased}."));
+                        continue;
+                    }
+                    Site(original, usingsRule, Outcome.Applied, null);
+                    Drop(u);
+                    continue;
+                }
                 add.Add(aliased.Split('.')[0]);
                 Site(original, usingsRule, Outcome.Applied, null);
                 result.Add(u.WithName(SyntaxFactory.ParseName((u.Name!.ToString() == name ? "" : "global::") + aliased).WithTriviaFrom(u.Name!)));
@@ -1408,7 +1447,7 @@ internal sealed partial class FileMigration
 
         if (carried.Count > 0 && insertAt < result.Count)
         {
-            result[insertAt] = result[insertAt].WithLeadingTrivia(carried.AddRange(result[insertAt].GetLeadingTrivia()));
+            result[insertAt] = result[insertAt].WithLeadingTrivia(Before(carried, result[insertAt].GetLeadingTrivia()));
             carried = SyntaxTriviaList.Empty;
         }
         return (result, carried);
@@ -1419,7 +1458,7 @@ internal sealed partial class FileMigration
             if (trivia.Any(x => !x.IsKind(SyntaxKind.WhitespaceTrivia) && !x.IsKind(SyntaxKind.EndOfLineTrivia)))
             {
                 // Without the using's own indentation: what the comment lands on brings its own.
-                carried = carried.AddRange(trivia[^1].IsKind(SyntaxKind.WhitespaceTrivia) ? trivia.Take(trivia.Count - 1) : trivia);
+                carried = Before(carried, SyntaxFactory.TriviaList(trivia[^1].IsKind(SyntaxKind.WhitespaceTrivia) ? trivia.Take(trivia.Count - 1) : trivia));
             }
             else if (ReferenceEquals(u, first))
             {
@@ -1427,6 +1466,8 @@ internal sealed partial class FileMigration
             }
         }
     }
+
+    private SyntaxTriviaList Before(SyntaxTriviaList first, SyntaxTriviaList second) => Syntax.Before(first, second, _eol);
 
     private UsingDirectiveSyntax MarkUsing(UsingDirectiveSyntax u, UsingDirectiveSyntax original, string id, Outcome outcome, string text)
     {

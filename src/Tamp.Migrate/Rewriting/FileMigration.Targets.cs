@@ -65,7 +65,7 @@ internal sealed partial class FileMigration
     // In a migrated build an argument the rewrite can't read may be a string or an array of names, which Tamp takes.
     private bool Unreadable(InvocationExpressionSyntax inv, MappingRule rule, string name, ArgumentSyntax argument, string? why)
     {
-        if (_build.Migrated && !IsMarked(inv, rule.Id)) return false;
+        if (_migrated && !IsMarked(inv, rule.Id)) return false;
         var written = argument.ToString();
         written = written.Contains('\n', StringComparison.Ordinal) ? "..." : written;
         Mark(inv, rule.Id, Outcome.Manual,

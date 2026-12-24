@@ -196,6 +196,170 @@ public sealed class ProjectUsingsTests : IDisposable
         Assert.Equal(("build/Directory.Build.props", Said), (other.GetProperty("file").GetString(), other.GetProperty("change").GetString()));
     }
 
+    // ------------------------------------------------------------------ files that are imported by name (#311)
+
+    [Theory]
+    [InlineData("usings.props", "build/usings.props")]
+    [InlineData("$(MSBuildThisFileDirectory)sub\\usings.props", "build/sub/usings.props")]
+    [InlineData("$(MSBuildProjectDirectory)/usings.props", "build/usings.props")]
+    public void A_File_The_Project_Imports_From_The_Build_Directory_Is_Converted(string written, string path)
+    {
+        var (files, report) = Migrate((path, Props("<Using Include=\"Nuke.Common\" />")), ("build/_build.csproj", Project($"  <Import Project=\"{written}\" />\n")), ("build/Build.cs", Build));
+        Assert.Equal(Props("<Using Include=\"Tamp\" />"), files[path]);
+        Assert.Contains(path, report.ChangedFiles);
+        Assert.DoesNotContain("<Using", files["build/_build.csproj"], StringComparison.Ordinal); // the file has it for the project
+    }
+
+    [Fact]
+    public void A_File_The_Project_Imports_From_Elsewhere_Is_Left_And_Its_Items_Are_Taken_Out_Late()
+    {
+        var props = Props("<Using Include=\"Nuke.Common\" />");
+        var (files, _) = Migrate(("eng/usings.props", props), ("build/_build.csproj", Project("  <Import Project=\"..\\eng\\usings.props\" />\n")), ("build/Build.cs", Build));
+        Assert.Equal(props, files["eng/usings.props"]);
+        var project = files["build/_build.csproj"];
+        Assert.Contains("`eng/usings.props` " + ProjectUsings.SharedNote, project, StringComparison.Ordinal);
+        Assert.Contains("<!-- eng/usings.props is read after this point, so", project, StringComparison.Ordinal);
+        Assert.Contains("<Target Name=\"RemoveInheritedNukeUsings\"", project, StringComparison.Ordinal);
+        Assert.Contains("<Using Remove=\"Nuke.Common\" />", project, StringComparison.Ordinal);
+        Assert.Contains("<Using Include=\"Tamp\" />", project, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void An_Imported_File_Behind_A_Link_Out_Of_The_Build_Directory_Is_Not_Written()
+    {
+        var props = Props("<Using Include=\"Nuke.Common\" />");
+        Write("shared/usings.props", props);
+        Write("build/_build.csproj", Project("  <Import Project=\"link/usings.props\" />\n"));
+        Write("build/Build.cs", Build);
+        var link = DirectoryLink.Create(Path.Combine(_root, "build", "link"), Path.Combine(_root, "shared"));
+        try
+        {
+            Assert.Equal(0, Program.Run(["nuke", "--root", _root, "--allow-dirty"], new NoCompiler()));
+
+            Assert.Equal(props, File.ReadAllText(Path.Combine(_root, "shared", "usings.props")));
+            Assert.Contains("`build/link/usings.props` " + ProjectUsings.SharedNote, File.ReadAllText(Path.Combine(_root, "build", "_build.csproj")), StringComparison.Ordinal);
+        }
+        finally { Directory.Delete(link); } // the link, not what it leads to
+    }
+
+    [Fact]
+    public void An_Import_Of_An_Import_Is_Followed()
+    {
+        var (files, _) = Migrate(("Directory.Build.props", "<Project>\n  <Import Project=\"eng/a.props\" />\n</Project>\n"), ("eng/a.props", "<Project>\n  <Import Project=\"b.props\" />\n  <Import Project=\"a.props\" />\n</Project>\n"),
+            ("eng/b.props", Props("<Using Include=\"Nuke.Common\" />")), ("build/_build.csproj", Project()), ("build/Build.cs", Build));
+        Assert.Contains("`eng/b.props` " + ProjectUsings.SharedNote, files["build/_build.csproj"], StringComparison.Ordinal);
+        Assert.Contains("    <Using Remove=\"Nuke.Common\" />\n    <Using Include=\"Tamp\" />\n", files["build/_build.csproj"], StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("$(Eng)/usings.props")]
+    [InlineData("*.props")]
+    [InlineData("../../elsewhere.props")]
+    public void An_Import_That_Cannot_Be_Followed_Is_Reported(string written)
+    {
+        var (_, report) = Migrate(("build/_build.csproj", Project($"  <Import Project=\"{written}\" />\n")), ("build/Build.cs", Build));
+        var site = Assert.Single(report.Sites, s => s.Marker?.Contains($"imports `{written}`", StringComparison.Ordinal) == true);
+        Assert.Equal(("build/_build.csproj", Outcome.Manual), (site.File, site.Outcome));
+    }
+
+    [Theory]
+    [InlineData("build/_build.csproj")]
+    [InlineData("build/Directory.Build.props")]
+    [InlineData("Directory.Build.props")]
+    public void A_Project_File_That_Is_Not_Xml_Is_Named(string path)
+    {
+        var files = new Dictionary<string, string> { ["build/_build.csproj"] = Project(), ["build/Build.cs"] = Build };
+        files[path] = "<Project>\n  <ItemGroup>\n    <Using Include=\"Nuke.Common\" />\n";
+        var result = new NukeMigrator(Mapping, new MigrationOptions(TampVersion: "1.21.2")).Migrate([new SourceFile("build/Build.cs", Build)], files.Keys, files.GetValueOrDefault);
+        Assert.Single(result.Warnings, w => w.StartsWith($"{path} was skipped: it isn't valid XML (line ", StringComparison.Ordinal));
+        Assert.Contains(result.Report.Sites, s => s.File == path && s.Outcome == Outcome.Manual);
+    }
+
+    // ------------------------------------------------------------------ Serilog, and NukeBuild itself
+
+    [Fact]
+    public void A_Serilog_Item_Goes_With_Nukes_Package()
+    {
+        var (files, _) = Migrate(("build/_build.csproj", Project(Items("<Using Include=\"Nuke.Common\" />", "<Using Include=\"Serilog\" />"))), ("build/Build.cs", Build.Replace("{ });", "{ Log.Information(\"x\"); });", StringComparison.Ordinal)));
+        Assert.DoesNotContain("<Using Include=\"Serilog\"", files["build/_build.csproj"], StringComparison.Ordinal); // CS0246 in a generated file
+        Assert.Contains("<!-- TAMP-MIGRATE(boilerplate.usings): `Serilog` was imported for every file of the build here.", files["build/_build.csproj"], StringComparison.Ordinal);
+        Assert.Contains("// TAMP-MIGRATE(logging.serilog): ", files["build/Build.cs"], StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("build/_build.csproj")]
+    [InlineData("Directory.Build.props")]
+    public void A_Serilog_Item_Of_A_Build_With_Its_Own_Serilog_Stays(string where)
+    {
+        const string Reference = "<PackageReference Include=\"Serilog.Sinks.Console\" Version=\"6.0.0\" />";
+        var items = Items("<Using Include=\"Serilog\" />", where.StartsWith("build", StringComparison.Ordinal) ? Reference : "<None Include=\"x\" />");
+        var (files, _) = Migrate(("build/_build.csproj", Project(items)), ("Directory.Build.props", Props(where.StartsWith("build", StringComparison.Ordinal) ? "<None Include=\"y\" />" : Reference)), ("build/Build.cs", "using Nuke.Common;\n" + Build));
+        Assert.Contains("<Using Include=\"Serilog\" />", files["build/_build.csproj"], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_Static_Item_For_NukeBuild_Goes_And_Its_Names_Are_Written_Out()
+    {
+        var (files, report) = Migrate(("build/_build.csproj", Project(Items("<Using Include=\"Nuke.Common;Nuke.Common.IO\" />", "<Using Include=\"Nuke.Common.NukeBuild\" Static=\"true\" />"))),
+            ("build/Build.cs", Build + "static class H\n{\n    public static AbsolutePath Out => RootDirectory / \"x\";\n}\n"));
+        Assert.All(report.Markers, m => Assert.Equal("boilerplate.build-project", m.RuleId)); // every migrated project has it
+        Assert.DoesNotContain("NukeBuild", files["build/_build.csproj"], StringComparison.Ordinal);
+        Assert.Contains("Out => TampBuild.RootDirectory / \"x\";", files["build/Build.cs"], StringComparison.Ordinal);
+    }
+
+    // ------------------------------------------------------------------ the bytes of a file
+
+    public static TheoryData<string> Encodings => ["latin1", "utf-16LE", "utf-16BE", "utf-8 BOM", "utf-8"];
+
+    [Theory]
+    [MemberData(nameof(Encodings))]
+    public void A_Changed_File_Keeps_Its_Encoding(string name)
+    {
+        Encoding encoding = name switch
+        {
+            "latin1" => Encoding.Latin1,
+            "utf-16LE" => new UnicodeEncoding(bigEndian: false, byteOrderMark: true),
+            "utf-16BE" => new UnicodeEncoding(bigEndian: true, byteOrderMark: true),
+            _ => new UTF8Encoding(name.EndsWith("BOM", StringComparison.Ordinal)),
+        };
+        // A declaration that names the encoding, for the one that nothing else gives away.
+        var project = (name == "latin1" ? "<?xml version=\"1.0\" encoding=\"iso-8859-1\"?>\n" : "") + Project("  <!-- \u00fcber -->\n");
+        var source = "using Nuke.Common;\n// h\u00e9llo\n" + Build;
+        Directory.CreateDirectory(Path.Combine(_root, "build"));
+        File.WriteAllText(Path.Combine(_root, "build", "Build.cs"), source, encoding);
+        File.WriteAllText(Path.Combine(_root, "build", "_build.csproj"), project, encoding);
+
+        Assert.Equal(0, Program.Run(["nuke", "--root", _root, "--allow-dirty"], new NoCompiler()));
+
+        Assert.Equal(Bytes("using Tamp;\n// h\u00e9llo\n" + Build.Replace("NukeBuild", "TampBuild", StringComparison.Ordinal).Replace("Main() => Execute<Build>(x => x.A)", "Main(string[] args) => Execute<Build>(args)", StringComparison.Ordinal).Replace("_ => _.Exec", "_ => _.Default().Exec", StringComparison.Ordinal)),
+            File.ReadAllBytes(Path.Combine(_root, "build", "Build.cs")));
+        var after = File.ReadAllBytes(Path.Combine(_root, "build", "_build.csproj"));
+        Assert.Equal(encoding.GetPreamble(), after[..encoding.GetPreamble().Length]);
+        Assert.Contains("\u00fcber", encoding.GetString(after), StringComparison.Ordinal);
+        Assert.Contains("Tamp.Core", encoding.GetString(after), StringComparison.Ordinal);
+
+        byte[] Bytes(string text) => [.. encoding.GetPreamble(), .. encoding.GetBytes(text)];
+    }
+
+    [Fact]
+    public void What_The_Migration_Does_Not_Change_In_The_Project_Stays_As_Written()
+    {
+        const string Odd = "  <PropertyGroup Label='x'   Condition=\"'$(A)' == ''\"><A>1</A   ></PropertyGroup>\n  <ItemGroup>\n    <Compile\n       Remove='x.cs'\n       />\n    <None Include='a&#x20;b.txt' /><!-- keep -->\n  </ItemGroup>\n";
+        var (files, _) = Migrate(("build/_build.csproj", Project(Odd)), ("build/Build.cs", "using Nuke.Common;\n" + Build));
+        Assert.Contains(Odd, files["build/_build.csproj"], StringComparison.Ordinal);
+        Assert.DoesNotContain("Nuke.Common", files["build/_build.csproj"], StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("<!ENTITY v \"9.0.4\">", "ENTITY v")]
+    [InlineData("<!-- it's -->", "<!DOCTYPE Project [<!-- it's -->]>")] // an odd quote: the text doesn't divide into tags
+    public void A_Project_With_A_Document_Type_Loses_Nothing(string subset, string kept)
+    {
+        var (files, _) = Migrate(("build/_build.csproj", $"<!DOCTYPE Project [{subset}]>\n" + Project("  <!-- keep -->\n")), ("build/Build.cs", "using Nuke.Common;\n" + Build));
+        Assert.Contains(kept, files["build/_build.csproj"], StringComparison.Ordinal);
+        Assert.Contains("<!-- keep -->", files["build/_build.csproj"], StringComparison.Ordinal);
+    }
+
     [Fact]
     public void Each_File_That_Is_Neither_Source_Nor_Project_Is_Announced()
     {
@@ -204,6 +368,51 @@ public sealed class ProjectUsingsTests : IDisposable
         Assert.Equal(["also changed build/Directory.Build.props: its <Using> items of NUKE's namespaces, and nothing else in it.", "also changed .config/dotnet-tools.json: dotnet-tamp was added to the tool manifest."],
             Program.Notices(report, dryRun: false));
         Assert.StartsWith("would also change build/Directory.Build.props: ", Program.Notices(report, dryRun: true).First(), StringComparison.Ordinal);
+    }
+
+    /// <summary>A name that only some majors of NUKE have, in a build of another: somebody else's.</summary>
+    [Theory]
+    [InlineData("8.1.4", false)]
+    [InlineData("9.0.4", true)]
+    [InlineData("[10.1.0]", true)]
+    [InlineData("$(NukeVersion)", true)] // not known: said rather than left out
+    public void A_Name_Counts_Where_The_Builds_Version_Of_Nuke_Has_It(string version, bool marked)
+    {
+        var (files, _) = Migrate(("build/_build.csproj", Project().Replace("9.0.4", version, StringComparison.Ordinal)),
+            ("build/Build.cs", "using Nuke.Common;\nusing Nuke.Common.Tooling;\n" + Build + "static class M { public static object O = Options.Create(1); }\n"));
+        Assert.Equal(marked, files["build/Build.cs"].Contains("(boilerplate.unmapped-name): Options.Create: ", StringComparison.Ordinal));
+    }
+
+    /// <summary>The second run has no reference to NUKE to read a version from, and changes nothing (<see cref="Migrate"/>).</summary>
+    [Theory]
+    [InlineData("8.1.4", true)]
+    [InlineData("9.0.4", false)]
+    public void A_Name_Of_One_Major_Beside_One_Of_All_Is_The_Same_On_A_Second_Run(string version, bool marked)
+    {
+        var (files, _) = Migrate(("build/_build.csproj", Project().Replace("9.0.4", version, StringComparison.Ordinal)),
+            ("build/Build.cs", "using Nuke.Common;\nusing Nuke.Common.Tools.CloudFoundry;\nusing Nuke.Common.Tools.SignTool;\n" + Build + "static class M { public static object O = $\"{typeof(SignToolDigestAlgorithm)}{typeof(HealthCheckType)}\"; }\n"));
+        var names = $"SignToolDigestAlgorithm{(marked ? ", HealthCheckType" : "")}: ";
+        Assert.Contains("(boilerplate.unmapped-tool): " + names, files["build/Build.cs"], StringComparison.Ordinal);
+
+        var (_, later) = Migrate([.. files.Select(f => (f.Key, f.Value))]);
+        Assert.StartsWith(names, Assert.Single(later.Sites, s => s.RuleId == "boilerplate.unmapped-tool").Marker, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void The_Major_Of_Nuke_Is_Read_From_Central_Versions_Too()
+    {
+        var (files, _) = Migrate(("build/_build.csproj", Project().Replace(" Version=\"9.0.4\"", "", StringComparison.Ordinal)),
+            ("Directory.Packages.props", Props("<PackageVersion Include=\"Nuke.Common\" Version=\"8.1.4\" />")),
+            ("build/Build.cs", "using Nuke.Common;\nusing Nuke.Common.Tooling;\n" + Build + "static class M { public static object O = Options.Create(1); }\n"));
+        Assert.DoesNotContain("boilerplate.unmapped-name", files["build/Build.cs"], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_Serilog_Reference_Counts_However_Its_Id_Is_Written()
+    {
+        var project = Project(Items("<Using Include=\"Serilog\" />", "<PackageReference Include=\"serilog\" Version=\"4.2.0\" />"));
+        var (files, _) = Migrate(("build/_build.csproj", project), ("build/Build.cs", "using Nuke.Common;\n" + Build));
+        Assert.Contains("<Using Include=\"Serilog\" />", files["build/_build.csproj"], StringComparison.Ordinal);
     }
 
     private void Write(string path, string text)

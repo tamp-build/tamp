@@ -16,9 +16,11 @@
 #   nuke/tamp display strings (tamp: null = no equivalent)
 #   match     what the syntactic rewriter looks for (kind + fields):
 #               base_type  {names}               a base-list entry, e.g. `: NukeBuild`
-#               attribute  {names, arguments?}   an attribute on a member or class. arguments = only one that sets one
-#                                                of these properties (`[Parameter(List = true)]`); such an attribute is
-#                                                not reported as applied by an `auto` rule
+#               attribute  {names, arguments?, positional_over?}
+#                                                an attribute on a member or class. arguments = only one that sets one
+#                                                of these properties or parameters (`[Parameter(List = true)]`), or, with
+#                                                positional_over: n, has more than n positional arguments; such an
+#                                                attribute is not reported as applied by an `auto` rule
 #               invocation {names, receiver?, namespace?, on?}
 #                                                a call `X.Name(...)` / `Name(...)`; receiver = simple name of X;
 #                                                namespace = where NUKE's extension method is: only in a file that imports
@@ -48,7 +50,16 @@
 #                                                `p.X` where p is declared as I, `nameof(I.X)`, a bare `X` inside
 #                                                an interface that extends I); the interfaces are in `components`
 #               field_invocation {attributes}    a delegate call on a field carrying one of these attributes
-#               file       {globs}               a repository file (relative to the repo root)
+#               file       {globs, names?}       a repository file (relative to the repo root). names = types that came with
+#                                                NUKE's packages: `--verify` gives an error on one to the file's marker
+#               build_member {names}             a member the build class has from NukeBuild, by its bare name (or on `this`,
+#                                                `base`, a build class) in a build class or an interface; a call only when
+#                                                its arguments are lambdas. Not one the build declares
+#               nuke_name  {}                    a name of `nuke_names`
+#               nuke_tool  {}                    a static member, a call or a settings type of a tool class
+#                                                (`Nuke.Common.Tools.<X>.<X>Tasks`) that `tools` doesn't have
+#               outside_file {}                  a file of the build that a link leads out of the build directory
+#               inactive_code {}                 an #if branch that isn't compiled and has a name the mapping knows
 #             any kind may add `build_names: [Identifier, ...]`: the rule applies only in a build whose files write
 #             one of these identifiers somewhere. For a rule that goes by a common member name (`x.Tags`), which
 #             can't see the receiver's type: it stays out of builds that never name the type the member belongs to.
@@ -266,6 +277,338 @@ nuke_namespaces:
   - Nuke.Utilities.Text.Json
   - Nuke.Utilities.Text.Yaml
 
+# What NUKE's packages have that no row covers (reflected from 8.1.4, 9.0.4 and 10.1.0): types, attributes (without
+# `Attribute`), and the static members of a class that no `invocation` row names. A name from here is marked where the build
+# uses it, if the file imports its namespace (or the class, `using static`) and the build declares nothing of the name: an
+# error at the call is what a migration may not leave unsaid. `boilerplate.unmapped-name` is the marker, or the row of the
+# tool family the namespace has; a generic type is listed with its arity (LookupTable`2); `ci_host` is the CI host class of the namespace, which is injection.ci-host's.
+# Of a tool family (`Nuke.Common.Tools.<X>`) only what doesn't go by its rule is listed: every static member of `<X>Tasks`
+# starts with <X>, and so does every `<X>...Settings`.
+nuke_names:
+  Nuke.Common:
+    types: [Cleanup, DefaultOutput, DependencyBehavior, LogLevel, PlatformFamily, Setup, SpecialFolders, Verbosity]
+    attributes: [DisableDefaultOutput, OnDemand, OnDemandValueInjection, Optional, ParameterPrefix, Required, Requires]
+    classes:
+      Assert: [Count, DirectoryExists, Empty, Fail, False, FileExists, HasSingleItem, NotEmpty, True]
+      ControlFlow: [Assert, ExecuteWithRetry, Fail, SuppressErrors]
+      EnvironmentInfo: [CommandLineArguments, ExpandVariables, Framework, GetAllPositionalArguments, GetNamedArgument, GetPositionalArgument, GetVariable, HasArgument, HasVariable, Is32Bit, Is64Bit, IsArm64, IsLinux, IsOsx, IsUnix, IsWin, IsWsl, MachineName, NewLine, Paths, Platform, RemoveVariable, SetVariable, SpecialFolder, Variables, WorkingDirectory]
+      Logger: [Block, Error, Info, Log, Normal, Success, Trace, Warn]
+  Nuke.Common.CI:
+    types: [ConfigurationEntity, IBuildServer, IConfigurationGenerator]
+    attributes: [BuildServerConfigurationGenerationAttributeBase, ChainedConfigurationAttributeBase, ConfigurationAttributeBase, GenerateBuildServerConfigurations, InvokeBuildServerConfigurationGeneration, NoConvert]
+    classes:
+      BuildServerConfigurationGeneration: [ConfigurationParameterName, IsActive]
+  Nuke.Common.CI.AppVeyor:
+    ci_host: AppVeyor
+    types: [AppVeyorImage, AppVeyorMessageCategory, AppVeyorService]
+    attributes: [AppVeyorSecret]
+  Nuke.Common.CI.AppVeyor.Configuration:
+    types: [AppVeyorBranches, AppVeyorConfiguration]
+  Nuke.Common.CI.AzurePipelines:
+    ci_host: AzurePipelines
+    types: [AzurePipelinesBuildReason, AzurePipelinesCodeCoverageToolType, AzurePipelinesImage, AzurePipelinesIssueType, AzurePipelinesJobStatus, AzurePipelinesRepositoryType, AzurePipelinesTestResultsType]
+    classes:
+      AzurePipelinesCachePaths: [Docker, Gradle, Npm, NuGet, Nuke]
+  Nuke.Common.CI.AzurePipelines.Configuration:
+    types: [AzurePipelineCheckoutStep, AzurePipelinesCacheStep, AzurePipelinesCmdStep, AzurePipelinesConfiguration, AzurePipelinesDownloadStep, AzurePipelinesJob, AzurePipelinesPublishStep, AzurePipelinesStage, AzurePipelinesStep, AzurePipelinesVcsPushTrigger]
+  Nuke.Common.CI.Bamboo:
+    ci_host: Bamboo
+  Nuke.Common.CI.Bitbucket:
+    ci_host: Bitbucket
+  Nuke.Common.CI.Bitrise:
+    ci_host: Bitrise
+  Nuke.Common.CI.GitHubActions:
+    ci_host: GitHubActions
+    types: [GitHubActionsImage, GitHubActionsPermissions, GitHubActionsSubmodules, GitHubActionsTrigger]
+  Nuke.Common.CI.GitHubActions.Configuration:
+    types: [GitHubActionsArtifactStep, GitHubActionsCacheStep, GitHubActionsCheckoutStep, GitHubActionsConfiguration, GitHubActionsDetailedTrigger, GitHubActionsJob, GitHubActionsRunStep, GitHubActionsScheduledTrigger, GitHubActionsStep, GitHubActionsVcsTrigger, GitHubActionsWorkflowDispatchTrigger]
+  Nuke.Common.CI.GitLab:
+    ci_host: GitLab
+    types: [GitLabProjectVisibility]
+  Nuke.Common.CI.Jenkins:
+    ci_host: Jenkins
+  Nuke.Common.CI.SpaceAutomation:
+    ci_host: SpaceAutomation
+  Nuke.Common.CI.SpaceAutomation.Configuration:
+    types: [SpaceAutomationConfiguration, SpaceAutomationContainer, SpaceAutomationCronScheduleTrigger, SpaceAutomationPushTrigger, SpaceAutomationResources, SpaceAutomationTrigger]
+  Nuke.Common.CI.TeamCity:
+    ci_host: TeamCity
+    types: [TeamCityImportTool, TeamCityImportType, TeamCityNoDataPublishedAction, TeamCityStatus]
+    attributes: [TeamCityToken]
+  Nuke.Common.CI.TeamCity.Configuration:
+    types: [TeamCityArtifactDependency, TeamCityBuildType, TeamCityBuildTypeVcsRoot, TeamCityConfiguration, TeamCityConfigurationParameter, TeamCityDependency, TeamCityDependencyFailureAction, TeamCityFinishBuildTrigger, TeamCityKeyValueParameter, TeamCityParameter, TeamCityParameterDisplay, TeamCityParameterType, TeamCityProject, TeamCityScheduledTrigger, TeamCitySnapshotDependency, TeamCityTrigger, TeamCityVcsRoot, TeamCityVcsTrigger]
+  Nuke.Common.CI.TravisCI:
+    ci_host: TravisCI
+    types: [TravisCIEventType]
+  Nuke.Common.ChangeLog:
+    types: [ChangeLog, ReleaseNotes]
+    classes:
+      ChangelogTasks: [ExtractChangelogSectionNotes, FinalizeChangelog, GetNuGetReleaseNotes, ReadChangelog, ReadReleaseNotes]
+  Nuke.Common.Execution:
+    types: [ExecutableTarget, ExecutionStatus, IBuildExtension, IOnBuildCreated, IOnBuildFinished, IOnBuildInitialized, IOnTargetFailed, IOnTargetRunning, IOnTargetSkipped, IOnTargetSucceeded, IOnTargetSummaryUpdated, Rider, SchemaUtility, Terminal, VSCode, VisualStudio]
+    attributes: [ArgumentsFromGitCommitMessage, ArgumentsFromParametersFile, BuildExtensionAttributeBase, CheckPathEnvironmentVariable, HandleSingleFileExecution]
+    classes:
+      Logging: [Configure, Level, LevelSwitch, SetTarget]
+  Nuke.Common.Gitter:
+    classes:
+      GitterTasks: [SendGitterMessage, SendGitterMessageAsync]
+  Nuke.Common.IO:
+    types: [DirectoryExistsPolicy, ExistsPolicy, FileExistsPolicy, GlobbingCaseSensitivity, IAbsolutePathHolder, RelativePath, UnixRelativePath, WinRelativePath]
+    attributes: [DirectoryGlobbing, FileGlobbing, FileSystemGlobbingAttributeBase, GlobbingOptions]
+    classes:
+      CompressionTasks: [Compress, CompressTarBZip2, CompressTarGZip, CompressZip, Uncompress, UncompressTarBZip2, UncompressTarGZip, UncompressZip]
+      FileSystemTasks: [CopyDirectoryRecursively, CopyFile, CopyFileToDirectory, EnsureCleanDirectory, EnsureExistingDirectory, EnsureExistingParentDirectory, FindParentDirectory, GetDirectoryHash, GetFileHash, GetLastWriteTimeUtc, IsDotDirectory, MoveDirectory, MoveDirectoryToDirectory, MoveFile, MoveFileToDirectory, RenameDirectory, RenameFile, Touch]
+      FtpTasks: [FtpCredentials, FtpMakeDirectory, FtpUploadDirectoryRecursively, FtpUploadFile]
+      Globbing: [GlobbingCaseSensitivity]
+      HttpTasks: [DefaultTimeout, HttpDownloadFile, HttpDownloadFileAsync, HttpDownloadString, HttpDownloadStringAsync]
+      PathConstruction: [Combine, GetPathRoot, GetRelativePath, GetUnixRelativePath, GetWinRelativePath, HasPathRoot, IsDescendantPath, NormalizePath]
+      SerializationTasks: [DefaultJsonSerializerSettings, DefaultYamlDeserializerBuilder, DefaultYamlSerializerBuilder, JsonDeserialize, JsonDeserializeFromFile, JsonSerialize, JsonSerializeToFile, JsonUpdateFile, XmlDeserialize, XmlDeserializeFromFile, XmlSerialize, XmlSerializeToFile, XmlUpdateFile, YamlDeserialize, YamlDeserializeFromFile, YamlSerialize, YamlSerializeToFile, YamlUpdateFile]
+      TextTasks: [UTF8NoBom]
+      XmlTasks: [XmlPeek, XmlPeekElements, XmlPeekElementsFromString, XmlPeekFromString, XmlPeekSingle, XmlPeekSingleFromString, XmlPoke]
+  Nuke.Common.ProjectModel:
+    types: [IProjectContainer, PrimitiveProject, ProjectType, SolutionFolder, SolutionItem]
+    classes:
+      ProjectModelTasks: [CreateSolution, Initialize, ParseProject, ParseSolution]
+      SolutionModelTasks: [CreateSolution, ParseSolution]
+  Nuke.Common.Tooling:
+    types: [AptGetPackageRequirement, ArgumentStringHandler, Arguments, CombinatorialConfigure`1, IArguments, IOptions, IProcess, IRequireAptGetPackage, IRequireNpmPackage, IRequireNuGetPackage, IRequirePathTool, IRequireTool, IRequireToolWithVersion, ISettingsEntity, IToolOptionsWithFramework, NpmPackageRequirement, NuGetPackageRequirement, Options, Output, OutputType, PathToolRequirement, Process2, ProcessException, ToolOptions, ToolRequirement, ToolSettings]
+    attributes: [AptGetPackageRequirement, AptGetTool, Argument, ArgumentEscape, Builder, Command, DefaultLogLevel, EnumValue, LatestGitHubRelease, LatestMavenVersion, LatestMyGetVersion, LatestNpmVersion, LatestNuGetVersion, LocalExecutable, LocalPath, LogErrorAsStandard, LogLevelPattern, NpmPackage, NpmPackageRequirement, NpmTool, NuGetPackageRequirement, NuGetTool, PackageExecutable, PathTool, PathToolRequirement, Tool, ToolInjectionAttributeBase, ToolRequirementAttributeBase, VerbosityMapping]
+    classes:
+      DelegateHelper: [AddCollection, RemoveCollection, SetCollection, Toggle]
+      ExtensionHelper: [AddItems, RemoveItems, SetCollection, ToggleBoolean]
+      NpmToolPathResolver: [GetNpmExecutable, NpmPackageJsonFile]
+      NpmVersionResolver: [GetLatestVersion]
+      NuGetPackageResolver: [GetGlobalInstalledPackage, GetLocalInstalledPackage, GetLocalInstalledPackages, GetPackagesConfigFile, GetPackagesDirectory, IsLegacyFile]
+      NuGetToolPathResolver: [EmbeddedPackagesDirectory, GetPackageExecutable, NuGetAssetsConfigFile, NuGetPackagesConfigFile, PaketPackagesConfigFile]
+      NuGetVersionResolver: [GetLatestVersion]
+      PaketPackageResolver: [GetLocalInstalledPackageDirectory]
+      ProcessTasks: [CheckPathEnvironmentVariable, DefaultExitHandler, DefaultLogInvocation, DefaultLogOutput, DefaultLogger, DefaultWorkingDirectory, LogWorkingDirectory, PrintEnvironmentVariables, StartProcess, StartShell]
+      ToolPathResolver: [GetPathExecutable, TryGetEnvironmentExecutable]
+      ToolResolver: [GetEnvironmentOrPathTool, GetNpmTool, GetNuGetTool, GetPathTool, GetTool, TryGetEnvironmentTool]
+      ToolTasks: [Resolve]
+  Nuke.Common.Utilities:
+    types: [CustomFileWriter, DelegateDisposable]
+    classes:
+      CompletionUtility: [GetItemsFromSchema, GetRelevantItems]
+      ConsoleUtility: [PromptForChoice, PromptForInput, ReadSecret]
+      CredentialStore: [CreateNewPassword, DeletePassword, GetPassword, SavePassword, TryGetPassword]
+      DelegateDisposable: [CreateBracket, SetAndRestore]
+      JsonExtensions: [DefaultSerializerSettings]
+      ReflectionUtility: [All, Convert, Instance, Static]
+      ResourceUtility: [GetResource, GetResourceAllLines, GetResourceAllText]
+      TemplateUtility: [AddRegion, ExtractAndRemoveRegions, FillTemplate, FillTemplateDirectoryRecursively, FillTemplateFile, GetDictionary, GetTokenName]
+  Nuke.Common.Utilities.Collections:
+    types: [LookupTable`2]
+  Nuke.Common.Utilities.Net:
+    types: [HttpRequestBuilder, HttpResponseInspector]
+  Nuke.Common.Tools.AzureKeyVault:
+    types: [AzureKeyVault, AzureKeyVaultCertificate, AzureKeyVaultConfiguration, AzureKeyVaultKey]
+    attributes: [AzureKeyVault, AzureKeyVaultAttributeBase, AzureKeyVaultCertificate, AzureKeyVaultConfiguration, AzureKeyVaultKey, AzureKeyVaultSecret]
+    classes:
+      AzureKeyVaultTasks: [GetCertificateBundle, GetKeyBundle, GetSecret, LoadVault]
+  Nuke.Common.Tools.AzureSignTool:
+    types: [AzureSignToolDigestAlgorithm]
+  Nuke.Common.Tools.BenchmarkDotNet:
+    types: [BenchmarkDotNetCaseMode, BenchmarkDotNetExporter, BenchmarkDotNetJob, BenchmarkDotNetOutlierMode, BenchmarkDotNetProfiler, BenchmarkDotNetRunStrategy]
+  Nuke.Common.Tools.Boots:
+    types: [BootsFileType, BootsProductType]
+  Nuke.Common.Tools.CloudFoundry:
+    types: [HealthCheckType, Stack]
+    classes:
+      CloudFoundryTasks: [GetToolPath]
+  Nuke.Common.Tools.Coverlet:
+    types: [CoverletOutputFormat, CoverletThresholdType]
+    classes:
+      CoverletTasks: [CoverletExitHandler, CoverletLogger, CoverletPath]
+  Nuke.Common.Tools.Discord:
+    types: [DiscordEmbed, DiscordEmbedAuthor, DiscordEmbedField, DiscordEmbedFooter, DiscordEmbedImage, DiscordEmbedThumbnail, DiscordEmbedType, DiscordMessage]
+    classes:
+      DiscordTasks: [SendDiscordMessage, SendDiscordMessageAsync]
+  Nuke.Common.Tools.DocFX:
+    types: [DocFXLogLevel, DocFXTemplateCommand]
+  Nuke.Common.Tools.Docker:
+    types: [Availability, CliSettings, DockerAvailability, DockerDriverType, DockerLogLevel, DockerOptionsBase, DockerProgressType, DockerResolveImage, DockerRestartCondition, DockerRole, DockerRollbackFailureAction, DockerRollbackOrder, DockerUpdateFailureAction, DockerUpdateOrder, DriverType, LogLevel, ProgressType, ResolveImage, RestartCondition, Role, RollbackFailureAction, RollbackOrder, UpdateFailureAction, UpdateOrder]
+    classes:
+      DockerTasks: [DockerExitHandler, DockerLogger, DockerPath]
+  Nuke.Common.Tools.DotCover:
+    types: [DotCoverReportType]
+    attributes: [TeamCitySetDotCoverHomePath]
+  Nuke.Common.Tools.DotNet:
+    types: [DotNetFormatSeverity, DotNetNuGetAuthentication, DotNetNuGetSignHashAlgorithm, DotNetRuntimeIdentifier, DotNetSymbolPackageFormat]
+    classes:
+      DotNetTasks: [DotNetExitHandler, DotNetLogger, DotNetPath, EscapeMSBuild]
+  Nuke.Common.Tools.DotnetPackaging:
+    types: [DotnetPackagingAdditionalCategory, DotnetPackagingMainCategory]
+  Nuke.Common.Tools.EntityFramework:
+    classes:
+      EntityFrameworkTasks: [EntityFrameworkExitHandler, EntityFrameworkLogger, EntityFrameworkPath]
+  Nuke.Common.Tools.GitHub:
+    types: [GitHubItemType]
+  Nuke.Common.Tools.GitLink:
+    types: [GitLinkSourceCodeRetrieval]
+  Nuke.Common.Tools.GitVersion:
+    types: [GitVersion, GitVersionOutput, GitVersionVerbosity]
+    classes:
+      GitVersionTasks: [GitVersionExitHandler, GitVersionLogger, GitVersionPath]
+  Nuke.Common.Tools.Helm:
+    types: [HelmOptionsBase, HelmOutputFormat]
+    classes:
+      HelmTasks: [HelmExitHandler, HelmLogger, HelmPath]
+  Nuke.Common.Tools.ILRepack:
+    types: [ILRepackTarget]
+  Nuke.Common.Tools.Kubernetes:
+    types: [KubernetesAnnotateOutput, KubernetesApiResourcesOutput, KubernetesApplyOutput, KubernetesAutoscaleOutput, KubernetesConvertOutput, KubernetesCreateOutput, KubernetesEditOutput, KubernetesExposeOutput, KubernetesGetOutput, KubernetesLabelOutput, KubernetesOptionsBase, KubernetesPatchOutput, KubernetesPatchType, KubernetesReplaceOutput, KubernetesRollingUpdateOutput, KubernetesRunContainerOutput, KubernetesRunOutput, KubernetesScaleOutput, KubernetesTaintOutput, KubernetesWaitOutput]
+    classes:
+      KubernetesTasks: [KubernetesExitHandler, KubernetesLogger, KubernetesPath]
+  Nuke.Common.Tools.MSBuild:
+    types: [MSBuildPlatform, MSBuildProject, MSBuildSymbolPackageFormat, MSBuildTargetPlatform, MSBuildToolsVersion, MSBuildVerbosity, MSBuildVersion]
+    attributes: [MSBuildVerbosityMapping]
+    classes:
+      MSBuildTasks: [EscapeMSBuild, MSBuildExitHandler, MSBuildLogger, MSBuildPath]
+      MSBuildToolPathResolver: [Resolve]
+  Nuke.Common.Tools.Mastodon:
+    types: [MastodonStatus]
+    classes:
+      MastodonTasks: [SendMastodonMessage, SendMastodonMessageAsync]
+  Nuke.Common.Tools.MauiCheck:
+    types: [MauiCheckCheckup, MauiCheckDotNetRollForward]
+  Nuke.Common.Tools.MinVer:
+    types: [MinVer, MinVerVerbosity, MinVerVersionPart]
+    attributes: [MinVer]
+  Nuke.Common.Tools.NSwag:
+    types: [CSharpClassStyle, CSharpControllerRouteNamingStrategy, CSharpControllerStyle, CSharpControllerTarget, EnumHandling, HttpClass, InjectionTokenType, OperationGenerationMode, PromiseType, PropertyNameHandling, ReferenceTypeNullHandling, SchemaType, TypeScriptDateTimeType, TypeScriptNullValue, TypeScriptTemplate, TypeScriptTypeStyle]
+  Nuke.Common.Tools.NUnit:
+    types: [NUnitLabelType, NUnitPrincipalPolicy, NUnitProcessType, NUnitTraceLevel]
+    attributes: [NUnitVerbosityMapping]
+  Nuke.Common.Tools.NerdbankGitVersioning:
+    types: [NerdbankGitVersioning, NerdbankGitVersioningCISystem, NerdbankGitVersioningFormat]
+    attributes: [NerdbankGitVersioning]
+  Nuke.Common.Tools.Npm:
+    types: [NpmOnlyMode]
+    classes:
+      NpmTasks: [CustomLogger, NpmExitHandler, NpmLogger, NpmPath]
+  Nuke.Common.Tools.NuGet:
+    types: [DependencyVersion, NuGetMSBuildVersion, NuGetSignHashAlgorithm, NuGetSourcesListFormat, NuGetSymbolPackageFormat, NuGetVerbosity, PackageSaveMode]
+  Nuke.Common.Tools.NuGetKeyVaultSignTool:
+    types: [NuGetKeyVaultSignToolDigestAlgorithm]
+  Nuke.Common.Tools.OctoVersion:
+    types: [OctoVersionInfo, OctoVersionOutputFormatter]
+    attributes: [OctoVersion]
+  Nuke.Common.Tools.Octopus:
+    types: [OctopusOverwriteMode, OctopusPackFormat]
+  Nuke.Common.Tools.OpenCover:
+    types: [OpenCoverSkipping, OpenCoverVerbosity, RegistrationType]
+    attributes: [OpenCoverVerbosityMapping]
+  Nuke.Common.Tools.PowerShell:
+    types: [PowerShellFormat, PowerShellWindowStyle]
+  Nuke.Common.Tools.Pulumi:
+    types: [PulumiSecretsProvider]
+    classes:
+      PulumiTasks: [CustomLogger]
+  Nuke.Common.Tools.Pwsh:
+    types: [PwshExecutionPolicy, PwshInOutFormat, PwshWindowStyle]
+  Nuke.Common.Tools.ReSharper:
+    types: [ReSharperFormat, ReSharperMSBuildToolset, ReSharperSettingsBase, ReSharperSettingsLayers, ReSharperSeverity, ReSharperVerbosity]
+  Nuke.Common.Tools.ReportGenerator:
+    types: [ReportGeneratorVerbosity, ReportTypes]
+    attributes: [ReportGeneratorVerbosityMapping]
+    classes:
+      ReportGeneratorTasks: [ReportGeneratorExitHandler, ReportGeneratorLogger, ReportGeneratorPath]
+  Nuke.Common.Tools.SignPath:
+    classes:
+      SignPathTasks: [DefaultHttpClientTimeout, DownloadSignedArtifactFromUrl, GetSigningRequestUrl, GetSigningRequestUrlViaAppVeyor, ServiceUnavailableRetryTimeoutInSeconds, UploadAndDownloadRequestTimeout, WaitForCompletionRetryAttempts, WaitForCompletionRetryTimeout]
+  Nuke.Common.Tools.SignTool:
+    types: [SignToolContentMethod, SignToolDigestAlgorithm]
+  Nuke.Common.Tools.Slack:
+    types: [SlackMessage, SlackMessageAction, SlackMessageActionButton, SlackMessageActionStyle, SlackMessageAttachment, SlackMessageConfirmation, SlackMessageField]
+    classes:
+      SlackTasks: [SendOrUpdateSlackMessage, SendSlackMessage, SendSlackMessageAsync]
+  Nuke.Common.Tools.SonarScanner:
+    classes:
+      SonarScannerTasks: [SonarScannerExitHandler, SonarScannerLogger, SonarScannerPath]
+  Nuke.Common.Tools.SpecFlow:
+    types: [SpecFlowToolIntegration]
+  Nuke.Common.Tools.Teams:
+    types: [TeamsMessage]
+    classes:
+      TeamsTasks: [SendTeamsMessage, SendTeamsMessageAsync]
+  Nuke.Common.Tools.Twitter:
+    classes:
+      TwitterTasks: [SendTweet, SendTweetAsync]
+  Nuke.Common.Tools.Unity:
+    types: [UnityBuildTarget, UnityGLCore, UnityGLES, UnityOptionsBase, UnityPlatformTextureFormat, UnityProjectOptions, UnityStackTraceLogType, UnityTestPlatform]
+    classes:
+      UnityTasks: [GetToolPath]
+  Nuke.Common.Tools.Unity.Logging:
+    types: [LogLevel]
+  Nuke.Common.Tools.VSTest:
+    types: [VsTestFramework, VsTestPlatform]
+  Nuke.Common.Tools.VSWhere:
+    types: [VSWhereCatalog, VSWhereFormat, VSWhereResult]
+    classes:
+      VSWhereTasks: [MsBuildComponent, NetCoreComponent, VcComponent]
+  Nuke.Common.Tools.Xunit:
+    types: [Xunit2AppDomainMode, Xunit2ParallelOption, Xunit2ReporterType, Xunit2ResultFormat]
+
+# The names of nuke_names that not every major of NUKE has, by the majors that do (attributes with `Attribute`). In a build
+# whose version of NUKE is known a name of another major is somebody else's: `Options.Create(..)` in a NUKE 8 build.
+nuke_name_majors:
+  "8":
+    [Nuke.Common.IO.CompressionTasks, Nuke.Common.IO.DirectoryExistsPolicy, Nuke.Common.IO.FileExistsPolicy,
+     Nuke.Common.IO.FileSystemTasks, Nuke.Common.IO.SerializationTasks, Nuke.Common.Logger, Nuke.Common.Tooling.Arguments,
+     Nuke.Common.Tooling.ExtensionHelper, Nuke.Common.Tooling.IArguments, Nuke.Common.Tooling.ISettingsEntity,
+     Nuke.Common.Tooling.LocalExecutableAttribute, Nuke.Common.Tooling.PackageExecutableAttribute,
+     Nuke.Common.Tooling.ToolRequirementAttributeBaseAttribute, Nuke.Common.Tooling.ToolSettings,
+     Nuke.Common.Tools.CloudFoundry.CloudFoundryTasks, Nuke.Common.Tools.CloudFoundry.HealthCheckType,
+     Nuke.Common.Tools.CloudFoundry.Stack, Nuke.Common.Tools.Docker.Availability, Nuke.Common.Tools.Docker.CliSettings,
+     Nuke.Common.Tools.Docker.DriverType, Nuke.Common.Tools.Docker.LogLevel, Nuke.Common.Tools.Docker.ProgressType,
+     Nuke.Common.Tools.Docker.ResolveImage, Nuke.Common.Tools.Docker.RestartCondition, Nuke.Common.Tools.Docker.Role,
+     Nuke.Common.Tools.Docker.RollbackFailureAction, Nuke.Common.Tools.Docker.RollbackOrder,
+     Nuke.Common.Tools.Docker.UpdateFailureAction, Nuke.Common.Tools.Docker.UpdateOrder]
+  "8,9":
+    [Nuke.Common.ProjectModel.PrimitiveProject, Nuke.Common.ProjectModel.ProjectType,
+     Nuke.Common.ProjectModel.SolutionModelTasks]
+  "9,10":
+    [Nuke.Common.Tooling.AptGetToolAttribute, Nuke.Common.Tooling.ArgumentAttribute,
+     Nuke.Common.Tooling.ArgumentEscapeAttribute, Nuke.Common.Tooling.BuilderAttribute,
+     Nuke.Common.Tooling.CommandAttribute, Nuke.Common.Tooling.DefaultLogLevelAttribute, Nuke.Common.Tooling.DelegateHelper,
+     Nuke.Common.Tooling.IOptions, Nuke.Common.Tooling.IToolOptionsWithFramework,
+     Nuke.Common.Tooling.LogErrorAsStandardAttribute, Nuke.Common.Tooling.LogLevelPatternAttribute,
+     Nuke.Common.Tooling.NpmToolAttribute, Nuke.Common.Tooling.NuGetToolAttribute, Nuke.Common.Tooling.Options,
+     Nuke.Common.Tooling.PathToolAttribute, Nuke.Common.Tooling.ToolOptions, Nuke.Common.Tooling.ToolTasks,
+     Nuke.Common.Tools.Docker.DockerAvailability, Nuke.Common.Tools.Docker.DockerDriverType,
+     Nuke.Common.Tools.Docker.DockerLogLevel, Nuke.Common.Tools.Docker.DockerOptionsBase,
+     Nuke.Common.Tools.Docker.DockerProgressType, Nuke.Common.Tools.Docker.DockerResolveImage,
+     Nuke.Common.Tools.Docker.DockerRestartCondition, Nuke.Common.Tools.Docker.DockerRole,
+     Nuke.Common.Tools.Docker.DockerRollbackFailureAction, Nuke.Common.Tools.Docker.DockerRollbackOrder,
+     Nuke.Common.Tools.Docker.DockerUpdateFailureAction, Nuke.Common.Tools.Docker.DockerUpdateOrder,
+     Nuke.Common.Tools.DotNet.DotNetNuGetSignHashAlgorithm, Nuke.Common.Tools.Helm.HelmOptionsBase,
+     Nuke.Common.Tools.Kubernetes.KubernetesOptionsBase, Nuke.Common.Tools.NuGet.NuGetSignHashAlgorithm,
+     Nuke.Common.Tools.NuGetKeyVaultSignTool.NuGetKeyVaultSignToolDigestAlgorithm, Nuke.Common.Tools.Unity.UnityOptionsBase,
+     Nuke.Common.Tools.Unity.UnityProjectOptions]
+  "10":
+    [Nuke.Common.ProjectModel.IProjectContainer, Nuke.Common.ProjectModel.SolutionItem]
+
+# What to say about some of them, by class or type name.
+nuke_name_hints:
+  Assert: "Throw an exception with the message instead"
+  ControlFlow: "Throw an exception with the message instead of Assert and Fail; write the retry or the try/catch out"
+  EnvironmentInfo: "Use System.Environment, OperatingSystem and System.Runtime.InteropServices.RuntimeInformation"
+  Logger: "Write to the console: Tamp captures each target's output. Tamp's own Logger is something else"
+  ProcessTasks: "Declare the program as a [FromPath] Tool, or build a CommandPlan and run it with ProcessRunner.Run"
+  FileSystemTasks: "Use the methods of Tamp's AbsolutePath, or System.IO"
+  PathConstruction: "Use Tamp's AbsolutePath (`/`, Parent), or System.IO.Path"
+  TextTasks: "Use System.IO.File"
+  CompressionTasks: "Use System.IO.Compression (and System.Formats.Tar)"
+  SerializationTasks: "Use the serializer itself (System.Text.Json, System.Xml.Linq, ...)"
+  XmlTasks: "Use System.Xml.Linq"
+  HttpTasks: "Use System.Net.Http.HttpClient"
+  ChangelogTasks: "Read the changelog file in the build"
+  Output: "A Tamp CommandPlan's output is not a list of these"
+  OutputType: "Tamp's OutputType is another enum: Stdout and Stderr, not Std and Err"
+  LogLevel: "Tamp's LogLevel is another enum"
+  SolutionFolder: "Tamp's SolutionFolder is another type"
+
 packages:
   # Not .NET tools: the package holds the program, or a library, and the tool is another package.
   ReportGenerator: { tool: dotnet-reportgenerator-globaltool, command: reportgenerator }
@@ -339,9 +682,61 @@ rules:
     tier: assisted
     nuke: "build/_build.csproj (Nuke.Common, PackageDownload tools)"
     tamp: "the same project, referencing Tamp.Core and the Tamp wrapper packages the build uses"
-    match: { kind: file, globs: ["build/*.csproj"] }
+    match:
+      kind: file
+      globs: ["build/*.csproj"]
+      names: [MSBuildLocator, VisualStudioInstance, VisualStudioInstanceQueryOptions, ProjectCollection, ProjectOptions, ProjectLoadSettings, ProjectItem, ProjectProperty, ProjectMetadata, ProjectRootElement, ProjectInstance, BuildManager, BuildParameters, BuildRequestData, EvaluationContext]
     rewrite: { kind: handler, name: build-project }
     marker: "Review the rewritten build project. Nuke.* references are gone, and so is anything NUKE brought in transitively (Microsoft.Build, for one): add a PackageReference for any of it the build uses. A PackageDownload becomes a [NuGetPackage(\"<id>\", Version = \"<v>\")] Tool field in Tamp only if the package is a .NET tool: Tamp installs it with `dotnet tool install`."
+  - id: boilerplate.unmapped-name
+    category: boilerplate
+    tier: manual
+    nuke: "EnvironmentInfo.IsWin / Assert.Fail(\"...\") / IReadOnlyCollection<Output> / [Required]: a name of NUKE's that no other row has"
+    tamp: null
+    match: { kind: nuke_name }
+    marker: "NUKE's, and nothing in the mapping takes its place. Write what it did with .NET's own types, or take it out"
+    note: "The names are in nuke_names. A name is NUKE's only where the file imports its namespace and the build declares nothing of the name."
+  - id: boilerplate.unmapped-tool
+    category: boilerplate
+    tier: manual
+    nuke: "SignToolTasks.SignTool(..) / DocFXBuild(..) under `using static ..DocFXTasks`: a tool family with no row and no gap"
+    tamp: "[FromPath(\"<program>\")] readonly Tool X; or [NuGetPackage(\"<.NET tool>\")] readonly Tool X;"
+    match: { kind: nuke_tool }
+    marker: "The mapping has no Tamp wrapper for this tool. Declare it as a Tool field ([FromPath(\"<program>\")], or [NuGetPackage(\"<id>\")] for a .NET tool) and pass it the arguments the settings stood for"
+    note: "Every class <X>Tasks in Nuke.Common.Tools.<X> without a `tools` row. One with a `gaps` row gets that row's id and text."
+    verify: [Tamp.FromPathAttribute, Tamp.NuGetPackageAttribute, Tamp.Tool]
+  - id: boilerplate.build-members
+    category: boilerplate
+    tier: manual
+    also_tamp: true
+    nuke: "Verbosity / IsSucceeding / ExitCode / ExecutionPlan ... on the build"
+    tamp: null
+    match: { kind: build_member, names: [Verbosity, LoadedLocalProfiles, Continue, ExecutionPlan, ExitCode, Help, IsFailing, IsFinished, IsSucceeding, NoLogo, Plan] }
+    marker: "NUKE's build class had this member and Tamp's doesn't. What it told about the running build isn't available to a target: decide it in the target itself, or take a [Parameter] for it."
+  - id: boilerplate.try-get-value
+    category: boilerplate
+    tier: manual
+    also_tamp: true
+    nuke: "[Parameter] string Key => TryGetValue(() => Key); (in an interface)"
+    tamp: "[Parameter] readonly string Key; on the build class"
+    match: { kind: build_member, names: [TryGetValue] }
+    marker: "Tamp has no TryGetValue: it sets the fields and settable properties of the build class. Declare the [Parameter] there and take its value from it (an abstract member of the interface that the build class provides)."
+  - id: boilerplate.inactive-code
+    category: boilerplate
+    tier: manual
+    nuke: "#if CI ... #endif around NUKE code, where CI is not defined"
+    tamp: null
+    match: { kind: inactive_code }
+    marker: "This #if branch isn't compiled in a Debug build, so what it has of NUKE's was neither converted nor marked. Migrate it by hand."
+    note: "Reported in tamp-migration.md at the branch; there is no marker in the file. DEBUG and TRACE count as defined, as in a plain `dotnet build`."
+  - id: boilerplate.outside-file
+    category: boilerplate
+    tier: manual
+    nuke: "build/shared -> ../src/common, a link: C# files of the build that are somewhere else"
+    tamp: null
+    match: { kind: outside_file }
+    marker: "It is compiled into this build and still written for NUKE. Convert it where it is, or replace the link with a copy in the build directory if another build needs it as it is; then delete this marker."
+    note: "The marker is in the build project. Which files these are is decided by their real paths: a file is written only if that is in the build directory. --verify gives a name of NUKE's that isn't found in such a file to the marker."
   - id: boilerplate.lifecycle-hooks
     category: boilerplate
     tier: manual
@@ -459,6 +854,14 @@ rules:
     marker: "Tamp's GitHubActionsHost doesn't have this member. Read the environment variable: RepositoryOwner is GITHUB_REPOSITORY_OWNER, EventPath GITHUB_EVENT_PATH, RefType GITHUB_REF_TYPE, RunAttempt GITHUB_RUN_ATTEMPT, ServerUrl GITHUB_SERVER_URL, StepSummaryFile GITHUB_STEP_SUMMARY (or AppendStepSummary). GitHubEvent, PullRequestNumber and PullRequestAction come from the JSON file at GITHUB_EVENT_PATH; JobId from the GitHub API. If this is not NUKE's GitHubActions, delete the marker."
     note: "Matched by member name, in a build that names GitHubActions anywhere."
     verify: [Tamp.GitHubActionsHost, Tamp.GitHubActionsHost.AppendStepSummary]
+  - id: injection.nuget-package
+    category: injection
+    tier: manual
+    nuke: "[NuGetPackage(\"id\", \"program.dll\", Framework = \"net8.0\")] readonly Tool X;"
+    tamp: "[NuGetPackage(\"id\", Version = \"...\", ExecutableName = \"...\")] readonly Tool X;"
+    match: { kind: attribute, names: [NuGetPackage], arguments: [packageExecutable, packageExecutable32, packageExecutable64, Framework], positional_over: 1 }
+    marker: "Tamp's [NuGetPackage] takes the package id alone and installs it with `dotnet tool install`; NUKE ran a file out of a package the project downloads. If the package is a .NET tool, write [NuGetPackage(\"<id>\", Version = \"<version>\")], with ExecutableName when its command isn't the id. If it isn't, use the tool package of the same program, or a [FromPath] Tool."
+    verify: [Tamp.NuGetPackageAttribute.Version, Tamp.NuGetPackageAttribute.ExecutableName, Tamp.FromPathAttribute]
   - id: injection.solution
     category: injection
     tier: auto
@@ -1330,11 +1733,11 @@ tools:
 
 gaps:
   no_wrapper:            # no Tamp.<Family> package -> manual (raw ProcessRunner / [FromPath] Tool)
-    - { id: gap.powershell, nuke: [PowerShellTasks], workaround: "[FromPath(\"pwsh\")] Tool / ProcessRunner", priority: high }
+    - { id: gap.powershell, nuke: [PowerShellTasks, PwshTasks], workaround: "[FromPath(\"pwsh\")] Tool / ProcessRunner", priority: high }
     - { id: gap.git, nuke: [GitTasks], workaround: "[FromPath(\"git\")] Tool; some facts via Tamp.GitHubCli.V2", priority: high }
     - { id: gap.paket, nuke: [PaketTasks], workaround: "raw Tool", priority: med }
     - { id: gap.gitreleasemanager, nuke: [GitReleaseManagerTasks], workaround: "raw Tool / gh release", priority: med }
-    - { id: gap.resharper-clt, nuke: [InspectCodeTasks, CleanupCodeTasks, DupFinderTasks], workaround: "raw Tool / Tamp.SonarScanner", priority: med }
+    - { id: gap.resharper-clt, nuke: [InspectCodeTasks, CleanupCodeTasks, DupFinderTasks, ReSharperTasks], workaround: "raw Tool / Tamp.SonarScanner", priority: med }
     - { id: gap.slack, nuke: [SlackTasks], workaround: "custom IBuildReporter / webhook (Tamp ships Telegram)", priority: med }
     - { id: gap.azure-keyvault, nuke: [AzureKeyVaultTasks], workaround: "Secret injection / Tamp.AzureCli.V2", priority: med }
     - { id: gap.dotcover, nuke: [DotCoverTasks], workaround: "reshape to Tamp.Coverlet.V6", priority: low }
@@ -1344,7 +1747,7 @@ gaps:
     - { id: gap.octopus, nuke: [OctopusTasks], workaround: "raw Tool", priority: low }
     - { id: gap.coverage-upload, nuke: [CodecovTasks, CoverallsNetTasks], workaround: "Tamp.Ingest.V1 / raw Tool", priority: low }
   covered_differently:   # convertible, but reshape (not 1:1)
-    - { id: gap.test-runners, nuke: [Xunit2Tasks, NUnitTasks, MSTestTasks, VSTestTasks], tamp: "DotNet.Test", note: "runs via dotnet test, not per-framework console runners" }
+    - { id: gap.test-runners, nuke: [Xunit2Tasks, XunitTasks, NUnitTasks, MSTestTasks, VSTestTasks], tamp: "DotNet.Test", note: "runs via dotnet test, not per-framework console runners" }
     - { id: gap.nuget-exe, nuke: [NuGetTasks], tamp: "DotNet.Pack / DotNet.NuGetPush / DotNet.Restore", note: "SDK path unless nuget.exe specifically needed" }
   framework_features:    # not tools
     - { id: gap.partition, feature: "[Partition] / partitioned parallelism", status: none, note: "biggest hard gap; run serially or shard outside Tamp (target_dsl.partition)" }

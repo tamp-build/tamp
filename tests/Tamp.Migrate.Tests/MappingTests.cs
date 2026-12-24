@@ -40,6 +40,11 @@ public sealed class MappingTests
         ["entrypoint"] = [],
         ["field_invocation"] = ["attributes"],
         ["file"] = ["globs"],
+        ["build_member"] = ["names"],
+        ["nuke_name"] = [],
+        ["nuke_tool"] = [],
+        ["inactive_code"] = [],
+        ["outside_file"] = [],
     };
 
     private static readonly Assembly[] InTree = [typeof(TampBuild).Assembly, typeof(DotNet).Assembly, typeof(ICompile).Assembly, typeof(IDotNetCompile).Assembly];
@@ -96,6 +101,33 @@ public sealed class MappingTests
                 if (field != "namespace") Assert.NotEmpty(List(match[field]));
             }
         }
+    }
+
+    /// <summary>`nuke_names` is what no other row covers: a name in both would be marked twice, or converted and marked.</summary>
+    [Fact]
+    public void Nuke_Names_Are_Of_Nukes_Namespaces_And_No_Other_Rows()
+    {
+        var mapping = Migrate.Mapping.MigrationMapping.LoadEmbedded();
+        Assert.NotEmpty(mapping.NukeNames);
+        var types = mapping.Rules.Where(r => r.MatchKind is "type" or "base_type").SelectMany(r => r.Names).ToHashSet();
+        var attributes = mapping.Rules.Where(r => r.MatchKind == "attribute" && r.Arguments.Count == 0).SelectMany(r => r.Names).ToHashSet();
+        foreach (var (ns, names) in mapping.NukeNames)
+        {
+            Assert.True(mapping.IsNukeNamespace(ns), ns);
+            Assert.Empty(names.Types.Intersect(types));
+            Assert.Empty(names.Attributes.Intersect(attributes));
+            Assert.All(names.Classes, c => Assert.NotEmpty(c.Value));
+        }
+    }
+
+    [Fact]
+    public void Each_Nuke_Name_Hint_Is_For_A_Listed_Name()
+    {
+        var mapping = Migrate.Mapping.MigrationMapping.LoadEmbedded();
+        var listed = mapping.NukeNames.Values.SelectMany(n => n.Types.Concat(n.Attributes).Concat(n.Classes.Keys)).ToHashSet();
+        Assert.NotEmpty(mapping.NukeNameHints);
+        Assert.Empty(mapping.NukeNameHints.Keys.Except(listed));
+        Assert.All(mapping.NukeNameHints.Values, h => Assert.False(h.EndsWith('.'), h)); // the marker ends the sentence
     }
 
     [Fact]

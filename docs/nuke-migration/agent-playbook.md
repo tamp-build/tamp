@@ -46,7 +46,7 @@ Work by **target, not top to bottom**. Markers on usings and on the class descri
 3. Targets of components Tamp does not ship: `components.unshipped`.
 4. The default target: `boilerplate.entrypoint-default`.
 5. The class: remove the unshipped interfaces from the base list.
-6. The usings, then the build project.
+6. The usings, then the build project. A `boilerplate.outside-file` marker there is for a C# file that is somewhere else, through a link: the rewriter did not touch it, and other projects may use it. Convert it where it is only if they don't; otherwise put a copy in the build directory in place of the link.
 
 For each step:
 
@@ -71,7 +71,7 @@ If a setting has no setter in Tamp, pass the MSBuild property with `.SetProperty
 
 ### Traps that compile
 
-The first two can be in code with no marker. The rewriter marks the second, and the first where the call itself shows a path outside the root; versions up to 1.21.2 marked neither, and no version reads an `#if` branch that isn't active (later versions print a warning for one that names something of NUKE's). Search for them in every build. The rest carry a marker, or are mistakes made while resolving one.
+The first two can be in code with no marker. The rewriter marks the second, and the first where the call itself shows a path outside the root; versions up to 1.21.2 marked neither, and no version reads an `#if` branch that isn't active (later versions print a warning and add a line to the report for one that names something of NUKE's). Search for them in every build. The rest carry a marker, or are mistakes made while resolving one.
 
 | You see | What happens | Write |
 |---|---|---|

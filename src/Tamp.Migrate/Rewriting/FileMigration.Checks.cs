@@ -12,9 +12,14 @@ internal sealed partial class FileMigration
     // The public names of Tamp's Solution: what `Solution.X` can be without NUKE's generated accessors.
     private static readonly HashSet<string> SolutionMembers = typeof(Solution).GetMembers().Select(m => m.Name).ToHashSet(StringComparer.Ordinal);
 
-    // `Name = value` in an attribute.
+    // `Name = value` or `name: value` in an attribute.
     private static AttributeArgumentSyntax? Property(AttributeSyntax a, string name) =>
-        a.ArgumentList?.Arguments.FirstOrDefault(x => x.NameEquals?.Name.Identifier.Text == name);
+        a.ArgumentList?.Arguments.FirstOrDefault(x => (x.NameEquals?.Name ?? x.NameColon?.Name)?.Identifier.Text == name);
+
+    private static bool Sets(AttributeSyntax a, MappingRule rule) => rule.Arguments.Any(x => Property(a, x) is not null)
+        || (rule.PositionalOver is { } most && a.ArgumentList?.Arguments.Count(x => x.NameEquals is null && x.NameColon is null) > most);
+
+    private const string NukeBuildClass = "Nuke.Common.NukeBuild";
 
     // What a rule asks of a call besides its name: that it is on a target's definition; that the extension's namespace is imported.
     private bool Reaches(InvocationExpressionSyntax inv, MappingRule rule)
@@ -58,14 +63,66 @@ internal sealed partial class FileMigration
         var access = id.Parent as MemberAccessExpressionSyntax;
         if (access is not null && access.Name != id) access = null;
         if (access?.Expression is BaseExpressionSyntax) return false;
-        if (access?.Expression is not IdentifierNameSyntax) // else NukeBuild.X: Identifier takes no other
+        if (access?.Expression is not IdentifierNameSyntax) // else NukeBuild.X, or a build class's: Identifier takes no other
         {
-            if (id.FirstAncestorOrSelf<TypeDeclarationSyntax>() is not InterfaceDeclarationSyntax || IsBuildsOwn(id, id.Identifier.Text)) return false;
-            if (id.Parent is NameColonSyntax or NameEqualsSyntax or AssignmentExpressionSyntax { Parent: InitializerExpressionSyntax }) return false;
+            if (!(id.FirstAncestorOrSelf<TypeDeclarationSyntax>() is InterfaceDeclarationSyntax || (_nukeBuildStatic && !InBuildClass(id))) || IsBuildsOwn(id, id.Identifier.Text)) return false;
+            if (!IsReference(id)) return false;
         }
-        Edit(access ?? (SyntaxNode)id, n => SyntaxFactory.ParseExpression(to).WithTriviaFrom(n));
+        var whole = access ?? (ExpressionSyntax)id;
+        if (whole.Parent is ArgumentSyntax { Parent: ArgumentListSyntax { Parent: InvocationExpressionSyntax nameOf } } && IsNameof(nameOf) && !PublicInTamp(to))
+        {
+            // `nameof` takes a name, not an expression: the string is what it gave.
+            Edit(nameOf, n => SyntaxFactory.LiteralExpression(SyntaxKind.StringLiteralExpression, SyntaxFactory.Literal(id.Identifier.Text)).WithTriviaFrom(n));
+            return true;
+        }
+        Edit(whole, n => SyntaxFactory.ParseExpression(InScope(to)).WithTriviaFrom(n));
         return true;
     }
+
+    // `in_interface` names a public static member of TampBuild, and writes out what a protected one returns.
+    private static bool PublicInTamp(string to) => to.StartsWith(nameof(TampBuild) + ".", StringComparison.Ordinal);
+
+    // `Build.IsLocalBuild` outside the build class: NUKE's was public. Not when a class the build derives from declares its
+    // own; with a base that isn't in the build's files (`unknown`) there is no telling.
+    private bool IsProtectedOnBuild(MemberAccessExpressionSyntax access, out string? unknown)
+    {
+        unknown = null;
+        if (!IsProtectedOnABuild(access)) return false;
+        foreach (var type in _build.Declarations.GetSymbolsWithName(((IdentifierNameSyntax)access.Expression).Identifier.Text, SymbolFilter.Type).OfType<INamedTypeSymbol>())
+        {
+            var at = type;
+            for (; at is { TypeKind: not TypeKind.Error }; at = at.BaseType)
+                if (!at.GetMembers(access.Name.Identifier.Text).IsEmpty) return false;
+            if (at?.Name is not ("NukeBuild" or nameof(TampBuild))) unknown ??= at?.ToDisplayString() ?? "another class";
+        }
+        return unknown is null;
+    }
+
+    private bool IsProtectedOnABuild(MemberAccessExpressionSyntax access) => access.Expression is IdentifierNameSyntax { Identifier.Text: var type } receiver
+        && _build.IsBuildClass(type) && !InBuildClass(access) && Model.LookupSymbols(receiver.SpanStart, name: type).All(s => s is INamedTypeSymbol)
+        && Rules("identifier").Any(r => r.InInterface.TryGetValue(access.Name.Identifier.Text, out var to) && !PublicInTamp(to));
+
+    private bool InBuildClass(SyntaxNode node) => node.Ancestors().OfType<ClassDeclarationSyntax>().Any(c => _build.IsBuildClass(c.Identifier.Text));
+
+    // Names a value or a type: not a label for one, as in `X: value`, `X = value` of an attribute or an initializer.
+    private static bool IsReference(SimpleNameSyntax id) =>
+        !(id.Parent is NameColonSyntax or NameEqualsSyntax || (id.Parent is AssignmentExpressionSyntax { Parent: InitializerExpressionSyntax } set && set.Left == id));
+
+    // Tamp's types in code the rewrite writes: by the bare name where the file will have `using Tamp;`, else in full.
+    private string InScope(string code) => (_tampInScope ??= TampInScope())
+        ? code
+        : System.Text.RegularExpressions.Regex.Replace(code, $@"(?<![\w.])({nameof(TampBuild)}|{nameof(HostProfileBuilder)}|{nameof(ProcessRunner)}|{nameof(Secret)}|FromPath)\b", "global::Tamp.$1",
+            System.Text.RegularExpressions.RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+
+    private bool? _tampInScope;
+
+    // A using of a namespace that becomes `Tamp` or comes with it, or the file's own namespace.
+    private bool TampInScope() =>
+        _usings.Any(u => u is { Alias: null } && (u.Static ? u.Name == NukeBuildClass || _mapping.Tools.Any(t => t.Tier == Tier.Auto && u.Name == $"{t.NukeNamespace}.{t.NukeClass}")
+            : u.Name == "Tamp" || _mapping.Namespaces.ContainsKey(u.Name) || _mapping.Tools.Any(t => t.Tier == Tier.Auto && t.NukeNamespace == u.Name)
+                || u.Name == ComponentRule("components-namespace")?.Namespace))
+        || _usings.Any(u => u.Alias is not null && (_mapping.Namespaces.ContainsKey(u.Name) || TampType(u.Name) is not null))
+        || Root.DescendantNodes().OfType<BaseNamespaceDeclarationSyntax>().Any(n => n.Name.ToString().Split('.')[0] == "Tamp");
 
     // `[Solution(GenerateProjects = true)]`: the argument goes, and so does what it generated.
     private void GeneratedProjects(AttributeSyntax a, MappingRule rule)
@@ -98,7 +155,7 @@ internal sealed partial class FileMigration
     private void RedeclaredTarget(PropertyDeclarationSyntax p)
     {
         if (!ComponentSyntax.IsTarget(p.Type) || p.ExplicitInterfaceSpecifier is not null || p.Parent is not InterfaceDeclarationSyntax owner) return;
-        if (Rules("member").FirstOrDefault(r => r.Handler == "redeclared-target") is not { } rule || (_build.Migrated && !IsMarked(p, rule.Id))) return;
+        if (Rules("member").FirstOrDefault(r => r.Handler == "redeclared-target") is not { } rule || (_migrated && !IsMarked(p, rule.Id))) return;
         if (_build.Components.RedeclaresTarget(owner, p.Identifier.Text)) Resolve(p, rule);
     }
 
@@ -197,7 +254,7 @@ internal sealed partial class FileMigration
         var arguments = inv.ArgumentList.Arguments;
         if (arguments.All(a => a.Expression is LambdaExpressionSyntax)) return true;
         // Anything but Main's own array: in a NUKE build it can only be an expression that yields a target.
-        return !_build.Migrated && !(arguments is [{ Expression: var passed }] && Named(passed) is [var symbol] && Declaration(symbol).Type is ArrayTypeSyntax);
+        return !_migrated && !(arguments is [{ Expression: var passed }] && Named(passed) is [var symbol] && Declaration(symbol).Type is ArrayTypeSyntax);
     }
 
     // A build class, or a type parameter that has to be one.
