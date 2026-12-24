@@ -17,6 +17,8 @@ internal sealed partial class FileMigration
     // A body interface is named by its simple name in this file, so the file needs the bodies using.
     private bool _componentBodies;
 
+    private void NeedsBodies() => _build.BodiesNeeded = _componentBodies = true;
+
     // Qualified base-list entries a rename replaced whole: the qualifier rewrite leaves them alone.
     private readonly HashSet<SyntaxNode> _componentRenamed = [];
 
@@ -49,7 +51,8 @@ internal sealed partial class FileMigration
         return (major, note.Length == 0 ? null : note.ToString());
     }
 
-    private string BodiesNamespace => Components.BodiesNamespaceFor(Bodies.Major);
+    /// <summary>The namespace of the <c>IDotNet*</c> bodies this migration uses.</summary>
+    public string BodiesNamespace => Components.BodiesNamespaceFor(Bodies.Major);
 
     private string BodiesVersion(string text) =>
         text.Replace("{N}", Bodies.Major.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
@@ -80,11 +83,16 @@ internal sealed partial class FileMigration
     {
         var index = _build.Components;
         if (!index.Migrating) return;
+        // `using Pub = Nuke.Components.IPublish;`: the identifier rules see `Pub`.
+        foreach (var b in type.BaseList?.Types ?? default)
+            if (index.Unaliased(b.Type) != b.Type && index.NukeName(b.Type) is { } hidden && Components.Interface(hidden) is null
+                && Rules("identifier").FirstOrDefault(r => r.Names.Contains(hidden)) is { } rule)
+                Mark(b, rule.Id, Outcome.Manual, UnshippedText(rule, hidden) ?? rule.Marker!);
         var plan = index.Plan(type);
         var bodies = ComponentRule("component-bodies");
         var renames = bodies is null || type.BaseList is null ? [] : type.BaseList.Types
             .Select(b => (Base: b, Interface: Components.Interface(index.NukeName(b.Type) ?? "")))
-            .Where(x => x.Interface is { HasBody: true } i && ComponentSyntax.SimpleName(x.Base.Type) == i.Name
+            .Where(x => x.Interface is { HasBody: true } i && ComponentSyntax.SimpleName(index.Unaliased(x.Base.Type)) == i.Name
                 && !index.ImplementsPlan(type, i)) // a build that wrote the plan itself needs no body
             .ToList();
         var appends = bodies is null || plan is null ? [] : plan.Appends;
@@ -103,13 +111,13 @@ internal sealed partial class FileMigration
 
             foreach (var (b, iface) in renames)
             {
-                // A qualified entry has no using to lean on, so it gets the body's full name.
-                var qualified = b.Type is not IdentifierNameSyntax;
+                // A qualified entry has no using to lean on, nor has an alias, so it gets the body's full name.
+                var qualified = b.Type is not IdentifierNameSyntax || index.Unaliased(b.Type) != b.Type;
                 Edit(b.Type, n => (qualified
                     ? SyntaxFactory.ParseTypeName($"{BodiesNamespace}.{iface!.To}")
                     : SyntaxFactory.IdentifierName(iface!.To)).WithTriviaFrom(n));
                 if (qualified) _componentRenamed.Add(b.Type);
-                else _componentBodies = true;
+                else NeedsBodies();
                 Mark(b, bodies.Id, Outcome.Assisted, text.ToString());
             }
             if (appends.Count > 0)
@@ -118,7 +126,7 @@ internal sealed partial class FileMigration
                 var names = appends.Select(a => imported ? a.To : $"{(a.HasBody ? BodiesNamespace : Components.Namespace)}.{a.To}").ToList();
                 Edit(type.BaseList!, n => ComponentSyntax.AppendBases((BaseListSyntax)n, names));
                 Mark(type.BaseList!, bodies.Id, Outcome.Assisted, text.ToString());
-                _componentBodies |= imported && appends.Any(a => a.HasBody);
+                if (imported && appends.Any(a => a.HasBody)) NeedsBodies();
             }
             Packages.Add(Components.Package);
             if (needsBodies) Packages.Add(Components.BodiesPackageFor(Bodies.Major));
@@ -371,7 +379,14 @@ internal sealed partial class FileMigration
             ComponentInheritedRead(site, member);
             return;
         }
-        if (ReceiverType(receiver) is not { } type || Components.Interface(_build.Components.NukeName(type) ?? "") is not { } named) return;
+        var stated = ReceiverType(receiver);
+        var inferred = stated is null ? InferredType(receiver) : null;
+        if ((stated ?? inferred) is not { } type)
+        {
+            if (inferred is null && stated is null) UnstatedRead(site, receiver, member, rule);
+            return;
+        }
+        if (Components.Interface(_build.Components.NukeName(type) ?? "") is not { } named) return;
 
         var tamp = Components.TampClosure(named.Name);
         if (tamp.Any(n => Components.Interface(n)!.Members.Contains(member))) return;
@@ -396,6 +411,20 @@ internal sealed partial class FileMigration
         Mark(site, rule.Id, Outcome.Manual,
             $"{named.Name}.{member} isn't a member of Tamp's {named.Name}, which declares {Declares(named)}. "
             + "If it was one of NUKE's, it has no Tamp counterpart; if it is an extension method of the build's own, nothing changes.");
+    }
+
+    // The type of a value the syntax around it doesn't state, as far as the build's own declarations give it:
+    // `var p = Self(); p.X` with `IPack Self()`. NUKE's types aren't there, but the name is.
+    private TypeSyntax? InferredType(ExpressionSyntax receiver) =>
+        Model.GetTypeInfo(receiver).Type is { Name.Length: > 0 } type and not { TypeKind: TypeKind.Dynamic } && SyntaxFacts.IsValidIdentifier(type.Name) && type.Name != "var"
+            ? SyntaxFactory.IdentifierName(type.Name) : null;
+
+    // A member that only a NUKE component has, by its name, read through a value whose type nothing says.
+    private void UnstatedRead(SyntaxNode site, ExpressionSyntax receiver, string member, MappingRule rule)
+    {
+        if (!_build.Components.Migrating && !IsMarked(site, rule.Id)) return;
+        if (HookText(_build.Components.ImplementedAnywhere, member) is not { } text) return;
+        Mark(site, rule.Id, Outcome.Manual, $"{text} The type of `{receiver.ToString().ReplaceLineEndings(" ")}` can't be read from the code here: if it isn't the component, delete this marker.");
     }
 
     // A component member read by its bare name: only an interface that extends the component can do that
@@ -450,23 +479,16 @@ internal sealed partial class FileMigration
     private UsingDirectiveSyntax? ComponentBodiesUsing(UsingDirectiveSyntax beside, bool wasGlobal, HashSet<string> inScope)
     {
         if (beside.Alias is not null || beside.StaticKeyword != default) return null;
-        var needed = wasGlobal ? _build.Components.AnyBodies : _componentBodies;
+        var needed = wasGlobal ? _build.BodiesNeeded : _componentBodies;
         if (!needed || !inScope.Add(BodiesNamespace)) return null;
         var lead = beside.GetLeadingTrivia();
         var indent = lead.Count > 0 && lead[^1].IsKind(SyntaxKind.WhitespaceTrivia) ? SyntaxFactory.TriviaList(lead[^1]) : SyntaxTriviaList.Empty;
         return beside.WithName(SyntaxFactory.ParseName(BodiesNamespace).WithTriviaFrom(beside.Name!)).WithLeadingTrivia(indent);
     }
 
-    // `using Nuke.Components;` -> `using Tamp.Components;`, keeping an alias (`using NC = ...`). A `global`
-    // modifier is dropped, as it is from every other using the migration writes: `using Tamp;` goes in
-    // without one, and a global using may not follow a plain one (CS8915).
-    private static UsingDirectiveSyntax ComponentsUsing(UsingDirectiveSyntax u, string name)
-    {
-        var renamed = u.WithName(SyntaxFactory.ParseName("Tamp" + name["Nuke".Length..]).WithTriviaFrom(u.Name!));
-        return renamed.GlobalKeyword == default
-            ? renamed
-            : renamed.WithGlobalKeyword(default).WithUsingKeyword(renamed.UsingKeyword.WithLeadingTrivia(renamed.GlobalKeyword.LeadingTrivia));
-    }
+    // `using Nuke.Components;` -> `using Tamp.Components;`, keeping an alias (`using NC = ...`), `global` and `global::`.
+    private static UsingDirectiveSyntax ComponentsUsing(UsingDirectiveSyntax u, string name) =>
+        u.WithName(SyntaxFactory.ParseName((u.Name!.ToString() == name ? "" : "global::") + "Tamp" + name["Nuke".Length..]).WithTriviaFrom(u.Name!));
 
     // A build 1.19 - 1.21 migrated: `using Tamp.Components;` under the marker those versions wrote, the base
     // list still naming the shapes. The analysis above treated it as a components build; here its using gets
@@ -497,7 +519,7 @@ internal sealed partial class FileMigration
             var usings = Syntax.UsingsOf(live);
             var upgraded = usings.FirstOrDefault(u => u.HasAnnotation(annotation));
             if (upgraded is null) continue;
-            if (!_componentBodies || usings.Any(u => u.Name?.ToString() == BodiesNamespace)) continue;
+            if (!(upgraded.GlobalKeyword == default ? _componentBodies : _build.BodiesNeeded) || usings.Any(u => u.Name?.ToString() == BodiesNamespace)) continue;
             var lead = upgraded.GetLeadingTrivia();
             var indent = lead.Count > 0 && lead[^1].IsKind(SyntaxKind.WhitespaceTrivia) ? SyntaxFactory.TriviaList(lead[^1]) : SyntaxTriviaList.Empty;
             var bodies = upgraded.WithoutAnnotations(annotation)
@@ -530,6 +552,8 @@ internal sealed class ComponentIndex
     private readonly Dictionary<(SyntaxTree? File, string Alias), TypeSyntax> _typeAliases = [];
     private readonly Dictionary<TypeDeclarationSyntax, TypePlan> _plans = [];
     private readonly Dictionary<MemberDeclarationSyntax, Supply> _mismatches = [];
+    private readonly HashSet<string> _globalAliases = new(StringComparer.Ordinal);
+    private IReadOnlyList<string>? _implementedAnywhere;
     private bool _importedGlobally;
 
     private ComponentIndex(ComponentMapping components, string nukeNamespace, string interfacesRuleId)
@@ -557,10 +581,11 @@ internal sealed class ComponentIndex
     /// <summary>The build was migrated by a version that kept NUKE's interface names in the base list.</summary>
     public bool Legacy { get; private set; }
 
-    /// <summary>Some type in the build implements a component whose body Tamp ships separately.</summary>
-    public bool AnyBodies { get; private set; }
+    /// <summary>Every component some type of the build implements, by NUKE name.</summary>
+    public IReadOnlyList<string> ImplementedAnywhere =>
+        _implementedAnywhere ??= _types.Values.SelectMany(t => NukeSet(t, includeBaseClasses: true, [])).Distinct().ToList();
 
-    public static ComponentIndex Create(MigrationMapping mapping, IEnumerable<SyntaxTree> trees)
+    public static ComponentIndex Create(MigrationMapping mapping, IEnumerable<SyntaxTree> trees, IReadOnlyList<GlobalUsing> projectUsings)
     {
         var rule = mapping.Rules.FirstOrDefault(r => r.Handler == "components-namespace");
         var index = new ComponentIndex(mapping.Components, rule?.Namespace ?? "", rule?.Id ?? "");
@@ -580,13 +605,17 @@ internal sealed class ComponentIndex
             {
                 if (u is { Alias: { } alias, Name: { } aliased } && !index.IsComponentsNamespace(aliased.ToString()))
                     index._typeAliases[(u.GlobalKeyword == default ? root.SyntaxTree : null, alias.Name.Identifier.Text)] = aliased;
-                if (u.Name is null || u.StaticKeyword != default || !index.IsComponentsNamespace(u.Name.ToString())) continue;
-                var nuke = u.Name.ToString() == index._nukeNamespace;
+                if (u.Name is null || u.StaticKeyword != default) continue;
+                var name = StripGlobal(u.Name.ToString());
+                // `using Pk = Nuke.Components.IPack;`
+                index.Migrating |= u.Alias is not null && name.StartsWith(index._nukeNamespace + ".", StringComparison.Ordinal);
+                if (!index.IsComponentsNamespace(name)) continue;
+                var nuke = name == index._nukeNamespace;
                 var legacy = index.IsLegacyUsing(u);
                 index.Migrating |= nuke || legacy;
                 index.Legacy |= legacy;
-                if (u.Alias is not null) aliases.Add(u.Alias.Name.Identifier.Text);
-                else if (u.Name.ToString() is var name && (name == index._nukeNamespace || name == mapping.Components.Namespace))
+                if (u.Alias is not null) (u.GlobalKeyword == default ? aliases : index._globalAliases).Add(u.Alias.Name.Identifier.Text);
+                else if (nuke || name == mapping.Components.Namespace)
                 {
                     index._importing.Add(root.SyntaxTree);
                     index._importedGlobally |= u.GlobalKeyword != default;
@@ -596,6 +625,12 @@ internal sealed class ComponentIndex
             index.Migrating |= root.DescendantNodes().OfType<QualifiedNameSyntax>().Any(q => q.Parent is not QualifiedNameSyntax && index.IsNukeNamespace(q.Left));
             marked |= root.DescendantTrivia().Any(t => t.IsKind(SyntaxKind.SingleLineCommentTrivia)
                 && t.ToString() is var comment && markers.Any(m => comment.Contains(m, StringComparison.Ordinal)));
+        }
+        foreach (var u in projectUsings.Where(u => !u.Static && index.IsComponentsNamespace(u.Name)))
+        {
+            index.Migrating |= u.Name == index._nukeNamespace;
+            if (u.Alias is not null) index._globalAliases.Add(u.Alias);
+            else index._importedGlobally |= u.Name == index._nukeNamespace || u.Name == mapping.Components.Namespace;
         }
         index.Active = index.Migrating || marked;
 
@@ -654,7 +689,7 @@ internal sealed class ComponentIndex
     {
         string simple;
         string? qualifier;
-        switch (type)
+        switch (Unaliased(type))
         {
             case NullableTypeSyntax n: return NukeName(n.ElementType);
             case IdentifierNameSyntax id: (simple, qualifier) = (id.Identifier.Text, null); break;
@@ -667,7 +702,7 @@ internal sealed class ComponentIndex
         var nuke = _components.Interfaces.FirstOrDefault(i => i.HasBody && i.To == simple)?.Name ?? simple;
         if (_components.Interface(nuke) is null && _components.UnshippedInterface(nuke) is null) return null;
         if (qualifier is null) return _bySimpleName.ContainsKey(simple) ? null : nuke;
-        return IsComponentsNamespace(qualifier) || (_aliases.TryGetValue(type.SyntaxTree, out var aliases) && aliases.Contains(qualifier)) ? nuke : null;
+        return IsComponentsNamespace(qualifier) || (_aliases.TryGetValue(type.SyntaxTree, out var aliases) && aliases.Contains(qualifier)) || _globalAliases.Contains(qualifier) ? nuke : null;
     }
 
     /// <summary>
@@ -713,9 +748,7 @@ internal sealed class ComponentIndex
     private (bool, string?) TargetOf(BuildType type, string target)
     {
         var (own, components) = Reach(type);
-        var declared = own.SelectMany(o => o.Parts).SelectMany(p => p.Members).OfType<PropertyDeclarationSyntax>()
-            .Any(p => p.ExplicitInterfaceSpecifier is null && p.Identifier.Text == target && ComponentSyntax.SimpleName(p.Type) == "Target");
-        return (declared || components.Any(c => _components.Interface(c)?.Target == target),
+        return (own.Any(o => DeclaresTarget(o, target)) || components.Any(c => _components.Interface(c)?.Target == target),
             components.FirstOrDefault(c => _components.UnshippedInterface(c)?.Targets.Contains(target) == true));
     }
 
@@ -739,6 +772,22 @@ internal sealed class ComponentIndex
         return (own, components);
     }
 
+    /// <summary>
+    /// An interface of the build's own declares a target under the name of one it inherits, and a class that implements it
+    /// has no target of that name itself. NUKE runs the derived one; Tamp calls the two ambiguous and doesn't start.
+    /// </summary>
+    public bool RedeclaresTarget(TypeDeclarationSyntax part, string target)
+    {
+        if (!_byPart.TryGetValue(part, out var type) || !type.IsInterface) return false;
+        var (own, components) = Reach(type);
+        if (!own.Any(o => o != type && DeclaresTarget(o, target)) && !components.Any(c => _components.Interface(c)?.Target == target)) return false;
+        var classes = _types.Values.Where(t => !t.IsInterface).Select(t => Reach(t).Own).Where(o => o.Contains(type)).ToList();
+        return classes.Count == 0 || classes.Any(c => !c.Any(o => !o.IsInterface && DeclaresTarget(o, target)));
+    }
+
+    private static bool DeclaresTarget(BuildType type, string target) => type.Parts.SelectMany(p => p.Members).OfType<PropertyDeclarationSyntax>()
+        .Any(p => p.ExplicitInterfaceSpecifier is null && p.Identifier.Text == target && ComponentSyntax.SimpleName(p.Type) == "Target");
+
     /// <summary>What to add to this declaration: set on the part of a type that first lists a component.</summary>
     public TypePlan? Plan(TypeDeclarationSyntax part) => _plans.GetValueOrDefault(part);
 
@@ -748,7 +797,7 @@ internal sealed class ComponentIndex
     private static string StripGlobal(string name) => name.StartsWith("global::", StringComparison.Ordinal) ? name["global::".Length..] : name;
 
     private bool IsComponentsNamespace(string name) =>
-        name == _nukeNamespace || name == _components.Namespace || (_bodiesPrefix.Length > 0 && name.StartsWith(_bodiesPrefix, StringComparison.Ordinal));
+        StripGlobal(name) is var plain && (plain == _nukeNamespace || plain == _components.Namespace || (_bodiesPrefix.Length > 0 && plain.StartsWith(_bodiesPrefix, StringComparison.Ordinal)));
 
     private static bool Declares(BuildType type, string member, MemberDeclarationSyntax? except) =>
         type.Parts.SelectMany(p => p.Members).Any(m => m != except && m switch
@@ -813,7 +862,6 @@ internal sealed class ComponentIndex
         var implemented = NukeSet(type, includeBaseClasses: false, []);
         var required = _components.Interfaces.Where(i => implemented.Contains(i.Name) && !inherited.Contains(i.Name)).ToList();
         if (required.Count == 0) return;
-        AnyBodies |= required.Any(i => i.HasBody);
         var home = type.Bases.FirstOrDefault(b => b.Component is not null || b.Own is { IsInterface: true })?.Part;
         if (home is null) return;
 
@@ -946,7 +994,7 @@ internal static class ComponentSyntax
         _ => null,
     };
 
-    public static bool IsTarget(TypeSyntax type) => type is IdentifierNameSyntax { Identifier.Text: "Target" };
+    public static bool IsTarget(TypeSyntax type) => SimpleName(type) == "Target";
 
     public static SyntaxTokenList Modifiers(MemberDeclarationSyntax member) => member.Modifiers;
 

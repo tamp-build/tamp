@@ -52,6 +52,36 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
 
 - **A process that cannot be killed is now reported, and no longer breaks the forced exit** ([#295](https://github.com/tamp-build/tamp/issues/295)). If the system refused to end one process of a tool's tree, the forced exit (second Ctrl+C, or the grace period running out) could crash before it had stopped the other tools and recorded the end of the build. A refused kill was otherwise silent. The log now has a line that starts with `tamp: could not stop all of the process tree of pid`.
 
+- **`tamp migrate nuke` keeps `global` on a `global using`** ([#234](https://github.com/tamp-build/tamp/issues/234)). `global using Nuke.Common;` became `using Tamp;`, so only the file that had it still saw the namespace, and every other file of the build stopped compiling with no marker to say why. It becomes `global using Tamp;` now. A build whose NUKE namespaces are `<Using Include="Nuke.Common" />` items in the project or a `Directory.Build` file had the same problem, because those were not read at all. In the build project, and in a `Directory.Build` file in the build directory, they are converted too, and one with no Tamp counterpart is removed under a comment that names it.
+
+  A `Directory.Build` file above the build directory is never changed, because other projects can use it. The build project gets a `<Using Remove="..." />` for the NUKE items it inherits from there, with a comment that says so. The run now names each file it changes besides the build's C# and its project, on the console and in the report (`otherChangedFiles`).
+
+  Also converted: `using global::Nuke.Common;`, an alias of a NUKE namespace (`using NC = Nuke.Common;` becomes `using NC = Tamp;`) and names written in full (`Nuke.Common.IO.AbsolutePath`). A full name that Tamp has no counterpart for is marked.
+
+  **If you migrated such a build with an earlier version**, add `global` to `using Tamp;` and the wrapper usings in that file.
+
+- **`tamp migrate nuke`: more constructs converted, or marked where they were passed in silence** ([#235](https://github.com/tamp-build/tamp/issues/235)).
+
+  Converted:
+
+  - `Main` with other statements around `Execute`, with a `string[]` parameter of its own, or in another class than the build. An `Execute` call that can't be given the command line is marked. So is one in a `Main` that changes its `args`: NUKE never looked at them, and Tamp would run something else.
+  - `RootDirectory`, `TemporaryDirectory`, `IsLocalBuild` and `IsServerBuild` inside an interface.
+  - A component named through a `using` alias in the base list gets its `IDotNet*` body.
+
+  Marked:
+
+  - `[Solution(GenerateProjects = true)]` and each use of a generated project accessor that is written on the member itself (`Solution.MyProject`, `this.Solution?.MyProject`). This was counted as applied. A use through another variable (`var s = Solution; s.MyProject`) is not found: the compiler reports that one.
+  - `[Parameter]` properties that only NUKE has (`List`, `Separator`, `ValueProviderType`, `ValueProviderMember`), and `SuppressBuildProjectCheck` on `[Solution]`.
+  - `[CI]` fields, and members of `GitHubActions` that Tamp's host doesn't have, such as `RepositoryOwner`.
+  - `.When(...)`, `.Base()` and `.DependsOnContext<T>()` on a target; `ForEach` and `ForEachLazy` on a sequence; `BuildProjectDirectory` and its siblings.
+  - `new Target X` in an interface that inherits an `X`. It compiles, and then Tamp stops every run with "Ambiguous component target".
+  - A component member read through a value whose type the code doesn't state.
+  - A target whose bodies run in another order than NUKE's when one of them is added by a helper method.
+
+  A member of your own named like one of NUKE's (`FailedTargets`, for example) no longer gets a marker. An `#if` branch that isn't active is still not migrated, but a warning now gives its file and line. A run on a finished build says that it is already migrated instead of asking whether it is a NUKE 8+ build.
+
+  **If you have already migrated**, search the build for `new Target` in an interface: that is the one the compiler does not report.
+
 - **A push to DefectDojo or Dependency-Track that fails is now in the receipt** ([#288](https://github.com/tamp-build/tamp/issues/288)). When a server answered with an error or could not be reached, `SecurityPush` failed and the build was red, but `security-receipt.json` had no entry for that server and said `"reliable": true`, and `SecurityGate` passed. The publication is now listed as `failed`, or as `incomplete` when part of it arrived, with the reason; `reliable` is `false` and `SecurityGate` fails too. [What each case looks like](https://github.com/tamp-build/tamp/blob/main/docs/security-chain.md#a-push-that-failed).
 
   One failure no longer stops the rest: if Dependency-Track is down, DefectDojo still gets its reports, and if DefectDojo refuses one report the others are still sent. `SecurityPush` fails at the end and names everything that was not sent. With a server that does not answer, it can therefore take up to 100 seconds per report instead of 100 seconds in all.

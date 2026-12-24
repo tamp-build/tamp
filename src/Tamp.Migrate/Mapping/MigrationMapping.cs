@@ -50,6 +50,18 @@ public sealed record MappingRule(
     /// </summary>
     public bool AlsoTamp { get; init; }
 
+    /// <summary><c>match.arguments</c>: an attribute matches only when it sets one of these properties. Empty = any.</summary>
+    public IReadOnlyList<string> Arguments { get; init; } = [];
+
+    /// <summary><c>match.on: definition</c>: a call matches only on a target's definition (the <c>_</c> of a target and what is chained on it).</summary>
+    public bool OnDefinition { get; init; }
+
+    /// <summary>
+    /// <c>in_interface</c>: what a matched name is written as inside an interface, which in Tamp has no build base to get it
+    /// from, and in place of <c>NukeBuild.Name</c>.
+    /// </summary>
+    public IReadOnlyDictionary<string, string> InInterface { get; init; } = new Dictionary<string, string>();
+
     /// <summary><c>since</c>, when the rewrite relies on Tamp behaviour newer than the mapping's floor.</summary>
     public RuleSince? Since { get; init; }
 }
@@ -112,6 +124,11 @@ public sealed class MigrationMapping
     /// <summary>NUKE namespaces whose types the rules cover, mapped to the Tamp namespace that replaces them.</summary>
     public required IReadOnlyDictionary<string, string> Namespaces { get; init; }
 
+    /// <summary>The namespaces NUKE's packages declare, mapped or not. <c>Nuke.Anything</c> can as well be the user's own.</summary>
+    public IReadOnlySet<string> NukeNamespaces { get; init; } = new HashSet<string>();
+
+    internal bool IsNukeNamespace(string name) => NukeNamespaces.Contains(name) || Namespaces.ContainsKey(name) || Tools.Any(t => t.NukeNamespace == name);
+
     /// <summary>The <c>Nuke.Components</c> interfaces and what a migrated build implements instead.</summary>
     public ComponentMapping Components { get; init; } = ComponentMapping.Empty;
 
@@ -152,6 +169,7 @@ public sealed class MigrationMapping
             Namespaces = root.TryGetValue("namespaces", out var ns)
                 ? Map(ns).ToDictionary(kv => (string)kv.Key, kv => (string)kv.Value, StringComparer.Ordinal)
                 : new Dictionary<string, string>(),
+            NukeNamespaces = Strings(root, "nuke_namespaces").ToHashSet(StringComparer.Ordinal),
             Packages = root.TryGetValue("packages", out var packages)
                 ? Map(packages).Select(kv => Map(kv.Value) is var p
                     ? new PackagedTool((string)kv.Key, Str(p, "tool") ?? (string)kv.Key, Str(p, "command") ?? throw new InvalidDataException($"packages.{kv.Key}: needs a command."))
@@ -181,6 +199,16 @@ public sealed class MigrationMapping
             Marker: Str(r, "marker"))
         {
             BuildNames = Strings(match, "build_names"),
+            Arguments = Strings(match, "arguments"),
+            OnDefinition = Str(match, "on") switch
+            {
+                null => false,
+                "definition" => true,
+                var other => throw new InvalidDataException($"{Str(r, "id")}: match.on can't be '{other}'."),
+            },
+            InInterface = r.TryGetValue("in_interface", out var qualified)
+                ? Map(qualified).ToDictionary(kv => (string)kv.Key, kv => (string)kv.Value, StringComparer.Ordinal)
+                : new Dictionary<string, string>(),
             AlsoTamp = Str(r, "also_tamp") is { } also && bool.Parse(also),
             Since = r.TryGetValue("since", out var s) && Map(s) is var since
                 ? new RuleSince(

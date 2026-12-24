@@ -131,10 +131,10 @@ internal sealed partial class FileMigration
         switch (expression)
         {
             case IdentifierNameSyntax id:
-                return Model.LookupSymbols(id.SpanStart, name: id.Identifier.Text);
+                return ModelOf(id).LookupSymbols(id.SpanStart, name: id.Identifier.Text);
             case MemberAccessExpressionSyntax { Expression: ThisExpressionSyntax, Name: IdentifierNameSyntax member }
-                when expression.FirstAncestorOrSelf<TypeDeclarationSyntax>() is { } type && Model.GetDeclaredSymbol(type) is { } container:
-                return Model.LookupSymbols(expression.SpanStart, container, member.Identifier.Text);
+                when expression.FirstAncestorOrSelf<TypeDeclarationSyntax>() is { } type && ModelOf(type).GetDeclaredSymbol(type) is { } container:
+                return ModelOf(expression).LookupSymbols(expression.SpanStart, container, member.Identifier.Text);
             default:
                 return null;
         }
@@ -142,6 +142,9 @@ internal sealed partial class FileMigration
 
     private SemanticModel Model => _model ??= _build.Declarations.GetSemanticModel(Tree);
     private SemanticModel? _model;
+
+    // A helper method of the build's may be in another file.
+    private SemanticModel ModelOf(SyntaxNode node) => node.SyntaxTree == Tree ? Model : _build.Declarations.GetSemanticModel(node.SyntaxTree);
 
     // How the source declares a symbol: the type as written (`var` gives none), and the value it starts with.
     private static (TypeSyntax? Type, ExpressionSyntax? Value) Declaration(ISymbol symbol) =>
@@ -165,7 +168,7 @@ internal sealed partial class FileMigration
         switch (expression is null ? null : Plain(expression))
         {
             case IdentifierNameSyntax id:
-                return Model.LookupSymbols(id.SpanStart, name: id.Identifier.Text) is [var symbol] && IsDefinition(symbol);
+                return ModelOf(id).LookupSymbols(id.SpanStart, name: id.Identifier.Text) is [var symbol] && IsDefinition(symbol);
             case InvocationExpressionSyntax inv:
                 if (Syntax.Receiver(inv) is { } receiver && IsDefinition(receiver)) return true;
                 return Syntax.InvokedName(inv) is { } name && _build.Methods.TryGetValue(name, out var methods)
@@ -304,19 +307,67 @@ internal sealed partial class FileMigration
     // return, then the ones async bodies return (Executor.RunTarget; tamp-build/tamp#280).
     private enum Body { Code, AsyncCode, Commands, AsyncCommands }
 
-    private readonly List<InvocationExpressionSyntax> _executes = [];
     private List<ToolFamily> _families = [];
 
     // One marker for a target whose bodies run in another order than NUKE's, which is the order they are written in.
     private void ExecutesOrder()
     {
         if (Rules("invocation").FirstOrDefault(r => r.Handler == "executes-order") is not { } rule) return;
-        foreach (var target in _executes.GroupBy(e => e.FirstAncestorOrSelf<MemberDeclarationSyntax>()))
+        foreach (var target in Root.DescendantNodes().OfType<MemberDeclarationSyntax>().Where(m => m is not (TypeDeclarationSyntax or BaseNamespaceDeclarationSyntax)))
         {
-            var bodies = target.SelectMany(e => e.ArgumentList.Arguments.Select(a => (Call: e, a.SpanStart, Kind: Kind(a.Expression)))).OrderBy(b => b.SpanStart).ToList();
-            var moved = bodies.FirstOrDefault(b => bodies.Any(later => later.SpanStart > b.SpanStart && later.Kind < b.Kind && !Exclusive(b.Call, later.Call)));
+            var bodies = AddedBodies(target).OrderBy(b => b.At).ToList();
+            var moved = bodies.FirstOrDefault(b => bodies.Any(later => later.At > b.At && later.Kind < b.Kind && !Exclusive(b.Call, later.Call)));
             if (moved.Call is not null && IsNukes(moved.Call, rule, "Executes")) Resolve(moved.Call, rule, rewritten: false);
         }
+    }
+
+    // The bodies a member gives a target, each with the call in it that adds it: `Executes`, or a method of the build's
+    // that takes a definition and returns one. That method's bodies are all at the call: their own order is its marker's.
+    private IEnumerable<(InvocationExpressionSyntax Call, int At, Body Kind)> AddedBodies(SyntaxNode member)
+    {
+        foreach (var inv in member.DescendantNodes().OfType<InvocationExpressionSyntax>())
+        {
+            if (Syntax.InvokedName(inv) == "Executes" && IsDefinition(Syntax.Receiver(inv)))
+            {
+                foreach (var a in inv.ArgumentList.Arguments) yield return (inv, a.SpanStart, Kind(a.Expression));
+            }
+            else
+            {
+                foreach (var kind in Helpers(inv).SelectMany(KindsOf).Distinct()) yield return (inv, inv.ArgumentList.SpanStart, kind);
+            }
+        }
+    }
+
+    // The build's methods a call can be to, when it gives a definition back. Overloads aren't told apart.
+    private IEnumerable<SyntaxNode> Helpers(InvocationExpressionSyntax inv) =>
+        Syntax.InvokedName(inv) is { } name && _build.Methods.TryGetValue(name, out var methods) && IsDefinition(inv)
+            ? methods.Where(m => IsNamed(m.Returns, "ITargetDefinition")).Select(m => m.Declaration) : [];
+
+    // The kinds of body a method adds, itself or through the methods it calls. Each method is read once for the whole
+    // build: helpers that call each other are many paths and few methods.
+    private IEnumerable<Body> KindsOf(SyntaxNode method)
+    {
+        var reached = new HashSet<SyntaxNode> { method };
+        var next = new Queue<SyntaxNode>(reached);
+        var kinds = new HashSet<Body>();
+        while (next.TryDequeue(out var at))
+        {
+            var (own, calls) = OwnKinds(at);
+            kinds.UnionWith(own);
+            foreach (var call in calls.Where(reached.Add)) next.Enqueue(call);
+        }
+        return kinds;
+    }
+
+    private (List<Body> Own, List<SyntaxNode> Calls) OwnKinds(SyntaxNode method)
+    {
+        if (_build.AddedKinds.TryGetValue(method, out var known)) return ((List<Body>, List<SyntaxNode>))known;
+        var calls = method.DescendantNodes().OfType<InvocationExpressionSyntax>().ToList();
+        var own = calls.Where(c => Syntax.InvokedName(c) == "Executes" && IsDefinition(Syntax.Receiver(c)))
+            .SelectMany(c => c.ArgumentList.Arguments).Select(a => Kind(a.Expression)).Distinct().ToList();
+        var result = (own, calls.Where(c => Syntax.InvokedName(c) != "Executes").SelectMany(Helpers).Distinct().ToList());
+        _build.AddedKinds[method] = result;
+        return result;
     }
 
     // At most one of the two calls is made: they are in different branches, or the first one returns.

@@ -191,19 +191,6 @@ public sealed partial class ComponentsTests
         AssertStable(output);
     }
 
-    [Fact]
-    public void A_Read_Through_A_Value_Whose_Type_Is_Not_Written_Is_Not_Found()
-    {
-        // The limit the components.interfaces marker states: with no semantic model, `p` here has no type.
-        var (output, _) = Run("using Nuke.Common;\nusing Nuke.Common.IO;\nusing Nuke.Components;\n\n"
-            + "class Build : NukeBuild, IPack\n{\n    IPack Self() => this;\n"
-            + "    Target A => _ => _.Executes(() =>\n    {\n        var p = Self();\n        var d = p.PackagesDirectory;\n    });\n}\n");
-
-        Assert.DoesNotContain(MembersMarker, output, StringComparison.Ordinal);
-        Assert.Single(Unflagged(output));
-        Assert.Contains("isn't found.", Mapping.Rules.Single(r => r.Id == "components.interfaces").Marker, StringComparison.Ordinal);
-    }
-
     // ------------------------------------------------------------------ a build someone has finished
 
     [Fact]
@@ -594,22 +581,6 @@ public sealed partial class ComponentsTests
         Assert.Equal(1, output.Split("using Tamp.Components.NetCli.V10;").Length - 1);
         AssertCompiles(output);
         AssertStable(output);
-    }
-
-    [Fact]
-    public void A_Global_Components_Using_Gets_The_Bodies_Using_When_Another_File_Names_A_Body()
-    {
-        var result = new NukeMigrator(Mapping).Migrate(
-        [
-            new SourceFile("build/GlobalUsings.cs", "global using Nuke.Common;\nglobal using Nuke.Components;\n"),
-            new SourceFile("build/Build.cs", "class Build : NukeBuild, ICompile\n{\n}\n"),
-        ]);
-        var files = result.Files.ToDictionary(f => f.Path, f => f.Text);
-
-        // `global` is dropped here as it is from `using Tamp;` (the migrator writes no global usings: a limit
-        // of the usings rewrite, not of the components mapping), so the two stay in a legal order.
-        Assert.Equal("using Tamp;\n" + InterfacesMarker + "using Tamp.Components;\nusing Tamp.Components.NetCli.V10;\n", files["build/GlobalUsings.cs"]);
-        Assert.Contains("class Build : TampBuild, IDotNetCompile\n{\n" + SolutionMember, files["build/Build.cs"], StringComparison.Ordinal);
     }
 
     // ------------------------------------------------------------------ helpers
