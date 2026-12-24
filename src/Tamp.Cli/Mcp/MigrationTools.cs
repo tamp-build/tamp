@@ -29,15 +29,20 @@ internal sealed class ForwardingMigrateInvoker : IMigrateInvoker
 internal sealed record MigrationWorkspace(string Root, string BuildDirectory, string Project)
 {
     /// <summary>From the build project <c>tamp mcp</c> located: <c>&lt;root&gt;/build/Build.csproj</c>, <c>&lt;root&gt;/.tamp/build/…</c>.</summary>
+    /// <remarks>
+    /// The root is the physical one, as <c>tamp migrate</c> takes it: through a link above the repository (macOS's
+    /// <c>/var</c>, say) a restore loses references to other projects (<see cref="ResolvedPackages"/>).
+    /// </remarks>
     public static MigrationWorkspace For(string buildProject)
     {
         var directory = Path.GetDirectoryName(Path.GetFullPath(buildProject))!;
         var root = Path.GetDirectoryName(directory) ?? directory;
         // `.tamp/build` is the one conventional build folder that is two levels down (BuildProjectLocator).
         if (Path.GetFileName(root) == ".tamp" && Path.GetDirectoryName(root) is { } above) root = above;
-        return new MigrationWorkspace(root, Path.GetRelativePath(root, directory).Replace('\\', '/'), Path.GetFullPath(buildProject));
+        var build = Path.GetRelativePath(root, directory);
+        root = PhysicalPath.Of(root);
+        return new MigrationWorkspace(root, build.Replace('\\', '/'), Path.Combine(root, build, Path.GetFileName(buildProject)));
     }
-
 }
 
 /// <summary>
@@ -312,6 +317,8 @@ internal sealed class MigrationTools
             Status = parity.Status,
             NukeTargets = parity.NukeTargets,
             TampTargets = parity.TampTargets,
+            NukeDefaultTargets = nuke.DefaultTargetsFrom is null ? null : nuke.DefaultTargets,
+            NukeDefaultTargetsFrom = nuke.DefaultTargetsFrom,
             Differences = parity.Differences
                 .Select(d => new DifferenceItem(d.Target, d.Kind, d.Edges?.Select(e => new EdgeItem(e.Edge, e.MissingInTamp, e.ExtraInTamp)).ToList()))
                 .ToList(),
@@ -435,6 +442,9 @@ internal sealed class MigrationTools
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Reason { get; init; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? NukeTargets { get; init; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? TampTargets { get; init; }
+        /// <summary>Only when a file sets them, not the call of <c>Execute</c>: NUKE's own <c>--help</c> does not show that.</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public IReadOnlyList<string>? NukeDefaultTargets { get; init; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? NukeDefaultTargetsFrom { get; init; }
         public IReadOnlyList<DifferenceItem> Differences { get; init; } = [];
         public IReadOnlyList<string> Caveats { get; init; } = [];
 

@@ -22,7 +22,7 @@ internal sealed class BuildProjectInvoker : IBuildInvoker
 
     internal BuildProjectInvoker(string buildProject, Func<string, IReadOnlyList<string>, TimeSpan, MigrateRun> run)
     {
-        _buildProject = buildProject;
+        _buildProject = MigrationWorkspace.For(buildProject).Project; // with the links above the repository resolved
         _run = run;
     }
 

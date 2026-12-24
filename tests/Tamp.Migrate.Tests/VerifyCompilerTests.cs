@@ -480,4 +480,45 @@ public sealed class VerifyCompilerTests
         }
         finally { Directory.Delete(directory, recursive: true); }
     }
+
+    /// <summary>
+    /// What a restore writes on Linux and macOS when a project is reached through a link: it succeeds, and that project's
+    /// own references are not there (seen with SDK 11.0.101). Nothing else in the file says so.
+    /// </summary>
+    [Theory]
+    [InlineData("real/build", "../Shared", null)]
+    [InlineData("link/build", null, "_build.csproj")] // the build itself: its references are gone
+    [InlineData("real/build", "../../link/Shared", "Shared.csproj")]
+    public void Packages_Restored_Through_A_Link_Are_Not_Known_To_Be_All(string build, string? shared, string? linked)
+    {
+        var directory = PhysicalPath.Of(Directory.CreateTempSubdirectory("tamp-assets-").FullName);
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(directory, "real", "build"));
+            Directory.CreateDirectory(Path.Combine(directory, "real", "Shared"));
+            DirectoryLink.Create(Path.Combine(directory, "link"), Path.Combine(directory, "real"));
+            var libraries = new Dictionary<string, object> { ["Tamp.Core/1.0.0"] = new { type = "package", path = "tamp.core/1.0.0" } };
+            if (shared is not null) libraries["Shared/1.0.0"] = new { type = "project", path = shared + "/Shared.csproj", msbuildProject = shared + "/Shared.csproj" };
+            var assets = Path.Combine(directory, "project.assets.json");
+            File.WriteAllText(assets, System.Text.Json.JsonSerializer.Serialize(new
+            {
+                libraries,
+                project = new { restore = new { projectPath = Path.Combine(directory, Path.Combine(build.Split('/')), "_build.csproj") } },
+            }));
+
+            var read = ResolvedPackages.Read(assets, linksLoseReferences: true);
+
+            Assert.Equal(linked is not null, read.Linked);
+            if (linked is null) Assert.Null(read.Problem);
+            else Assert.StartsWith(linked + " is reached through a symbolic link", read.Problem, StringComparison.Ordinal);
+            Assert.Contains("Tamp.Core", read.Names);
+            Assert.False(ResolvedPackages.Read(assets, linksLoseReferences: false).Linked);
+            Assert.Equal(linked is not null && !OperatingSystem.IsWindows(), ResolvedPackages.Read(assets).Linked);
+        }
+        finally
+        {
+            Directory.Delete(Path.Combine(directory, "link"));
+            Directory.Delete(directory, recursive: true);
+        }
+    }
 }

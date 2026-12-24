@@ -40,12 +40,14 @@ internal static class TargetGraphExtractor
 
     /// <param name="source">The build's C# files, as a compilation without references.</param>
     /// <param name="project">The build project and the props and targets files MSBuild adds to it: path and text.</param>
+    /// <param name="parameters">The files in <c>.nuke</c>: path and text.</param>
     /// <param name="evaluate">Asks MSBuild what the build project compiles. Not called for a build that isn't NUKE's.</param>
     /// <returns>
     /// The graph, or null when no class in <paramref name="source"/> derives from <c>NukeBuild</c>: the source is
     /// not a NUKE build (it may be one already migrated), so whatever targets it has are not NUKE's.
     /// </returns>
-    public static NukeTargetGraph? Extract(CSharpCompilation source, IReadOnlyList<(string Path, string Text)> project, Func<ProjectEvaluation>? evaluate)
+    public static NukeTargetGraph? Extract(CSharpCompilation source, IReadOnlyList<(string Path, string Text)> project, IReadOnlyList<(string Path, string Text)> parameters,
+        Func<ProjectEvaluation>? evaluate)
     {
         var scope = new GraphScope(source);
         if (scope.BuildClasses.Count == 0) return null;
@@ -59,17 +61,32 @@ internal static class TargetGraphExtractor
             .Where(d => d.Type is not null && scope.InBuild.Contains(d.Type)).Select(d => (d.Property, Type: d.Type!))
             .ToList();
 
-        var targets = new List<Declared>();
-        foreach (var sameName in declarations.GroupBy(d => d.Property.Identifier.ValueText, StringComparer.Ordinal))
+        // The names that are declared for something NUKE does not run: an edge that names one could mean either.
+        var notRun = declarations.Where(d => !scope.IsListed(d.Property, d.Type)).Select(d => d.Property.Identifier.ValueText).ToHashSet(StringComparer.Ordinal);
+        var chosen = new List<(List<(PropertyDeclarationSyntax Property, INamedTypeSymbol Type)> Effective, List<(PropertyDeclarationSyntax Property, INamedTypeSymbol Type)> All)>();
+        foreach (var sameName in declarations.Where(d => scope.IsListed(d.Property, d.Type)).GroupBy(d => d.Property.Identifier.ValueText, StringComparer.Ordinal))
         {
-            // An override replaces the target it overrides, edges and all.
-            var effective = sameName.Where(d => !sameName.Any(other => scope.Derives(other.Type, d.Type))).ToList();
+            // An override replaces the target it overrides, edges and all, and a class's own target the one of an interface.
+            var all = sameName.ToList();
+            var own = all.Where(d => d.Type.TypeKind == TypeKind.Class && d.Property.ExplicitInterfaceSpecifier is null).ToList();
+            var effective = all.Where(d => !all.Any(other => scope.Derives(other.Type, d.Type)) && (own.Count == 0 || d.Type.TypeKind == TypeKind.Class)).ToList();
+            chosen.Add((effective, all));
+            if (all.Any(d => d.Type.TypeKind == TypeKind.Class && !effective.Contains(d)) && !effective.Any(d => d.Property.Modifiers.Any(SyntaxKind.OverrideKeyword))) notRun.Add(sameName.Key);
+            if (all.Count(d => d.Type.TypeKind == TypeKind.Interface) > 1 && all.Any(d => d.Property.Modifiers.Any(SyntaxKind.NewKeyword))) notRun.Add(sameName.Key);
+            if (own.Count > 0 && all.Count > own.Count && (own.Any(d => scope.AccessibilityOf(d.Property) != Accessibility.Public) || all.Any(d => d.Property.ExplicitInterfaceSpecifier is not null)))
+                scope.AddGap($"{sameName.Key} is declared by a class and an interface in a way that NUKE may not start with (it wants the class's to be public), so which one it ran was not determined.");
+        }
+
+        var targets = new List<Declared>();
+        foreach (var (effective, all) in chosen)
+        {
             var first = effective[0].Property;
-            var target = new Declared(sameName.Key, first.SyntaxTree.FilePath.Replace('\\', '/'), first.GetLocation().GetLineSpan().StartLinePosition.Line + 1);
+            var target = new Declared(first.Identifier.ValueText, first.SyntaxTree.FilePath.Replace('\\', '/'), first.GetLocation().GetLineSpan().StartLinePosition.Line + 1);
             targets.Add(target);
             if (effective.Count > 1) target.Unresolved.Add($"(declared {effective.Count} times, on {string.Join(", ", effective.Select(d => d.Type.Name).Distinct(StringComparer.Ordinal))})");
-            foreach (var (property, type) in effective) ReadWithBase(property, type, sameName.ToList(), scope, target);
+            foreach (var (property, type) in effective) ReadWithBase(property, type, all, scope, notRun, target);
         }
+        var (defaults, defaultsFrom) = scope.ReadDefaults(parameters, targets.Select(t => t.Name).ToList());
 
         return new NukeTargetGraph
         {
@@ -87,7 +104,8 @@ internal static class TargetGraphExtractor
                 Optional = t.Optional,
                 Unresolved = t.Unresolved,
             }).ToList(),
-            DefaultTargets = scope.DefaultTargets,
+            DefaultTargets = defaults,
+            DefaultTargetsFrom = defaultsFrom,
             InheritedFrom = scope.External.ToList(),
             Gaps = scope.Gaps.ToList(),
         };
@@ -95,19 +113,19 @@ internal static class TargetGraphExtractor
 
     // The declaration's own chain and, where it calls `.Base()`, that of the declaration it overrides.
     private static void ReadWithBase(
-        PropertyDeclarationSyntax property, INamedTypeSymbol type, List<(PropertyDeclarationSyntax Property, INamedTypeSymbol Type)> sameName, GraphScope scope, Declared target)
+        PropertyDeclarationSyntax property, INamedTypeSymbol type, List<(PropertyDeclarationSyntax Property, INamedTypeSymbol Type)> sameName, GraphScope scope, HashSet<string> notRun, Declared target)
     {
-        if (!ReadChain(property, scope, target)) return;
+        if (!ReadChain(property, scope, notRun, target)) return;
         var above = sameName.Where(d => scope.Derives(type, d.Type)).ToList();
         var nearest = above.Where(d => !above.Any(other => scope.Derives(other.Type, d.Type))).ToList();
         if (nearest.Count == 0) target.Unresolved.Add(".Base()"); // a component's, declared in its package
-        foreach (var (baseProperty, baseType) in nearest) ReadWithBase(baseProperty, baseType, sameName, scope, target);
+        foreach (var (baseProperty, baseType) in nearest) ReadWithBase(baseProperty, baseType, sameName, scope, notRun, target);
     }
 
     // `Target X => _ => _.A(..).B(..)`: the calls on the chain that starts at the lambda's parameter. A call
     // inside an argument (the body of Executes) is not on the chain and is not read.
     // Returns whether the chain calls `.Base()`.
-    private static bool ReadChain(PropertyDeclarationSyntax property, GraphScope scope, Declared target)
+    private static bool ReadChain(PropertyDeclarationSyntax property, GraphScope scope, HashSet<string> notRun, Declared target)
     {
         if (property.ExpressionBody?.Expression is not LambdaExpressionSyntax { ExpressionBody: { } body } lambda
             || Parameter(lambda) is not { } parameter)
@@ -138,17 +156,17 @@ internal static class TargetGraphExtractor
             var method = called.Identifier.ValueText;
             if (scope.DeclaresExtension(method)) target.Unresolved.Add(Written(called, call));
             else if (method == "Base" && call.ArgumentList.Arguments.Count == 0) callsBase = true;
-            else if (EdgeCalls.TryGetValue(method, out var list)) ReadEdge(call, called, list, scope, target);
+            else if (EdgeCalls.TryGetValue(method, out var list)) ReadEdge(call, called, list, scope, notRun, target);
             else if (!OtherCalls.Contains(method)) target.Unresolved.Add(Written(called, call));
         }
         return callsBase;
     }
 
-    private static void ReadEdge(InvocationExpressionSyntax call, SimpleNameSyntax called, string list, GraphScope scope, Declared target)
+    private static void ReadEdge(InvocationExpressionSyntax call, SimpleNameSyntax called, string list, GraphScope scope, HashSet<string> notRun, Declared target)
     {
         var arguments = call.ArgumentList.Arguments;
         var names = arguments.Select(a => called is GenericNameSyntax ? SelectedMember(a.Expression) : NamedTarget(a.Expression))
-            .Select(n => n is not null && scope.IsOtherMember(n) ? null : n).ToList();
+            .Select(n => n is not null && (scope.IsOtherMember(n) || notRun.Contains(n)) ? null : n).ToList();
         // `.DependsOn<IPack>()` is every target IPack declares, which the build's source does not say.
         if (arguments.Count == 0 || names.Any(n => n is null)) target.Unresolved.Add(Written(called, call));
         foreach (var n in names.OfType<string>())

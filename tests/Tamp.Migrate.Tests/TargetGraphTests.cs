@@ -132,7 +132,7 @@ public sealed class TargetGraphTests : IDisposable
     {
         var graph = Extract("""
             using Nuke.Common;
-            abstract class BaseBuild : NukeBuild, IHazSolution { Target Restore => _ => _; }
+            abstract class BaseBuild : NukeBuild, IHazSolution { protected Target Restore => _ => _; }
             class Build : BaseBuild, IPack { Target Compile => _ => _.DependsOn(Restore); }
             """);
 
@@ -300,7 +300,15 @@ public sealed class TargetGraphTests : IDisposable
     [InlineData("[EverythingDependsOnClean] class Build : NukeBuild { Target A => _ => _; }", "[EverythingDependsOnClean]")]
     [InlineData("class GitHubActionsAttribute : System.Attribute { } [GitHubActions] class Build : NukeBuild { Target A => _ => _; }", "[GitHubActions]")]
     // Which build it was.
-    [InlineData("class Build : NukeBuild { Target A => _ => _; } class Other : NukeBuild { Target B => _ => _; }", "more than one build class (Build, Other)")]
+    [InlineData("class Build : NukeBuild { Target A => _ => _; } class Other : NukeBuild { Target B => _ => _; static int Go() => Start.Execute<int>(); }", "more than one build class (Build, Other)")]
+    [InlineData("class Build : NukeBuild { Target A => _ => _; static int Main() => Run<Build>(); static int Run<T>() => Execute<T>(); }", "Execute<T> is called for T, which is not a class of the source")]
+    [InlineData("class Build : NukeBuild { Target A => _ => _; static int Main() => Ci ? Execute<Build>(x => x.A) : Execute<Other>(x => x.B); } class Other : NukeBuild { Target B => _ => _; }", "several calls of Execute<T>")]
+    [InlineData("class Build : NukeBuild { Target A => _ => _; } namespace Old { class Build { } }", "the source has more than one type of that name")]
+    // An edge that names a property NUKE does not run, or one of two that hide each other.
+    [InlineData("class Build : NukeBuild { Target A => _ => _.DependsOn(Clean); static Target Clean => _ => _; }", ".DependsOn(Clean)")]
+    [InlineData("abstract class Shared : NukeBuild { protected Target Clean => _ => _; protected Target Test => _ => _.DependsOn(Clean); } class Build : Shared { new Target Clean => _ => _; Target A => _ => _; }", ".DependsOn(Clean)")]
+    // NUKE 9.0.4 stops with an error on this.
+    [InlineData("interface IMine : INukeBuild { Target Pack => _ => _; } class Build : NukeBuild, IMine { Target Pack => _ => _; }", "NUKE may not start with")]
     public void Anything_The_Extraction_Does_Not_Recognise_Is_A_Gap(string source, string named)
     {
         var graph = Extract(source.StartsWith("using ", StringComparison.Ordinal) ? source : "using Nuke.Common;\n" + source);
@@ -348,6 +356,90 @@ public sealed class TargetGraphTests : IDisposable
 
         Assert.Contains(graph.Gaps, g => g.Contains("build project was not read", StringComparison.Ordinal));
         Assert.Contains(graph.Gaps, g => g.StartsWith("MSBuild was not asked", StringComparison.Ordinal));
+    }
+
+    /// <summary>A generator project of the repository's own, or a project that hands on the generators of its packages.</summary>
+    [Theory]
+    [InlineData("<ProjectReference Include=\"../gen/Gen.csproj\" OutputItemType=\"Analyzer\" ReferenceOutputAssembly=\"false\" />")]
+    [InlineData("<ProjectReference Include=\"../gen/Gen.csproj\"><OutputItemType>Analyzer</OutputItemType></ProjectReference>")]
+    [InlineData("<ProjectReference Include=\"../shared/Shared.csproj\" />")]
+    public void A_Partial_Build_That_References_A_Project_Is_Not_Known_To_Be_Whole(string reference)
+    {
+        const string source = "using Nuke.Common;\npartial class Build : NukeBuild { Target A => _ => _; }\n";
+        var items = "<ItemGroup>" + reference + "</ItemGroup></Project>";
+
+        foreach (var graph in new[] { Extract(source, NukeProject.Replace("</Project>", items, StringComparison.Ordinal)), Extract(source, props: "<Project>" + items) })
+        {
+            Assert.Contains("references a project, which could generate another part", Assert.Single(graph.Gaps), StringComparison.Ordinal);
+            AssertNotAMatch(graph);
+        }
+        Assert.Empty(Extract(source.Replace("partial ", "", StringComparison.Ordinal), NukeProject.Replace("</Project>", items, StringComparison.Ordinal)).Gaps);
+    }
+
+    // ------------------------------------------------------------------ which properties NUKE runs
+
+    /// <summary>NUKE runs the type argument of <c>Execute</c>. What derives from it, or stands beside it, is not in its graph.</summary>
+    [Fact]
+    public void The_Graph_Is_That_Of_The_Class_NUKE_Runs()
+    {
+        var graph = Extract("""
+            using Nuke.Common;
+            abstract class Shared : NukeBuild { protected Target Restore => _ => _; }
+            class Build : Shared
+            {
+                static int Main() => Execute<Build>(x => x.Compile);
+                Target Compile => _ => _.DependsOn(Restore);
+                public virtual Target Publish => _ => _.DependsOn(Compile);
+            }
+            interface ISign : INukeBuild { Target Sign => _ => _; }
+            [Rewires]
+            class LocalBuild : Build, ISign, IPack { public override Target Publish => _ => _; Target Try => _ => _; }
+            class OtherBuild : NukeBuild { Target Other => _ => _; }
+            """);
+
+        Assert.Equal(["Restore", "Compile", "Publish"], graph.Targets.Select(t => t.Name));
+        Assert.Equal("Publish: dependsOn=Compile", Edges(graph, "Publish"));
+        Assert.Equal(["Compile"], graph.DefaultTargets);
+        Assert.Empty(graph.InheritedFrom);
+        Assert.Equal(ParityStatus.Match, AgainstItself(graph).Status);
+    }
+
+    /// <summary>Each row is what the <c>--help</c> of NUKE 9.0.4 lists for the same source.</summary>
+    [Theory]
+    [InlineData("", "Own", "abstract class Shared : NukeBuild { MOD Target Base => _ => _; } class Build : Shared { MOD Target Own => _ => _; }")]
+    [InlineData("private", "Own", "abstract class Shared : NukeBuild { MOD Target Base => _ => _; } class Build : Shared { MOD Target Own => _ => _; }")]
+    [InlineData("static", "", "abstract class Shared : NukeBuild { MOD Target Base => _ => _; } class Build : Shared { MOD Target Own => _ => _; }")]
+    [InlineData("public static", "", "abstract class Shared : NukeBuild { MOD Target Base => _ => _; } class Build : Shared { MOD Target Own => _ => _; }")]
+    [InlineData("public", "Base,Own", "abstract class Shared : NukeBuild { MOD Target Base => _ => _; } class Build : Shared { MOD Target Own => _ => _; }")]
+    [InlineData("internal", "Base,Own", "abstract class Shared : NukeBuild { MOD Target Base => _ => _; } class Build : Shared { MOD Target Own => _ => _; }")]
+    [InlineData("protected", "Base,Own", "abstract class Shared : NukeBuild { MOD Target Base => _ => _; } class Build : Shared { MOD Target Own => _ => _; }")]
+    [InlineData("protected internal", "Base,Own", "abstract class Shared : NukeBuild { MOD Target Base => _ => _; } class Build : Shared { MOD Target Own => _ => _; }")]
+    [InlineData("private protected", "Base,Own", "abstract class Shared : NukeBuild { MOD Target Base => _ => _; } class Build : Shared { MOD Target Own => _ => _; }")]
+    [InlineData("", "Own", "abstract class Root : NukeBuild { MOD Target Base => _ => _; } abstract class Shared : Root { } class Build : Shared { MOD Target Own => _ => _; }")]
+    [InlineData("", "Pack", "interface IMine : INukeBuild { MOD Target Pack => _ => _; } class Build : NukeBuild, IMine { }")]
+    [InlineData("private", "Pack", "interface IMine : INukeBuild { MOD Target Pack => _ => _; } class Build : NukeBuild, IMine { }")]
+    [InlineData("internal", "Pack", "interface IMine : INukeBuild { MOD Target Pack => _ => _; } class Build : NukeBuild, IMine { }")]
+    [InlineData("protected", "Pack", "interface IMine : INukeBuild { MOD Target Pack => _ => _; } class Build : NukeBuild, IMine { }")]
+    [InlineData("static", "", "interface IMine : INukeBuild { MOD Target Pack => _ => _; } class Build : NukeBuild, IMine { }")]
+    // Which one it is, when several have the name: the row's is the one that depends on Yes.
+    [InlineData("public", "Pack>Yes", "interface IMine : INukeBuild { Target Pack => _ => _; } class Build : NukeBuild, IMine { MOD Target Pack => _ => _.DependsOn(Yes); }")]
+    [InlineData("", "Pack>Yes", "interface IMine : INukeBuild { Target Pack => _ => _; } class Build : NukeBuild, IMine { Target IMine.Pack => _ => _.DependsOn(Yes); }")]
+    [InlineData("", "Pack>Yes", "interface IMine : INukeBuild { Target Pack { get; } } abstract class Shared : NukeBuild, IMine { Target IMine.Pack => _ => _.DependsOn(Yes); } class Build : Shared { }")]
+    [InlineData("", "Pack>Yes", "interface IMine : INukeBuild { Target Pack => _ => _; } interface IMore : IMine { Target IMine.Pack => _ => _.DependsOn(Yes); } class Build : NukeBuild, IMore { }")]
+    [InlineData("new", "Pack>Yes", "interface IMine : INukeBuild { Target Pack => _ => _; } interface IMore : IMine { MOD Target Pack => _ => _.DependsOn(Yes); } class Build : NukeBuild, IMore { }")]
+    [InlineData("public", "Pack>Yes", "interface IMine : INukeBuild { Target Pack => _ => _; } abstract class Shared : NukeBuild { MOD Target Pack => _ => _.DependsOn(Yes); } class Build : Shared, IMine { }")]
+    [InlineData("new", "Pack>Yes", "abstract class Shared : NukeBuild { protected Target Pack => _ => _; } class Build : Shared { MOD Target Pack => _ => _.DependsOn(Yes); }")]
+    [InlineData("", "Pack>Yes", "abstract class Shared : NukeBuild { MOD Target Pack => _ => _; } class Build : Shared { MOD Target Pack => _ => _.DependsOn(Yes); }")]
+    [InlineData("new", "Pack>Yes", "abstract class Root : NukeBuild { protected Target Pack => _ => _.DependsOn(Yes); } abstract class Shared : Root { MOD Target Pack => _ => _; } class Build : Shared { }")]
+    [InlineData("new public static", "Pack>Yes", "abstract class Shared : NukeBuild { public Target Pack => _ => _.DependsOn(Yes); } class Build : Shared { MOD Target Pack => _ => _; }")]
+    [InlineData("new", "Pack>Yes", "abstract class Shared : NukeBuild { public Target Pack => _ => _.DependsOn(Yes); } class Build : Shared { MOD string Pack => \"\"; }")]
+    public void The_Targets_Are_The_Properties_Nuke_Lists(string modifiers, string listed, string source)
+    {
+        var graph = Extract("using Nuke.Common;\nclass Program { static int Main() => NukeBuild.Execute<Build>(); }\n" + source.Replace("MOD", modifiers, StringComparison.Ordinal));
+
+        Assert.Equal(listed, string.Join(',', graph.Targets.Select(t => t.Name + string.Concat(t.DependsOn.Select(d => ">" + d))).Order(StringComparer.Ordinal)));
+        Assert.Empty(graph.Gaps);
+        Assert.All(graph.Targets, t => Assert.Empty(t.Unresolved));
     }
 
     // ------------------------------------------------------------------ which type a base is
@@ -526,6 +618,79 @@ public sealed class TargetGraphTests : IDisposable
         Assert.Null(graph.DefaultTargets);
         Assert.Contains(why, Assert.Single(graph.Gaps), StringComparison.Ordinal);
         AssertNotAMatch(graph);
+    }
+
+    /// <summary>As NUKE 9.0.4 reads its parameters file: the exact key, a list, names in any case. Its <c>--help</c> doesn't show it.</summary>
+    [Theory]
+    [InlineData("""{ "$schema": "./build.schema.json", "Target": [ "Publish" ] }""", "Publish", true)]
+    [InlineData("""{ /* c */ "Target": ["publish", "COMPILE"], }""", "Publish,Compile", true)]
+    [InlineData("""{ "Target": ["Compile"], "Target": ["Publish"] }""", "Publish", true)]
+    [InlineData("""{ "target": ["Publish"], "Verbosity": "Quiet" }""", "Compile", false)]
+    [InlineData("""{ "Target": null }""", "Compile", false)]
+    [InlineData("""{ "Target": "" }""", "Compile", false)]
+    [InlineData("{}", "Compile", false)]
+    public void The_Default_Target_Of_The_Parameters_File_Comes_First(string parameters, string names, bool fromFile)
+    {
+        var graph = Extract(WithParameters, parameters: new() { [".nuke/parameters.json"] = parameters, [".nuke/build.schema.json"] = "{" });
+
+        Assert.Equal(names, string.Join(',', graph.DefaultTargets!));
+        Assert.Equal(fromFile ? ".nuke/parameters.json" : null, graph.DefaultTargetsFrom);
+        Assert.Empty(graph.Gaps);
+        var read = ReadBack(graph)!;
+        Assert.Equal((graph.DefaultTargetsFrom, 0), (read.DefaultTargetsFrom, read.Gaps.Count));
+
+        var report = new NukeMigrator(Mapping).Migrate([]).Report;
+        report.NukeGraph = graph;
+        Assert.Equal(fromFile, report.ToMarkdown().Contains(", set in `.nuke/parameters.json`.", StringComparison.Ordinal));
+        // Tamp's default is what Execute named, so this is what an agent is told.
+        var parity = GraphParity.Compare(graph, new TampTargetGraph { Defaults = ["Compile"], Targets = [new TampTarget { Name = "Compile" }, new TampTarget { Name = "Publish" }] });
+        Assert.Equal(names.Contains("Publish", StringComparison.Ordinal), parity.Differences.Any(d => Describe(d) == "Publish: default-missing-in-tamp"));
+    }
+
+    [Fact]
+    public void The_Parameters_File_Of_The_Repository_Is_Read()
+    {
+        Write(WithParameters);
+        Directory.CreateDirectory(Path.Combine(_root, ".nuke"));
+        File.WriteAllText(Path.Combine(_root, ".nuke", "parameters.json"), """{ "Target": ["Publish"] }""");
+
+        Program.Run(["nuke", "--root", _root, "--dry-run"], new NoCompile());
+
+        Assert.Equal(["Publish"], ReadGraph()!.DefaultTargets);
+        Assert.Equal(".nuke/parameters.json", ReadGraph()!.DefaultTargetsFrom);
+    }
+
+    private const string WithParameters = "using Nuke.Common;\nclass Build : NukeBuild { static int Main() => Execute<Build>(x => x.Compile); Target Compile => _ => _; Target Publish => _ => _; }\n";
+
+    [Theory]
+    [InlineData("not json")]
+    [InlineData("[]")]
+    [InlineData("""{ "Target": "Publish" }""")] // NUKE stops with an error on these
+    [InlineData("""{ "Target": [] }""")]
+    [InlineData("""{ "Target": [1] }""")]
+    public void A_Parameters_File_That_Cannot_Be_Read_Is_A_Gap(string parameters)
+    {
+        var graph = Extract(WithParameters, parameters: new() { [".nuke/parameters.json"] = parameters });
+
+        Assert.Null(graph.DefaultTargets);
+        Assert.Contains(".nuke/parameters.json says about it could not be read", Assert.Single(graph.Gaps), StringComparison.Ordinal);
+        AssertNotAMatch(graph);
+    }
+
+    [Fact]
+    public void A_Default_Target_That_Is_Not_There_And_One_Of_A_Profile_Are_Gaps()
+    {
+        var unknown = Extract(WithParameters, parameters: new() { [".nuke/parameters.json"] = """{ "Target": ["Deploy"] }""" });
+        Assert.Contains("has NUKE run Deploy, which was not found", Assert.Single(unknown.Gaps), StringComparison.Ordinal);
+
+        var profiles = Extract(WithParameters, parameters: new()
+        {
+            [".nuke/parameters.ci.json"] = """{ "Target": ["Publish"] }""",
+            [".nuke/parameters.local.json"] = """{ "Verbosity": "Quiet" }""",
+            [".nuke/parameters.old.json"] = "{",
+        });
+        Assert.Equal(["Compile"], profiles.DefaultTargets);
+        Assert.Equal([".nuke/parameters.ci.json sets", ".nuke/parameters.old.json could not be read"], profiles.Gaps.Select(g => g.Split(" the targets")[0].Split(", so it")[0]));
     }
 
     private static GraphParity WithDefaults(string[] nuke, string tampDefaults, params string[] targets) => GraphParity.Compare(
@@ -1094,10 +1259,11 @@ public sealed class TargetGraphTests : IDisposable
         </Project>
         """;
 
-    private static NukeTargetGraph Extract(string source, string project = NukeProject, string? props = null, ProjectEvaluation? evaluated = null)
+    private static NukeTargetGraph Extract(string source, string project = NukeProject, string? props = null, ProjectEvaluation? evaluated = null, Dictionary<string, string>? parameters = null)
     {
         var files = new Dictionary<string, string>(StringComparer.Ordinal) { ["build/_build.csproj"] = project };
         if (props is not null) files["Directory.Build.props"] = props;
+        foreach (var (path, text) in parameters ?? []) files[path] = text;
         // Every build has an entry point; most sources here are not about it. On the same line, so the numbers stay.
         if (!source.Contains("Execute<", StringComparison.Ordinal))
             source = new Regex(@"class Build\b[^{]*\{", RegexOptions.None, TimeSpan.FromSeconds(5)).Replace(source, "$0 public static int Main() => Execute<Build>(x => x." + Regex.Match(source, @"Target (\w+) (=>|\{)", RegexOptions.None, TimeSpan.FromSeconds(5)).Groups[1].Value + ");", 1);

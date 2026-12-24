@@ -45,6 +45,7 @@ public sealed class McpMigrationToolsTests : IDisposable
         Assert.Empty(parity.GetProperty("caveats").EnumerateArray());
         Assert.Equal((7, 7), (parity.GetProperty("nukeTargets").GetInt32(), parity.GetProperty("tampTargets").GetInt32()));
         Assert.False(parity.TryGetProperty("reason", out _));
+        Assert.False(parity.TryGetProperty("nukeDefaultTargets", out _));
         // Tamp's graph is the catalog list_targets returns.
         Assert.Equal(["--list", "--all", "--format", "json"], Assert.Single(build.Calls));
     }
@@ -181,6 +182,24 @@ public sealed class McpMigrationToolsTests : IDisposable
         Assert.Equal("match-with-gaps", parity.GetProperty("status").GetString());
         Assert.Empty(parity.GetProperty("differences").EnumerateArray());
         Assert.Contains(caveat, Assert.Single(parity.GetProperty("caveats").EnumerateArray()).GetString(), StringComparison.Ordinal);
+    }
+
+    /// <summary>NUKE's own <c>--help</c> shows the other one, so the difference has to say where it comes from.</summary>
+    [Fact]
+    public void A_Default_Target_From_The_Parameters_File_Is_Named_With_The_File()
+    {
+        var build = Corpus("exact");
+        build.Catalog = """{"defaults":["Compile"],"targets":[{"name":"Compile"},{"name":"Pack"}]}""";
+        File.WriteAllText(Path.Combine(_root, "tamp-migration.json"),
+            """{"nukeGraph":{"targets":[{"name":"Compile","line":3},{"name":"Pack","line":4}],"defaultTargets":["Pack"],"defaultTargetsFrom":".nuke/parameters.json","gaps":[]}}""");
+
+        var parity = Parse(Tools(build).MigrationStatus()).GetProperty("parity");
+
+        Assert.Equal(["Pack default-missing-in-tamp", "Compile default-extra-in-tamp"],
+            parity.GetProperty("differences").EnumerateArray().Select(d => $"{d.GetProperty("target").GetString()} {d.GetProperty("kind").GetString()}"));
+        Assert.Empty(parity.GetProperty("caveats").EnumerateArray());
+        Assert.Equal(["Pack"], parity.GetProperty("nukeDefaultTargets").EnumerateArray().Select(t => t.GetString()));
+        Assert.Equal(".nuke/parameters.json", parity.GetProperty("nukeDefaultTargetsFrom").GetString());
     }
 
     [Theory]
@@ -480,7 +499,7 @@ public sealed class McpMigrationToolsTests : IDisposable
 
         // --dry-run: the tool compiles the build as it stands and rewrites no source file.
         Assert.Equal(
-            ["nuke", "--dry-run", "--verify", "--verify-timeout", "300", "--root", _root, "--build-dir", "build"],
+            ["nuke", "--dry-run", "--verify", "--verify-timeout", "300", "--root", PhysicalPath.Of(_root), "--build-dir", "build"],
             Assert.Single(migrate.Calls));
         // The compile's own limit, plus room to fetch the tool and write the report.
         Assert.Equal(TimeSpan.FromSeconds(420), migrate.Timeout);
@@ -833,7 +852,7 @@ public sealed class McpMigrationToolsTests : IDisposable
     {
         var where = MigrationWorkspace.For(Path.Combine(_root, project.Replace('/', Path.DirectorySeparatorChar)));
 
-        Assert.Equal(_root, where.Root);
+        Assert.Equal(PhysicalPath.Of(_root), where.Root);
         Assert.Equal(buildDirectory, where.BuildDirectory);
     }
 

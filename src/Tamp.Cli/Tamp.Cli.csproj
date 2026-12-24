@@ -54,6 +54,7 @@
     <Compile Include="..\Tamp.Migrate\Verify\VerifyReport.cs" Link="Migrate\VerifyReport.cs" />
     <Compile Include="..\Tamp.Migrate\Verify\BuildInputs.cs" Link="Migrate\BuildInputs.cs" />
     <Compile Include="..\Tamp.Migrate\Verify\NukeReferences.cs" Link="Migrate\NukeReferences.cs" />
+    <Compile Include="..\Tamp.Migrate\Verify\PhysicalPath.cs" Link="Migrate\PhysicalPath.cs" />
     <Compile Include="..\Tamp.Migrate\Verify\SafeOutput.cs" Link="Migrate\SafeOutput.cs" />
     <Compile Include="..\Tamp.Migrate\Report\ReportFile.cs" Link="Migrate\ReportFile.cs" />
     <Compile Include="..\Tamp.Migrate\Report\TargetGraph.cs" Link="Migrate\TargetGraph.cs" />

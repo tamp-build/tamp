@@ -245,8 +245,10 @@ start it unless both hold:
 A NUKE build would ignore Tamp's arguments and run its default target. On a refusal nothing is run and the reason is
 returned: `{"error": "_build.csproj could not be shown to be a Tamp build, so it was not run: …"}` (from `run_target`,
 exit code `-1` with the reason in `stderr`; from `migration_status`, parity `unavailable`). If your `Main` does more than
-`Execute<Build>(args)`, move the rest into the build. A project with several target frameworks is refused too. Of compile
-errors these tools name the id and the place only; `compile_diagnostics` or `dotnet build` shows the messages.
+`Execute<Build>(args)`, move the rest into the build. A project with several target frameworks is refused too. On Linux
+and macOS so is one that is, or references, a project reached through a symbolic link inside the repository: a restore
+leaves out what such a project references. Of compile errors these tools name the id and the place only;
+`compile_diagnostics` or `dotnet build` shows the messages.
 
 The check does not look at .NET startup hooks, at initializers of referenced assemblies, or at anything from
 `Execute<T>` on, the build class's constructor included.
@@ -318,8 +320,8 @@ fixed sentence for well-known NuGet, MSBuild and SDK errors; for a NuGet error a
 own text, addresses and paths are not returned. Run `dotnet build` yourself to read the rest. `tamp-migration.json` and
 `.md` hold the same.
 
-What that rule does not cover: a compiler message quotes names from the source, so a secret written there as a name can
-appear. An analyzer or generator that reports under one of those ids is taken for the compiler. A source file that an
+What that rule does not cover: compiler text quotes names, constant values and `[Obsolete]` texts, including ones declared
+in generated or referenced code, so a secret in one can appear. An analyzer or generator that reports under one of those ids is taken for the compiler. A source file that an
 earlier build wrote into the repository counts as source, and `#line` can place an error in one. An error id is shown when
 it is 2 to 10 capital letters and up to 6 digits, whoever chose it.
 
@@ -361,8 +363,9 @@ Argument: `maxMarkers` (default 100).
   `.editorconfig` and `.globalconfig` in every directory above it up to the filesystem root (so another machine can read
   `stale`). When the compile read any other file (a linked source, an import from elsewhere, another project), the result is
   `unknown` and `note` names some of them. It does not see the installed SDK, restored packages, user-level configuration,
-  environment variables, or a file outside the build directory that only a target reads. `compile_diagnostics` is the
-  authority: run it again before relying on a result for anything that matters, such as calling the migration done.
+  environment variables, a file outside the build directory that only a target reads, or one outside it that did not exist
+  when the result was taken. `compile_diagnostics` is the authority: run it again before relying on a result for anything
+  that matters, such as calling the migration done.
 - `parity.status` compares the NUKE graph recorded in the report at migration time with Tamp's graph now:
   - `match`: no difference was found between NUKE's graph, as read from the files MSBuild says are compiled, and Tamp's,
     and nothing unrecognised was met. **It is not proof that the builds are equivalent.** The ground truth is NUKE's own
@@ -373,8 +376,14 @@ Argument: `maxMarkers` (default 100).
   `default-extra-in-tamp` (what runs when no target is named). An edge is `dependsOn`, `after` or `triggers`. Restating an
   edge on its other end is not a difference: `A.Before(B)` is `B.After(A)`. A default target that was added only to depend
   on NUKE's defaults is a caveat, not a difference.
+- `parity.nukeDefaultTargets` and `nukeDefaultTargetsFrom` appear only when `.nuke/parameters.json` sets `Target`. NUKE runs
+  those targets when none is named, whatever `Execute<Build>(…)` says, and its `--help` does not show it. Runs with a
+  profile (`parameters.<profile>.json`) are not compared; a profile that sets `Target` is a caveat.
+- The recorded graph is that of the class the source gives to `Execute<T>`. A target that is `static`, or `private` in a base
+  class, is not in it: NUKE does not run those.
 - `parity.caveats` lists what was met in the NUKE source or build project and not recognised. Examples are a component
-  from a package, a base type that could be another one than the source's, a call on a target that is not NUKE's own, any
+  from a package, a base type that could be another one than the source's, a partial build class whose project references
+  another project or a package (either can generate a part of it), no single `Execute<T>` for a class of the source, a call on a target that is not NUKE's own, any
   `#if`, syntax the tool can't read, a file that is compiled and was not read, a `Try*` edge Tamp does not have. A report
   from a version that did not record this has a caveat too. **Something lost there is not detected**, so check each by hand.
 - What `match` does not cover: an extension method in a package with the name of one of NUKE's own calls, code that changes

@@ -134,9 +134,14 @@ public sealed class NukeMigrator
             ChangedFiles = changed.Concat(generated.Select(g => g.Path)).ToList(),
             Sites = ordered,
             CarriedMarkers = carried.OrderBy(c => c.File, StringComparer.Ordinal).ThenBy(c => c.Line).ThenBy(c => c.RuleId, StringComparer.Ordinal).ToList(),
-            NukeGraph = TargetGraphExtractor.Extract(build.Declarations, ProjectFiles(repositoryFiles, readFile), Evaluate),
+            NukeGraph = TargetGraphExtractor.Extract(build.Declarations, ProjectFiles(repositoryFiles, readFile), ParametersFiles(repositoryFiles, readFile), Evaluate),
         }) { Deleted = deleted, Warnings = warnings };
     }
+
+    // Where NUKE reads parameter values from, the targets to run among them.
+    private static List<(string Path, string Text)> ParametersFiles(IEnumerable<string>? repositoryFiles, Func<string, string?>? readFile) =>
+        (repositoryFiles ?? []).Select(f => f.Replace('\\', '/')).Where(f => f.StartsWith(".nuke/parameters.", StringComparison.Ordinal) && f.EndsWith(".json", StringComparison.Ordinal))
+            .Order(StringComparer.Ordinal).Select(f => (Path: f, Text: readFile?.Invoke(f))).Where(f => f.Text is not null).Select(f => (f.Path, f.Text!)).ToList();
 
     // The build project, and what MSBuild adds to it from its directory up to the root.
     private List<(string Path, string Text)> ProjectFiles(IEnumerable<string>? repositoryFiles, Func<string, string?>? readFile)

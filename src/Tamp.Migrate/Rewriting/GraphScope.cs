@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Xml;
 using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
@@ -57,6 +58,7 @@ internal sealed class GraphScope
     private readonly Dictionary<INamedTypeSymbol, List<BaseTypeDeclarationSyntax>> _types = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<string, int> _names;
     private readonly HashSet<string> _aliases = [];
+    private readonly List<(InvocationExpressionSyntax Call, TypeSyntax For, INamedTypeSymbol? Build)> _runs = [];
     private readonly SortedSet<string> _gaps = new(StringComparer.Ordinal);
     private readonly SortedSet<string> _external = new(StringComparer.Ordinal);
 
@@ -82,14 +84,19 @@ internal sealed class GraphScope
         BuildClasses = Closure();
         if (BuildClasses.Count == 0) return;
 
-        InBuild = BuildClasses.Concat(BuildClasses.SelectMany(Ancestors)).ToHashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
+        _runs = Runs(roots);
+        Executed = _runs.Select(r => r.Build).OfType<INamedTypeSymbol>().Distinct<INamedTypeSymbol>(SymbolEqualityComparer.Default).ToList() is [var only] ? only : null;
+        IReadOnlyCollection<INamedTypeSymbol> built = Executed is null ? BuildClasses : [Executed];
+        InBuild = built.Concat(built.SelectMany(Ancestors)).ToHashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
         foreach (var root in roots) ReadDirectives(root);
         foreach (var root in roots) ReadSyntaxErrors(root);
         foreach (var type in InBuild) ReadType(type);
         var leaves = BuildClasses.Where(c => !BuildClasses.Any(other => Derives(other, c))).Select(c => c.Name).Order(StringComparer.Ordinal).ToList();
-        if (leaves.Count > 1)
-            _gaps.Add($"The source has more than one build class ({string.Join(", ", leaves)}), and which one NUKE ran was not determined.");
-        DefaultTargets = ReadDefaults(roots);
+        if (Executed is null)
+            _gaps.Add($"Which build class NUKE ran, and so its default target, was not determined: {WhyNotOne()}."
+                + (leaves.Count > 1 ? $" The source has more than one build class ({string.Join(", ", leaves)}), and they were read as one." : ""));
+        else if (Executed.ContainingType is not null || _names[Executed.Name] > 1)
+            _gaps.Add($"NUKE ran {Executed.Name}, which was taken for the class of that name in the source; {(Executed.ContainingType is null ? "the source has more than one type of that name" : "it is nested in another type")}.");
     }
 
     public IReadOnlyList<BaseTypeDeclarationSyntax> Types { get; }
@@ -97,17 +104,36 @@ internal sealed class GraphScope
     /// <summary>Classes that are NUKE builds: they derive from its <c>NukeBuild</c>, directly or through classes in the source.</summary>
     public IReadOnlySet<INamedTypeSymbol> BuildClasses { get; }
 
-    /// <summary>The types a build class is made of. A target on an interface nothing implements is not in NUKE's graph.</summary>
-    public IReadOnlySet<INamedTypeSymbol> InBuild { get; } = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
+    /// <summary>The class NUKE runs: the type argument of the source's call of <c>Execute&lt;T&gt;</c>. Null when that is not one class of the source.</summary>
+    public INamedTypeSymbol? Executed { get; }
 
-    /// <summary>What NUKE runs when no target is named: the targets given to <c>Execute&lt;T&gt;</c>. Null when that could not be read.</summary>
-    public IReadOnlyList<string>? DefaultTargets { get; }
+    /// <summary>
+    /// <see cref="Executed"/> and the types it is made of. Not a class that derives from it, or an interface it does not
+    /// implement: NUKE never sees those. Every build class when it is not known which one NUKE runs.
+    /// </summary>
+    public IReadOnlySet<INamedTypeSymbol> InBuild { get; } = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
 
     /// <summary>Base-list entries that are not declared in the source, on any of <see cref="InBuild"/>.</summary>
     public IReadOnlyCollection<string> External => _external;
 
     /// <summary>What else could not be established, as sentences.</summary>
     public IReadOnlyCollection<string> Gaps => _gaps;
+
+    public void AddGap(string gap) => _gaps.Add(gap);
+
+    /// <summary>
+    /// Whether NUKE takes the property for a target, as measured on 9.0.4 (<c>--help</c>): not a static one, and not one
+    /// that is private in a base class. Every other accessibility counts, and on an interface all of them do.
+    /// </summary>
+    public bool IsListed(PropertyDeclarationSyntax property, INamedTypeSymbol type)
+    {
+        if (property.Modifiers.Any(SyntaxKind.StaticKeyword)) return false;
+        if (type.TypeKind == TypeKind.Interface || property.ExplicitInterfaceSpecifier is not null || AccessibilityOf(property) != Accessibility.Private) return true;
+        return Executed is null ? !BuildClasses.Any(c => Derives(c, type)) : Same(type, Executed);
+    }
+
+    public Accessibility AccessibilityOf(PropertyDeclarationSyntax property) =>
+        _compilation.GetSemanticModel(property.SyntaxTree).GetDeclaredSymbol(property)?.DeclaredAccessibility ?? Accessibility.NotApplicable;
 
     public INamedTypeSymbol? Declared(BaseTypeDeclarationSyntax type) => _compilation.GetSemanticModel(type.SyntaxTree).GetDeclaredSymbol(type) as INamedTypeSymbol;
 
@@ -185,6 +211,15 @@ internal sealed class GraphScope
         if (!InBuild.SelectMany(t => _types[t]).Any(t => t.Modifiers.Any(SyntaxKind.PartialKeyword))) return;
         foreach (var package in files.SelectMany(f => NukeReferences.PackagesIn(f.Text)).Where(p => !NukeReferences.IsNuke(p)).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.Ordinal))
             _gaps.Add($"The build class is partial and the build references {package}, which could generate another part of it.");
+        // A project can be a generator (OutputItemType="Analyzer"), or hand on the ones of its packages.
+        foreach (var (path, _) in files.Where(f => ReferencesProject(f.Text)))
+            _gaps.Add($"The build class is partial and {path} references a project, which could generate another part of it.");
+    }
+
+    private static bool ReferencesProject(string text)
+    {
+        try { return XDocument.Parse(text).Descendants().Any(e => e.Name.LocalName == "ProjectReference"); }
+        catch (XmlException) { return false; } // a gap of its own
     }
 
     private HashSet<INamedTypeSymbol> Ancestors(INamedTypeSymbol type)
@@ -277,18 +312,86 @@ internal sealed class GraphScope
                 _gaps.Add($"{type.Name}.{p.Identifier.ValueText} is declared as {p.Type}, and whether that is a target was not determined.");
     }
 
-    // The one `Execute<Build>(x => x.Compile, …)` of the source.
-    private List<string>? ReadDefaults(List<SyntaxNode> roots)
+    // Every call that could be NUKE's `Execute<Build>(x => x.Compile, …)`, and the class of the source it is for (null when
+    // it is for something else). Not one for a type that can't be a build: `int`, or a type of the source with nothing unknown
+    // above it.
+    private List<(InvocationExpressionSyntax Call, TypeSyntax For, INamedTypeSymbol? Build)> Runs(List<SyntaxNode> roots)
     {
-        var calls = roots.SelectMany(r => r.DescendantNodes().OfType<InvocationExpressionSyntax>()).Where(i =>
-            (i.Expression is MemberAccessExpressionSyntax member ? member.Name : i.Expression) is GenericNameSyntax { Identifier.ValueText: "Execute", TypeArgumentList.Arguments: [var build] }
-            && Found(build) is { } type && BuildClasses.Contains(type)).ToList();
-        var names = calls.Count != 1 ? [null]
-            : calls[0].ArgumentList.Arguments.Select(a => a.Expression is LambdaExpressionSyntax lambda ? DefaultTarget.Read(lambda).Name?.TrimStart('@') : null).ToList();
-        if (names.All(n => n is not null)) return names.OfType<string>().Distinct(StringComparer.Ordinal).ToList();
-        _gaps.Add("NUKE's default target was not determined: "
-            + (calls.Count == 1 ? $"it is given as {calls[0].ArgumentList}." : $"the source has {(calls.Count == 0 ? "no call" : "several calls")} of Execute<T> for the build class."));
-        return null;
+        var runs = new List<(InvocationExpressionSyntax, TypeSyntax, INamedTypeSymbol?)>();
+        foreach (var call in roots.SelectMany(r => r.DescendantNodes().OfType<InvocationExpressionSyntax>()))
+        {
+            if ((call.Expression is MemberAccessExpressionSyntax member ? member.Name : call.Expression) is not GenericNameSyntax { Identifier.ValueText: "Execute", TypeArgumentList.Arguments: [var type] }
+                || type is PredefinedTypeSyntax) continue;
+            var found = Found(type);
+            if (found is not null && !BuildClasses.Contains(found) && !Ancestors(found).Append(found).SelectMany(Bases).Any(b => Local(b) is null)) continue;
+            runs.Add((call, type, found is { TypeKind: TypeKind.Class } ? found : null));
+        }
+        return runs;
+    }
+
+    private string WhyNotOne() => _runs.Count switch
+    {
+        0 => "the source has no call of Execute<T> for a build class",
+        1 => $"Execute<T> is called for {_runs[0].For}, which is not a class of the source",
+        _ => "the source has several calls of Execute<T>",
+    };
+
+    private const string ParametersFile = ".nuke/parameters.json";
+
+    /// <summary>
+    /// What NUKE runs when no target is named: the <c>Target</c> of <c>.nuke/parameters.json</c>, or else the targets given
+    /// to <c>Execute&lt;T&gt;</c>. Names is null when that could not be read, and then there is a gap that says so.
+    /// </summary>
+    /// <param name="files">The files in <c>.nuke</c>: path and text.</param>
+    /// <param name="listed">The targets NUKE has.</param>
+    public (IReadOnlyList<string>? Names, string? From) ReadDefaults(IReadOnlyList<(string Path, string Text)> files, IReadOnlyList<string> listed)
+    {
+        // NUKE reads parameters.<name>.json only in a run with that profile.
+        foreach (var (path, text) in files.Where(f => f.Path != ParametersFile && f.Path.StartsWith(".nuke/parameters.", StringComparison.Ordinal) && f.Path.EndsWith(".json", StringComparison.Ordinal)))
+            if (!Targets(text, out var other) || other is not null)
+                _gaps.Add($"{path} {(other is null ? "could not be read, so it is not known whether it sets" : "sets")} the targets NUKE runs with that profile. Runs with a profile were not compared.");
+
+        if (files.FirstOrDefault(f => f.Path == ParametersFile).Text is { } parameters)
+        {
+            if (!Targets(parameters, out var set))
+            {
+                _gaps.Add($"NUKE's default target was not determined: what {ParametersFile} says about it could not be read.");
+                return (null, null);
+            }
+            if (set is not null)
+            {
+                // NUKE compares these without case, and does not start when it has no such target.
+                var names = set.Select(n => listed.FirstOrDefault(t => t.Equals(n, StringComparison.OrdinalIgnoreCase)) ?? n).Distinct(StringComparer.Ordinal).ToList();
+                if (names.Where(n => !listed.Contains(n, StringComparer.Ordinal)).ToList() is { Count: > 0 } unknown)
+                    _gaps.Add($"{ParametersFile} has NUKE run {string.Join(", ", unknown)}, which was not found in the source.");
+                return (names, ParametersFile);
+            }
+        }
+        if (Executed is null) return (null, null); // the gap for that says so
+        var given = _runs is [var run]
+            ? run.Call.ArgumentList.Arguments.Select(a => a.Expression is LambdaExpressionSyntax lambda ? DefaultTarget.Read(lambda).Name?.TrimStart('@') : null).ToList()
+            : [null];
+        if (given.All(n => n is not null)) return (given.OfType<string>().Distinct(StringComparer.Ordinal).ToList(), null);
+        _gaps.Add($"NUKE's default target was not determined: {(_runs.Count == 1 ? $"it is given as {_runs[0].Call.ArgumentList}" : WhyNotOne())}.");
+        return (null, null);
+    }
+
+    // The `Target` of a parameters file; null when it sets none. False when this is not a file NUKE starts with, or not one
+    // read here. NUKE takes a list only, and the name as it is written here.
+    private static bool Targets(string text, out IReadOnlyList<string>? targets)
+    {
+        targets = null;
+        try
+        {
+            using var document = JsonDocument.Parse(text, new JsonDocumentOptions { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip });
+            if (document.RootElement.ValueKind != JsonValueKind.Object) return false;
+            if (!document.RootElement.TryGetProperty("Target", out var target) || target.ValueKind == JsonValueKind.Null) return true;
+            if (target.ValueKind == JsonValueKind.String) return target.GetString()!.Length == 0;
+            if (target.ValueKind != JsonValueKind.Array || target.GetArrayLength() == 0 || target.EnumerateArray().Any(t => t.ValueKind != JsonValueKind.String)) return false;
+            targets = target.EnumerateArray().Select(t => t.GetString()!).ToList();
+            return true;
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException) { return false; }
     }
 
     // Syntax newer than this parser (an extension block, say) is an error to it, and what is in it is not read.

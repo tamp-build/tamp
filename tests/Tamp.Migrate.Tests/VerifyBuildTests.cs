@@ -30,8 +30,8 @@ public sealed class VerifyBuildTests : IDisposable
     {
         try
         {
-            var link = Path.Combine(_temp, "link");
-            if (Directory.Exists(link)) Directory.Delete(link); // the link, not what it leads to
+            foreach (var link in new[] { Path.Combine(_temp, "link"), Path.Combine(_temp, "real", "Shared") }.Where(l => new DirectoryInfo(l).LinkTarget is not null))
+                Directory.Delete(link); // the link, not what it leads to
             Directory.Delete(_temp, recursive: true);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* the OS temp directory */ }
@@ -208,8 +208,45 @@ public sealed class VerifyBuildTests : IDisposable
     /// The build project names nothing of NUKE's: <c>Directory.Build.props</c> gives it another project, and that one
     /// is where it comes from. A project stands in for the package, so the real restore needs no network.
     /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)] // the repository reached through a link, as every one in macOS's temp directory is
+    public void A_Nuke_Reference_Behind_A_Props_File_And_Another_Project_Is_Found_And_Nothing_Is_Compiled(bool linked)
+    {
+        var real = NukeBehindAnotherProject();
+        var root = linked ? DirectoryLink.Create(Path.Combine(_temp, "link"), real) : real;
+        var scratch = Directory.CreateDirectory(Path.Combine(_temp, "scratch")).FullName;
+
+        var exit = Program.Run(["nuke", "--root", root, "--dry-run", "--verify"], new DotnetBuildCompiler(scratch));
+
+        var verify = VerifyReport.Read(File.ReadAllText(Path.Combine(real, "tamp-migration.json")))!;
+        Assert.Contains("Nuke.Components", Assert.Single(verify.BuildErrors), StringComparison.Ordinal);
+        Assert.Equal((VerifyStatus.NotCompiled, MigrateExitCodes.NotVerified), (verify.Status, exit));
+        Assert.False(Directory.Exists(Path.Combine(real, "build", "bin")));
+    }
+
+    /// <summary>
+    /// A link further down can't be resolved for NuGet. On Windows it loses nothing; elsewhere the restore succeeds without
+    /// NUKE in it, and the build is not compiled because that can't be told.
+    /// </summary>
     [Fact]
-    public void A_Nuke_Reference_Behind_A_Props_File_And_Another_Project_Is_Found_And_Nothing_Is_Compiled()
+    public void A_Nuke_Reference_Behind_A_Linked_Project_Is_Not_Compiled_Either()
+    {
+        var real = PhysicalPath.Of(NukeBehindAnotherProject());
+        var elsewhere = Path.Combine(_temp, "elsewhere");
+        Directory.Move(Path.Combine(real, "Shared"), elsewhere);
+        DirectoryLink.Create(Path.Combine(real, "Shared"), elsewhere);
+        var scratch = Directory.CreateDirectory(Path.Combine(_temp, "scratch")).FullName;
+
+        var result = new DotnetBuildCompiler(scratch).Compile(Path.Combine(real, "build", "_build.csproj"), TimeSpan.FromMinutes(10));
+
+        Assert.False(result.Succeeded);
+        Assert.False(Directory.Exists(Path.Combine(real, "build", "bin")));
+        if (OperatingSystem.IsWindows()) Assert.Equal("Nuke.Components", result.NukePackage);
+        else Assert.Contains("Shared.csproj is reached through a symbolic link", Assert.Single(result.BuildErrors), StringComparison.Ordinal);
+    }
+
+    private string NukeBehindAnotherProject()
     {
         var real = Repository(Fixed);
         foreach (var name in new[] { "Shared", "Nuke.Components" })
@@ -220,13 +257,7 @@ public sealed class VerifyBuildTests : IDisposable
         }
         File.WriteAllText(Path.Combine(real, "build", "Directory.Build.props"),
             "<Project><ItemGroup><ProjectReference Include=\"../Shared/Shared.csproj\" /></ItemGroup></Project>\n");
-        var scratch = Directory.CreateDirectory(Path.Combine(_temp, "scratch")).FullName;
-
-        var result = new DotnetBuildCompiler(scratch).Compile(Path.Combine(real, "build", "_build.csproj"), TimeSpan.FromMinutes(10));
-
-        Assert.Equal("Nuke.Components", result.NukePackage);
-        Assert.False(result.Succeeded);
-        Assert.False(Directory.Exists(Path.Combine(real, "build", "bin")));
+        return real;
     }
 
     /// <summary>What a task prints, however it is dressed, is not in the report; which error it was and where, is.</summary>
@@ -309,7 +340,13 @@ public sealed class VerifyBuildTests : IDisposable
         foreach (var file in new[] { "build/Build.cs", "build/parts/bin/Nested.cs", "build/obj/Old.cs", "user/User.cs", "redirected/Redirected.cs", "../outside/Outside.cs", "other/Not.cs" })
             File_(file, "");
 
-        var answer = ProjectEvaluation.Of(root, Path.Combine(root, "build", "_build.csproj"));
+        // Still running after no time at all, so what is waited for is said, once; not after the whole limit.
+        using var said = new StringWriter();
+        var answer = ProjectEvaluation.Of(root, Path.Combine(root, "build", "_build.csproj"), TimeSpan.Zero, said);
+        Assert.Equal("tamp-migrate: waiting for `dotnet msbuild` to say which files _build.csproj compiles (it is stopped after 2 minutes, and the run goes on without the answer).", said.ToString().TrimEnd());
+        using var nothing = new StringWriter();
+        Assert.Null(ProjectEvaluation.Of(root, Path.Combine(root, "build", "_build.csproj"), TimeSpan.FromMinutes(2), nothing).Problem);
+        Assert.Empty(nothing.ToString());
 
         Assert.Null(answer.Problem);
         Assert.Equal(["(outside the repository)", "build/Build.cs", "build/parts/bin/Nested.cs", "redirected/Redirected.cs", "user/User.cs"], answer.Compiled.Order(StringComparer.Ordinal));

@@ -140,7 +140,7 @@ public sealed class McpServerSmokeTests
                 Assert.True(document.RootElement.GetProperty("unflaggedOnly").GetBoolean());
             }
             var asked = Assert.Single(migrate.Calls);
-            Assert.Equal(["nuke", "--dry-run", "--verify", "--verify-timeout", "45", "--root", repository, "--build-dir", "build"], asked);
+            Assert.Equal(["nuke", "--dry-run", "--verify", "--verify-timeout", "45", "--root", Tamp.Migrate.Verify.PhysicalPath.Of(repository), "--build-dir", "build"], asked);
         }
         finally
         {

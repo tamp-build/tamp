@@ -63,7 +63,12 @@ internal sealed record NuGetMessage(string Code, string Level, string? Package)
 /// <param name="Names">Package and project names in the resolved graph.</param>
 /// <param name="Problem">Why it could not be resolved; null when it was.</param>
 /// <param name="Messages">What NuGet recorded of the restore.</param>
-internal sealed record ResolvedPackages(IReadOnlyList<string> Names, string? Problem = null, IReadOnlyList<NuGetMessage>? Messages = null)
+/// <param name="Linked">
+/// A project in the graph is reached through a symbolic link, so <paramref name="Names"/> may not be all. MSBuild changes to
+/// a project's directory, and Linux and macOS report that by its physical path: NuGet then finds the project's
+/// references under another path than the project, and leaves them out of the graph. The restore still succeeds.
+/// </param>
+internal sealed record ResolvedPackages(IReadOnlyList<string> Names, string? Problem = null, IReadOnlyList<NuGetMessage>? Messages = null, bool Linked = false)
 {
     /// <summary>The NUKE package in the graph, or null.</summary>
     public string? Nuke => Names.FirstOrDefault(NukeReferences.IsNuke);
@@ -83,7 +88,9 @@ internal sealed record ResolvedPackages(IReadOnlyList<string> Names, string? Pro
         catch (ArgumentException) { return null; }
     }
 
-    public static ResolvedPackages Read(string? assetsFile)
+    /// <param name="assetsFile">What <see cref="AssetsFile"/> gave.</param>
+    /// <param name="linksLoseReferences">Whether <see cref="Linked"/> applies: everywhere but on Windows, where a directory keeps the path it was given.</param>
+    public static ResolvedPackages Read(string? assetsFile, bool? linksLoseReferences = null)
     {
         if (string.IsNullOrEmpty(assetsFile)) return Unknown("the build project has no package assets file");
         try
@@ -95,12 +102,26 @@ internal sealed record ResolvedPackages(IReadOnlyList<string> Names, string? Pro
                 : [];
             if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("libraries", out var libraries) || libraries.ValueKind != JsonValueKind.Object)
                 return new ResolvedPackages([], "the build project's package assets file has no list of packages", messages);
-            return new ResolvedPackages(libraries.EnumerateObject().Select(l => l.Name.Split('/')[0]).ToList(), Messages: messages);
+            var names = libraries.EnumerateObject().Select(l => l.Name.Split('/')[0]).ToList();
+            var linked = linksLoseReferences ?? !OperatingSystem.IsWindows() ? Projects(root, libraries).FirstOrDefault(PhysicalPath.IsLinked) : null;
+            return linked is null ? new ResolvedPackages(names, Messages: messages) : new ResolvedPackages(names,
+                $"{Path.GetFileName(linked)} is reached through a symbolic link, and a restore leaves out the projects that such a project references. Reference it by its real path",
+                messages, Linked: true);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or ArgumentException or NotSupportedException)
         {
             return Unknown("the build project's package assets file could not be read");
         }
+    }
+
+    // The project that was restored, and the ones in its graph (their paths are relative to it).
+    private static IEnumerable<string> Projects(JsonElement root, JsonElement libraries)
+    {
+        if (!root.TryGetProperty("project", out var project) || project.ValueKind != JsonValueKind.Object
+            || !project.TryGetProperty("restore", out var restore) || Text(restore, "projectPath") is not { Length: > 0 } path || !Path.IsPathFullyQualified(path)) return [];
+        var directory = Path.GetDirectoryName(path)!;
+        return libraries.EnumerateObject().Where(l => Text(l.Value, "type") == "project").Select(l => Text(l.Value, "path")).Where(p => p.Length > 0)
+            .Select(p => Path.GetFullPath(p, directory)).Prepend(path);
     }
 
     public static ResolvedPackages Unknown(string problem) => new([], problem);

@@ -2,6 +2,7 @@ using System.Text.Json;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Tamp.Cli.Mcp;
+using Tamp.Migrate.Verify;
 using Xunit;
 
 namespace Tamp.Cli.Tests;
@@ -80,6 +81,7 @@ public sealed class BuildGuardTests : IDisposable
     [InlineData("class Build : Tamp.TampBuild { static int Main(string[] a) { new G<Acme.Build.Item>(); return Execute<Build>(a); } } class G<T> { }", "of Acme.Build")]
     // The build's own code, reached only through a type argument, an array, or a body an interface brings.
     [InlineData("class Build : Tamp.TampBuild { static int Main(string[] a) { new Runner<S>().Do(); return Execute<Build>(a); } } interface IGo { void Go(); } struct S : IGo { public void Go() => Acme.Build.Launcher.Go(); } class Runner<T> where T : struct, IGo { public void Do() { T t = default; t.Go(); } }", "Launcher.Go of Acme.Build")]
+    [InlineData("class Build : Tamp.TampBuild { static int Main(string[] a) { Do<S>(); return Execute<Build>(a); } static void Do<T>() where T : struct, IGo { T t = default; t.Go(); } } interface IGo { void Go(); } struct S : IGo { public void Go() => Acme.Build.Launcher.Go(); }", "Launcher.Go of Acme.Build")]
     [InlineData("class Build : Tamp.TampBuild { static int Main(string[] a) { new System.Collections.Generic.List<S>(new S[2]).Sort(); return Execute<Build>(a); } } struct S : System.IComparable<S> { public int CompareTo(S o) { Acme.Build.Launcher.Go(); return 0; } }", "Launcher.Go of Acme.Build")]
     [InlineData("class Build : Tamp.TampBuild { static int Main(string[] a) { System.Array.Sort(new S[2]); return Execute<Build>(a); } } struct S : System.IComparable<S> { public int CompareTo(S o) { Acme.Build.Launcher.Go(); return 0; } }", "Launcher.Go of Acme.Build")]
     [InlineData("class Build : Tamp.TampBuild { static int Main(string[] a) { System.Array.Sort(new S[2]); return Execute<Build>(a); } } struct S : Acme.Build.ISortable<S> { }", "ISortable`1 of Acme.Build")]
@@ -180,6 +182,24 @@ public sealed class BuildGuardTests : IDisposable
         Assert.False(_build.WasRun);
     }
 
+    /// <summary>Through a link above the repository a restore loses references to other projects, NUKE's among them.</summary>
+    [Fact]
+    public void The_Build_Is_Compiled_And_Run_Where_It_Really_Is()
+    {
+        var real = PhysicalPath.Of(Directory.CreateDirectory(Path.Combine(_build.Directory, "real", "repo", "build")).FullName);
+        var link = Tamp.Migrate.Tests.DirectoryLink.Create(Path.Combine(_build.Directory, "link"), Path.Combine(_build.Directory, "real"));
+        try
+        {
+            _build.Compile(TampBuild, ["Tamp.Core"]);
+
+            Assert.Equal(0, _build.InvokerFor(Path.Combine(link, "repo", "build", "_build.csproj")).Run(["--list"]).ExitCode);
+
+            Assert.Equal(["build", "run"], _build.Calls.Select(c => c[0]));
+            Assert.All(_build.Calls, c => Assert.Contains(Path.Combine(real, "_build.csproj"), c, StringComparer.OrdinalIgnoreCase));
+        }
+        finally { Directory.Delete(link); }
+    }
+
     /// <summary>It compiles: "does not compile" would send an agent looking for an error that isn't there.</summary>
     [Fact]
     public void A_Project_With_Several_Target_Frameworks_Is_Told_Apart_From_One_That_Does_Not_Compile()
@@ -217,7 +237,7 @@ public sealed class BuildGuardTests : IDisposable
         Assert.Equal((0, "ran", ""), _build.Invoker().Run(["Pack"]));
 
         Assert.Equal(["build", "run"], _build.Calls.Select(c => c[0]));
-        Assert.Equal(["run", "--no-build", "--no-launch-profile", "--project", _build.Project, "--", "Pack"], _build.Calls[1]);
+        Assert.Equal(["run", "--no-build", "--no-launch-profile", "--project", PhysicalPath.Of(_build.Project), "--", "Pack"], _build.Calls[1]);
     }
 }
 
@@ -294,7 +314,9 @@ internal sealed class GuardedBuild : IDisposable
         return new MigrateRun(1, JsonSerializer.Serialize(new { Properties = _properties }), stderr);
     });
 
-    private BuildProjectInvoker Invoker(Dictionary<string, string> properties, Func<string, string>? answer) => new(Project, (_, arguments, limit) =>
+    public BuildProjectInvoker InvokerFor(string project) => Invoker(_properties, null, project);
+
+    private BuildProjectInvoker Invoker(Dictionary<string, string> properties, Func<string, string>? answer, string? project = null) => new(project ?? Project, (_, arguments, limit) =>
     {
         Calls.Add(arguments);
         Limits.Add(limit);

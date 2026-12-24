@@ -61,10 +61,13 @@ internal sealed record NukeTargetGraph
     public IReadOnlyList<NukeTarget> Targets { get; init; } = [];
 
     /// <summary>
-    /// The targets NUKE ran when none was named (<c>Execute&lt;Build&gt;(x =&gt; x.Compile)</c>). Null when that was not read;
-    /// <see cref="Gaps"/> says why.
+    /// The targets NUKE ran when none was named (<c>Execute&lt;Build&gt;(x =&gt; x.Compile)</c>, or the parameters file). Null when
+    /// that was not read; <see cref="Gaps"/> says why.
     /// </summary>
     public IReadOnlyList<string>? DefaultTargets { get; init; }
+
+    /// <summary>The file that set them, <c>.nuke/parameters.json</c>. Null when they are the ones given to <c>Execute&lt;T&gt;</c>.</summary>
+    public string? DefaultTargetsFrom { get; init; }
 
     /// <summary>
     /// Base-list entries of the build class that are declared outside the build's own source (NUKE components
@@ -113,6 +116,7 @@ internal sealed record NukeTargetGraph
                         Unresolved = Json.Names(t, "unresolved"),
                     }).ToList(),
                 DefaultTargets = g.TryGetProperty("defaultTargets", out _) ? Json.Names(g, "defaultTargets") : null,
+                DefaultTargetsFrom = Json.Text(g, "defaultTargetsFrom"),
                 InheritedFrom = Json.Names(g, "inheritedFrom"),
                 Gaps = Json.Names(g, "gaps").Concat(Whole(g) ? [] : [NotWhole]).ToList(),
             };
@@ -131,6 +135,7 @@ internal sealed record NukeTargetGraph
         {
             "targets" => true,
             "gaps" or "inheritedFrom" or "defaultTargets" => IsNames(p.Value),
+            "defaultTargetsFrom" => p.Value.ValueKind == JsonValueKind.String,
             _ => false,
         })
         && targets.EnumerateArray().All(t => Json.Text(t, "name") is { Length: > 0 } && t.EnumerateObject().All(p =>

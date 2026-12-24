@@ -111,6 +111,7 @@ internal sealed class DotnetBuildCompiler(string? scratchRoot = null) : IBuildCo
             var packages = ResolvedPackages.Read(ResolvedPackages.AssetsFile(resolved.StandardOutput, projectDirectory));
             if (packages.Nuke is { } nuke)
                 return new CompileResult { Succeeded = false, Complete = false, NukePackage = nuke };
+            if (packages.Linked) return NotBuilt($"It can't be told whether this is still a NUKE build, so it was not compiled: {packages.Problem}.");
 
             // The property that imports the targets file is global, so it replaces the repository's own value
             // of it. Read that first, and import it from the targets file.
@@ -304,8 +305,8 @@ internal sealed class DotnetBuildCompiler(string? scratchRoot = null) : IBuildCo
 
     // One dotnet process, run to its end or to the deadline. On the deadline the whole process tree goes:
     // MSBuild's worker nodes and the compiler are children, and would otherwise keep running (and keep this
-    // process's pipes open).
-    internal static Finished Run(string dotnet, IReadOnlyList<string> arguments, string workingDirectory, TimeSpan remaining)
+    // process's pipes open). `slow` is told once when it is still running after a while.
+    internal static Finished Run(string dotnet, IReadOnlyList<string> arguments, string workingDirectory, TimeSpan remaining, (TimeSpan After, Action Say)? slow = null)
     {
         if (remaining <= TimeSpan.Zero) return new Finished(-1, "", "", TimedOut: true);
         var psi = new ProcessStartInfo(dotnet)
@@ -324,6 +325,11 @@ internal sealed class DotnetBuildCompiler(string? scratchRoot = null) : IBuildCo
         process.StandardInput.Close();
         var stdout = process.StandardOutput.ReadToEndAsync();
         var stderr = process.StandardError.ReadToEndAsync();
+        if (slow is { } notice && notice.After < remaining && !process.WaitForExit(notice.After))
+        {
+            notice.Say();
+            remaining -= notice.After;
+        }
         if (!process.WaitForExit(remaining))
         {
             try { process.Kill(entireProcessTree: true); }
@@ -361,41 +367,6 @@ internal sealed class DotnetBuildCompiler(string? scratchRoot = null) : IBuildCo
             BuildErrors = failures.Count > 0 ? []
                 : [$"dotnet build exited {exitCode} with no compiler error in its log and no error with an id in its output. Run `dotnet build` on the build project to see what it prints."],
         };
-    }
-}
-
-/// <summary>A path with every symbolic link in it resolved: the path the operating system reports back.</summary>
-internal static class PhysicalPath
-{
-    /// <summary>
-    /// The compiler reports files by their physical path, so a repository reached through a link
-    /// (<c>/tmp/link/repo</c>, or macOS's <c>/var</c>, which is <c>/private/var</c>) has to be named the same way
-    /// here or no error would be found in the build's files. A path that can't be resolved is returned as given.
-    /// </summary>
-    public static string Of(string path) => Of(Path.GetFullPath(path), hops: 0);
-
-    private static string Of(string full, int hops)
-    {
-        try
-        {
-            var root = Path.GetPathRoot(full) ?? "";
-            var current = root;
-            var parts = full[root.Length..].Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries);
-            for (var i = 0; i < parts.Length; i++)
-            {
-                current = Path.Combine(current, parts[i]);
-                FileSystemInfo info = Directory.Exists(current) ? new DirectoryInfo(current) : new FileInfo(current);
-                if (info.LinkTarget is null) continue;
-                if (hops >= 40 || info.ResolveLinkTarget(returnFinalTarget: true) is not { } target) return full;
-                // The target can itself sit behind a link further up: resolve it, and what is left, from the top.
-                return Of(Path.Combine([target.FullName, .. parts[(i + 1)..]]), hops + 1);
-            }
-            return current.Length == 0 ? full : current;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
-        {
-            return full;
-        }
     }
 }
 
