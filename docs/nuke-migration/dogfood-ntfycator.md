@@ -46,7 +46,7 @@ As with NSwag, the total falls slowly and the unflagged count is the one that ma
 
 ### A second components build
 
-[kthompson/glob](https://github.com/kthompson/glob) at `719a859` (NUKE 8.1.4, 13 components) was rewritten and verified with the same tool but not finished: 25 / 18 / 47 / 3 sites, 61 errors, 55 under a marker, **6 unflagged**. (With 1.21.2 a hand count found 74 and 16.) Three are the `[CI] readonly GitHubActions` field, two are NUKE's `ForEach` collection extension, one is `GitHubActions.RepositoryOwner`. None is about components, but zero on NtfyCator is not zero everywhere.
+[kthompson/glob](https://github.com/kthompson/glob) at `719a859` (NUKE 8.1.4, 13 components) was rewritten and verified with the same tool but not finished: 25 / 18 / 47 / 3 sites, 61 errors, 55 under a marker, **6 unflagged**. (With 1.21.2 a hand count found 74 and 16.) Three are the `[CI] readonly GitHubActions` field, two are NUKE's `ForEach` collection extension, one is `GitHubActions.RepositoryOwner`. None is about components, but zero on NtfyCator is not zero everywhere. All six have a marker since [#235](https://github.com/tamp-build/tamp/issues/235): 24 / 18 / 52 / 3 sites, 61 errors, 61 under a marker, 0 unflagged.
 
 ## From markers to green
 

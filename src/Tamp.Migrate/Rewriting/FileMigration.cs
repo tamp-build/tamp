@@ -18,7 +18,7 @@ internal sealed partial class FileMigration
     private static readonly HashSet<string> BclReceivers = new(StringComparer.Ordinal)
     {
         "File", "Directory", "Path", "Console", "Array", "Enumerable", "Task", "Math", "Regex", "string", "String",
-        "Environment", "Process", "Buffer", "Interlocked", "Volatile", "Activator",
+        "Environment", "Process", "Buffer", "Parallel", "Interlocked", "Volatile", "Activator",
     };
 
     private readonly MigrationMapping _mapping;
@@ -30,10 +30,11 @@ internal sealed partial class FileMigration
     private readonly Dictionary<SyntaxNode, List<(int Position, string Line)>> _markers = [];
     private readonly string _eol;
 
-    // Every namespace this file imports, wherever the using sits, and the names its using aliases take: a
-    // `type` rule can be scoped to a namespace, and never speaks for a name the file gave another meaning.
+    // Every namespace this file imports, wherever the using sits (another file's `global using` and the project's
+    // <Using> items too), and the names using aliases take in it: a `type` rule can be scoped to a namespace, and
+    // never speaks for a name the file gave another meaning.
+    private readonly List<GlobalUsing> _usings;
     private readonly HashSet<string> _imports;
-    private readonly HashSet<string> _aliases;
     private readonly Dictionary<string, string> _aliasTargets = new(StringComparer.Ordinal);
 
     // Constraints a `type_constraint` rule removes, by the declaration that owns the clause (one edit each):
@@ -65,11 +66,12 @@ internal sealed partial class FileMigration
         var text = tree.GetText().ToString();
         _eol = text.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
         var usings = tree.GetRoot().DescendantNodes().OfType<UsingDirectiveSyntax>().ToList();
-        _imports = usings.Where(u => u.Alias is null && u.StaticKeyword == default && u.Name is not null)
-            .Select(u => Syntax.WithoutGlobal(u.Name!.ToString())).ToHashSet(StringComparer.Ordinal);
-        _aliases = usings.Where(u => u.Alias is not null).Select(u => u.Alias!.Name.Identifier.Text).ToHashSet(StringComparer.Ordinal);
-        foreach (var u in usings.Where(u => u.Alias is not null && u.Name is not null))
-            _aliasTargets[u.Alias!.Name.Identifier.Text] = Syntax.WithoutGlobal(u.Name!.ToString());
+        // The file's own usings and the ones that reach every file; the file's own alias is the nearer one.
+        _usings = usings.Where(u => u.Name is not null)
+            .Select(u => new GlobalUsing(Syntax.WithoutGlobal(u.Name!.ToString()), u.StaticKeyword != default, u.Alias?.Name.Identifier.Text))
+            .Concat(build.GlobalUsings).ToList();
+        _imports = _usings.Where(u => u is { Alias: null, Static: false }).Select(u => u.Name).ToHashSet(StringComparer.Ordinal);
+        foreach (var u in _usings.Where(u => u.Alias is not null)) _aliasTargets.TryAdd(u.Alias!, u.Name);
 
         foreach (var trivia in tree.GetRoot().DescendantTrivia())
         {
@@ -91,25 +93,22 @@ internal sealed partial class FileMigration
     /// </summary>
     public List<CarriedMarker> CarriedMarkers { get; } = [];
 
-    /// <summary><c>Main</c> methods that call NUKE's <c>Execute&lt;T&gt;(x =&gt; x.Target)</c>, with the default targets named.</summary>
-    public List<(MethodDeclarationSyntax Main, List<DefaultTarget> Defaults)> EntryPoints { get; } = [];
+    /// <summary>The <c>Main</c> methods whose <c>Execute&lt;T&gt;(x =&gt; x.Target)</c> calls can be converted.</summary>
+    public List<EntryPointCalls> EntryPoints { get; } = [];
 
     private CompilationUnitSyntax Root => (CompilationUnitSyntax)Tree.GetRoot();
 
     public void Analyse()
     {
-        // Usings sit on the compilation unit or on a namespace declaration, file-scoped or block (#211).
-        var usings = Syntax.UsingContainers(Root).SelectMany<SyntaxNode, UsingDirectiveSyntax>(c => Syntax.UsingsOf(c)).ToList();
-        var staticFamilies = usings
-            .Where(u => u.StaticKeyword != default && u.Name is not null)
-            .Select(u => _mapping.Tools.FirstOrDefault(t => u.Name!.ToString() == $"{t.NukeNamespace}.{t.NukeClass}"))
-            .Where(t => t is not null)
-            .Cast<ToolFamily>()
+        var usings = _usings.Where(u => u.Alias is null).ToList();
+        var staticFamilies = usings.Where(u => u.Static)
+            .Select(u => _mapping.Tools.FirstOrDefault(t => u.Name == $"{t.NukeNamespace}.{t.NukeClass}"))
+            .OfType<ToolFamily>()
+            .Distinct()
             .ToList();
         // Every family this file reaches, by `using static ..XyzTasks` or `using Nuke.Common.Tools.Xyz`.
         var families = staticFamilies
-            .Concat(usings.Where(u => u.StaticKeyword == default && u.Name is not null)
-                .SelectMany(u => _mapping.Tools.Where(t => t.NukeNamespace == u.Name!.ToString())))
+            .Concat(usings.Where(u => !u.Static).SelectMany(u => _mapping.Tools.Where(t => t.NukeNamespace == u.Name)))
             .Distinct()
             .ToList();
 
@@ -121,18 +120,19 @@ internal sealed partial class FileMigration
                 case SimpleBaseTypeSyntax b: BaseType(b); break;
                 case AttributeSyntax a: Attribute(a); break;
                 case InvocationExpressionSyntax i: Invocation(i, staticFamilies); break;
-                case IdentifierNameSyntax id: Identifier(id); TypeUse(id); SettingsType(id, families); break;
+                case IdentifierNameSyntax id: Identifier(id); TypeUse(id); SettingsType(id, families); AccessInFull(id); break;
                 case GenericNameSyntax g: GenericIdentifier(g); break;
-                case QualifiedNameSyntax q: QualifiedType(q); break;
+                case QualifiedNameSyntax q: QualifiedType(q); NameInFull(q); break;
                 case MemberAccessExpressionSyntax ma: Member(ma); break;
                 case MemberBindingExpressionSyntax mb: MemberBinding(mb); break;
                 case SubpatternSyntax sp: MemberPattern(sp); break;
-                case MethodDeclarationSyntax m: Method(m); MemberDeclaration(m, m.Identifier.Text); break;
-                case PropertyDeclarationSyntax p: MemberDeclaration(p, p.Identifier.Text); ConfigurationMember(p, p.Type); break;
+                case MethodDeclarationSyntax m: MemberDeclaration(m, m.Identifier.Text); break;
+                case PropertyDeclarationSyntax p: MemberDeclaration(p, p.Identifier.Text); ConfigurationMember(p, p.Type); RedeclaredTarget(p); break;
                 case FieldDeclarationSyntax f: ConfigurationMember(f, f.Declaration.Type); break;
                 case TypeConstraintSyntax c: TypeConstraint(c); break;
             }
         }
+        ExecuteCalls();
         ExecutesOrder();
         AnalyseComponents();
         DropSuperseded();
@@ -174,7 +174,7 @@ internal sealed partial class FileMigration
             }
             if (rule.RewriteKind == "handler") continue; // the components handlers: AnalyseComponents
             if (rule.RewriteKind == "rename")
-                Edit(b.Type, n => SyntaxFactory.IdentifierName(rule.RewriteTo!).WithTriviaFrom(n));
+                Edit(b.Type, n => SyntaxFactory.ParseTypeName(b.Type is QualifiedNameSyntax { Left: var left } ? $"{InTampNamespace(left)}.{rule.RewriteTo}" : rule.RewriteTo!).WithTriviaFrom(n));
             Site(b, rule, Outcome.Applied, null);
         }
     }
@@ -187,6 +187,14 @@ internal sealed partial class FileMigration
 
         // A [Parameter] next to [Secret] is consumed by the secret-field handler.
         if (name == "Parameter" && siblings.Contains("Secret")) return;
+
+        // A property only NUKE's attribute has. The rest of the attribute is still looked at, but not called applied.
+        var arguments = Rules("attribute").Where(r => r.Arguments.Count > 0 && r.Names.Contains(name) && r.Arguments.Any(x => Property(a, x) is not null)).ToList();
+        foreach (var rule in arguments)
+        {
+            if (rule.Handler == "generated-projects") GeneratedProjects(a, rule);
+            else Resolve(a, rule, rewritten: false);
+        }
 
         if (Rules("attribute").FirstOrDefault(r => r.Handler == "parameter-unbound" && r.Names.Contains(name)) is { } binding && ParameterUnbound(a, member, binding) is { } unbound)
         {
@@ -202,8 +210,9 @@ internal sealed partial class FileMigration
             return;
         }
 
-        foreach (var rule in Rules("attribute").Where(r => r.Names.Contains(name) && IsNukes(a, r, name)))
+        foreach (var rule in Rules("attribute").Where(r => r.Arguments.Count == 0 && r.Names.Contains(name) && IsNukes(a, r, name)))
         {
+            if (arguments.Count > 0 && rule.Tier == Tier.Auto) continue;
             switch (rule.RewriteKind, rule.Handler)
             {
                 case ("handler", "parameter-name" or "parameter-unbound"):
@@ -234,7 +243,7 @@ internal sealed partial class FileMigration
         {
             // `x?.Name(..)`: a rule that rewrites nothing can still say so. A rewrite would have to reshape the
             // conditional access, and a receiver can't be read off it.
-            foreach (var rule in Rules("invocation").Where(r => r.RewriteKind is null && r.Receiver is null && r.Names.Contains(binding.Name.Identifier.Text) && IsNukes(inv, r, binding.Name.Identifier.Text)))
+            foreach (var rule in Rules("invocation").Where(r => r.RewriteKind is null && r.Receiver is null && r.Names.Contains(binding.Name.Identifier.Text) && IsNukes(inv, r, binding.Name.Identifier.Text) && Reaches(inv, r)))
                 Resolve(inv, rule, rewritten: false);
             return;
         }
@@ -297,11 +306,11 @@ internal sealed partial class FileMigration
         }
 
         if (typeArguments is null && (EdgeTarget(inv, name) || ProducesOutside(inv))) return;
-        if (name == "Executes" && IsDefinition(receiver)) _executes.Add(inv);
 
         foreach (var rule in Rules("invocation").Where(r => r.Names.Contains(name) && IsNukes(inv, r, name)))
         {
             if (rule.Receiver is not null && rule.Receiver != receiverTail) continue;
+            if (!Reaches(inv, rule)) continue;
             if (rule.Receiver is null && receiverName is not null && BclReceivers.Contains(receiverName)) continue;
 
             // An auto rule speaks for the call it names, which has no type arguments. `Name<T>(..)` is another
@@ -370,6 +379,12 @@ internal sealed partial class FileMigration
         {
             if (IsOwnComponentName(id, rule)) continue; // the build's own interface that shares a NUKE component's name
             if (!IsNukes(id, rule, id.Identifier.Text)) continue;
+            if (rule.RewriteKind is null && !_build.Migrated && IsBuildsOwn(id, rule)) continue;
+            if (Qualified(id, rule))
+            {
+                Site(id, rule, Outcome.Applied, null);
+                continue;
+            }
             if (id.Parent is SimpleBaseTypeSyntax && UnshippedText(rule, id.Identifier.Text) is { } contributed)
             {
                 Mark(id, rule.Id, Outcome.Manual, contributed);
@@ -385,6 +400,7 @@ internal sealed partial class FileMigration
     private void Member(MemberAccessExpressionSyntax ma)
     {
         if (ma.Parent is InvocationExpressionSyntax inv && inv.Expression == ma) return;
+        GeneratedProjectRead(ma, ma.Expression, ma.Name.Identifier.Text);
         foreach (var rule in MemberRules(ma.Name.Identifier.Text).Where(r => IsNukes(ma, r, ma.Name.Identifier.Text)))
         {
             if (rule.RewriteKind == "rename")
@@ -397,6 +413,7 @@ internal sealed partial class FileMigration
     private void MemberBinding(MemberBindingExpressionSyntax mb)
     {
         if (mb.Parent is InvocationExpressionSyntax inv && inv.Expression == mb) return;
+        if (mb.FirstAncestorOrSelf<ConditionalAccessExpressionSyntax>() is { } access) GeneratedProjectRead(mb, access.Expression, mb.Name.Identifier.Text);
         foreach (var rule in MemberRules(mb.Name.Identifier.Text).Where(r => IsNukes(mb, r, mb.Name.Identifier.Text)))
         {
             if (rule.RewriteKind == "rename")
@@ -427,11 +444,10 @@ internal sealed partial class FileMigration
         var name = id.Identifier.Text;
         // The bare name is NUKE's only if nothing nearer claims it: a type the build declares (it wins over an
         // imported one), or a using alias, in this file or global.
-        if (_build.DeclaredTypes.Contains(name) || _aliases.Contains(name) || _build.GlobalAliases.Contains(name)) return;
+        if (_build.DeclaredTypes.Contains(name) || _aliasTargets.ContainsKey(name)) return;
         foreach (var rule in Rules("type").Where(r => r.Names.Contains(name)))
         {
-            // In scope through this file's usings, or a `global using` anywhere in the build.
-            if (rule.Namespace is { } ns && !_imports.Contains(ns) && !_build.GlobalImports.Contains(ns)) continue;
+            if (rule.Namespace is { } ns && !_imports.Contains(ns)) continue;
             if (rule.RewriteKind == "rename")
                 Edit(id, n => SyntaxFactory.IdentifierName(rule.RewriteTo!).WithTriviaFrom(n));
             Resolve(id, rule, rewritten: rule.RewriteKind is "keep" or "rename");
@@ -605,7 +621,7 @@ internal sealed partial class FileMigration
             case IdentifierNameSyntax id:
                 return SyntaxFacts.IsInTypeOnlyContext(id)
                     ? !Model.LookupNamespacesAndTypes(id.SpanStart, name: name).IsEmpty
-                    : !Model.LookupSymbols(id.SpanStart, name: name).IsEmpty;
+                    : Visible(id).Any();
             default: return false;
         }
     }
@@ -689,7 +705,7 @@ internal sealed partial class FileMigration
     // A member declared with a rule's name: NUKE's `protected override void OnBuildInitialized()`.
     private void MemberDeclaration(MemberDeclarationSyntax member, string name)
     {
-        foreach (var rule in Rules("member").Where(r => r.Names.Contains(name)))
+        foreach (var rule in Rules("member").Where(r => r.Handler is null && r.Names.Contains(name)))
             Resolve(member, rule, rewritten: false);
     }
 
@@ -723,20 +739,6 @@ internal sealed partial class FileMigration
         if (member.FirstAncestorOrSelf<ClassDeclarationSyntax>() is { } cls && Syntax.IsTemplateConfiguration(cls)) return;
         var rule = _mapping.Rules.First(r => r.Handler == "configuration-class");
         Mark(member, rule.Id, Outcome.Assisted, rule.Marker!);
-    }
-
-    private void Method(MethodDeclarationSyntax m)
-    {
-        if (m.Identifier.Text != "Main" || !m.Modifiers.Any(SyntaxKind.StaticKeyword)) return;
-        var call = m.ExpressionBody?.Expression as InvocationExpressionSyntax
-            ?? (m.Body?.Statements is [ReturnStatementSyntax { Expression: InvocationExpressionSyntax r }] ? r : null);
-        if (call?.Expression is not GenericNameSyntax { Identifier.Text: "Execute" }) return;
-        var args = call.ArgumentList.Arguments;
-        if (args.Any(a => a.Expression is not LambdaExpressionSyntax)) return; // already Tamp: Execute<T>(args)
-        if (args.Count == 0 && m.ParameterList.Parameters.Count > 0) return;
-        // NUKE's Main is recognised by its lambdas, not by whether each can be read: one that can't
-        // (`x => Pick(x)`) still leaves a Main that has to be rewritten, with its target unnamed.
-        EntryPoints.Add((m, args.Select(a => DefaultTarget.Read((LambdaExpressionSyntax)a.Expression)).ToList()));
     }
 
     // ---------------------------------------------------------------- handlers
@@ -1076,6 +1078,7 @@ internal sealed partial class FileMigration
     private void Leave(SyntaxNode node, ToolFamily family, Outcome outcome, string marker)
     {
         _familiesLeft.Add(family);
+        _build.FamiliesLeft.Add(family);
         Mark(node, family.Id, outcome, marker);
     }
 
@@ -1263,11 +1266,32 @@ internal sealed partial class FileMigration
             : cu.ReplaceNodes(rewritten.Keys, (container, current) => Syntax.WithUsings(current, rewritten[container].Usings, rewritten[container].Carried));
     }
 
+    // The global usings of a file come first (CS8915), and are a list of their own: what replaces one is global too, or
+    // the other files of the build lose it (#234).
+    private (List<UsingDirectiveSyntax> Usings, SyntaxTriviaList Carried)? Usings(
+        SyntaxList<UsingDirectiveSyntax> usings, SyntaxList<UsingDirectiveSyntax> originals, MappingRule usingsRule, HashSet<string> inScope)
+    {
+        var globals = usings.TakeWhile(u => u.GlobalKeyword != default).Count();
+        var global = globals == 0 ? null : UsingList(usings.Take(globals).ToList(), originals.Take(globals).ToList(), usingsRule, inScope, isGlobal: true);
+        var plain = UsingList(usings.Skip(globals).ToList(), originals.Skip(globals).ToList(), usingsRule, inScope, isGlobal: false);
+        if (global is null && plain is null) return null;
+
+        var first = global?.Usings ?? [.. usings.Take(globals)];
+        var rest = plain?.Usings ?? [.. usings.Skip(globals)];
+        var carried = plain?.Carried ?? SyntaxTriviaList.Empty;
+        if (global is { Carried: { Count: > 0 } left })
+        {
+            if (rest.Count > 0) rest[0] = rest[0].WithLeadingTrivia(left.AddRange(rest[0].GetLeadingTrivia()));
+            else carried = left.AddRange(carried);
+        }
+        return ([.. first, .. rest], carried);
+    }
+
     // One using list, after the rewrite (`usings`) and before it (`originals`). `inScope` holds the namespaces
     // the enclosing scopes import, and gains this list's own. Returns null when the list has no Nuke using;
     // otherwise the new list, and any comment from a dropped using that is left for the scope's first member.
-    private (List<UsingDirectiveSyntax> Usings, SyntaxTriviaList Carried)? Usings(
-        SyntaxList<UsingDirectiveSyntax> usings, SyntaxList<UsingDirectiveSyntax> originals, MappingRule usingsRule, HashSet<string> inScope)
+    private (List<UsingDirectiveSyntax> Usings, SyntaxTriviaList Carried)? UsingList(
+        List<UsingDirectiveSyntax> usings, List<UsingDirectiveSyntax> originals, MappingRule usingsRule, HashSet<string> inScope, bool isGlobal)
     {
         var componentsRule = _mapping.Rules.FirstOrDefault(r => r.MatchKind == "using" && r.Handler == "components-namespace");
 
@@ -1283,7 +1307,7 @@ internal sealed partial class FileMigration
         {
             var u = usings[i];
             var original = originals[i];
-            var name = u.Name?.ToString();
+            var name = u.Name is null ? null : Syntax.WithoutGlobal(u.Name.ToString());
             if (name is null || !IsNuke(name, usingsRule.Namespace!))
             {
                 result.Add(u);
@@ -1299,15 +1323,23 @@ internal sealed partial class FileMigration
                 ? _mapping.Tools.FirstOrDefault(t => name == $"{t.NukeNamespace}.{t.NukeClass}")
                 : _mapping.Tools.FirstOrDefault(t => name == t.NukeNamespace);
 
+            if (family is not null && u.Alias is not null)
+            {
+                result.Add(MarkUsing(u, original, family.Id, Outcome.Manual,
+                    $"An alias of {family.NukeClass}'s namespace. A call written through it isn't converted: port it to {family.Facade} ({family.PackageFor(major)}, `using {family.NamespaceFor(major)};`), then remove the alias."));
+                continue;
+            }
+
             if (family is not null)
             {
+                var left = (isGlobal ? _build.FamiliesLeft : _familiesLeft).Contains(family);
                 if (family.Tier == Tier.Auto)
                 {
                     add.Add("Tamp");
                     add.Add(family.NamespaceFor(major));
                     Packages.Add(family.PackageFor(major));
                 }
-                if (family.Tier == Tier.Auto && !_familiesLeft.Contains(family))
+                if (family.Tier == Tier.Auto && !left)
                 {
                     Site(original, usingsRule, Outcome.Applied, null);
                     Drop(u);
@@ -1315,7 +1347,7 @@ internal sealed partial class FileMigration
                 else
                 {
                     var text = family.Tier == Tier.Auto
-                        ? $"Kept while a {family.NukeClass} call in this file is unconverted; remove it once they're ported."
+                        ? $"Kept while a {family.NukeClass} call in this {(isGlobal ? "build" : "file")} is unconverted; remove it once they're ported."
                         : $"Add {family.PackageFor(major)} and `using {family.NamespaceFor(major)};`, then remove this once its calls are ported.";
                     result.Add(MarkUsing(u, original, family.Id, Outcome.Manual, text));
                 }
@@ -1334,11 +1366,21 @@ internal sealed partial class FileMigration
                 add.Add("Tamp");
                 Packages.Add("Tamp.Components");
                 result.Add(MarkUsing(renamed, original, componentsRule.Id, Outcome.Assisted, BodiesVersion(componentsRule.Marker!)));
-                if (name == componentsRule.Namespace && ComponentBodiesUsing(renamed, u.GlobalKeyword != default, inScope) is { } bodies) result.Add(bodies);
+                if (name == componentsRule.Namespace && ComponentBodiesUsing(renamed, isGlobal, inScope) is { } bodies) result.Add(bodies);
                 continue;
             }
 
-            if (!isStatic && _mapping.Namespaces.TryGetValue(name, out var tamp))
+            // `using NC = Nuke.Common;`, `using Sln = Nuke.Common.ProjectModel.Solution;`: the alias stays, and names Tamp's.
+            // What else the file writes without a qualifier (a base class, a handler's output) needs `using Tamp;`.
+            if (u.Alias is not null && (_mapping.Namespaces.GetValueOrDefault(name) ?? TampType(name)) is { } aliased)
+            {
+                add.Add(aliased.Split('.')[0]);
+                Site(original, usingsRule, Outcome.Applied, null);
+                result.Add(u.WithName(SyntaxFactory.ParseName((u.Name!.ToString() == name ? "" : "global::") + aliased).WithTriviaFrom(u.Name!)));
+                continue;
+            }
+
+            if (!isStatic && u.Alias is null && _mapping.Namespaces.TryGetValue(name, out var tamp))
             {
                 add.Add(tamp);
                 Site(original, usingsRule, Outcome.Applied, null);
@@ -1351,7 +1393,7 @@ internal sealed partial class FileMigration
         }
 
         inScope.UnionWith(result.Where(u => u.StaticKeyword == default && u.Alias is null)
-            .Select(u => u.Name?.ToString()).OfType<string>());
+            .Select(u => u.Name?.ToString()).OfType<string>().Select(Syntax.WithoutGlobal));
         if (insertAt < 0) return null;
 
         // The Tamp usings take the place of the first Nuke using: its indentation (a block namespace), and its
@@ -1360,7 +1402,7 @@ internal sealed partial class FileMigration
         var lead = first!.GetLeadingTrivia();
         var indent = lead.Count > 0 && lead[^1].IsKind(SyntaxKind.WhitespaceTrivia) ? SyntaxFactory.TriviaList(lead[^1]) : SyntaxTriviaList.Empty;
         var added = add.Where(inScope.Add)
-            .Select((ns, n) => SyntaxFactory.ParseCompilationUnit($"using {ns};{_eol}").Usings[0].WithLeadingTrivia(n == 0 && firstDropped ? lead : indent))
+            .Select((ns, n) => SyntaxFactory.ParseCompilationUnit($"{(isGlobal ? "global " : "")}using {ns};{_eol}", options: (CSharpParseOptions)Tree.Options).Usings[0].WithLeadingTrivia(n == 0 && firstDropped ? lead : indent))
             .ToList();
         result.InsertRange(insertAt, added);
 

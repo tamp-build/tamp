@@ -12,7 +12,11 @@ namespace Tamp.Migrate.Rewriting;
 /// <param name="Text">The full content to write.</param>
 /// <param name="Created">True when the file didn't exist before.</param>
 /// <param name="Executable">True for the POSIX shim, which needs the execute bit.</param>
-public sealed record GeneratedFile(string Path, string Text, bool Created, bool Executable = false);
+public sealed record GeneratedFile(string Path, string Text, bool Created, bool Executable = false)
+{
+    /// <summary>For an existing file that isn't the build project: what was changed in it. The run announces it.</summary>
+    public string? Change { get; init; }
+}
 
 /// <summary>
 /// The <c>file</c>-rule handlers (ADR 0021 Phase 2 step 4): <c>build-project</c> rewrites the NUKE build project
@@ -30,8 +34,12 @@ internal sealed class BuildScaffolder(
 
     /// <param name="packages">The Tamp packages the converted C# needs (Tamp.Core is always added).</param>
     /// <param name="finished">The build's C# is migrated and has no marker left.</param>
-    public void Run(IReadOnlySet<string> packages, bool finished = false)
+    /// <param name="usings">Converts the project's own global usings.</param>
+    /// <param name="usingsFiles">The build project and the Directory.Build files it takes in.</param>
+    public void Run(HashSet<string> packages, ProjectUsings usings, IReadOnlyList<UsingsFile> usingsFiles, bool finished = false)
     {
+        foreach (var file in usingsFiles.Where(f => f.From == UsingsFrom.Own)) OwnUsings(file, usings, packages);
+        var shared = usingsFiles.Where(f => f.From is UsingsFrom.SharedProps or UsingsFrom.SharedTargets).ToList();
         foreach (var rule in mapping.Rules.Where(r => r.MatchKind == "file"))
         {
             // Every build project, but one site per bootstrap glob: `.nuke/**` would otherwise list .nuke/temp/*.
@@ -47,7 +55,7 @@ internal sealed class BuildScaffolder(
             switch (rule.Handler)
             {
                 case "build-project":
-                    foreach (var project in matched) BuildProject(rule, project, packages);
+                    foreach (var project in matched) BuildProject(rule, project, packages, usings, shared);
                     break;
                 case "scaffold-bootstrap":
                     // A script someone has since pointed at Tamp is the build's own.
@@ -80,7 +88,7 @@ internal sealed class BuildScaffolder(
 
     // ------------------------------------------------------------------ build-project
 
-    private void BuildProject(MappingRule rule, string path, IReadOnlySet<string> packages)
+    private void BuildProject(MappingRule rule, string path, HashSet<string> packages, ProjectUsings usings, IReadOnlyList<UsingsFile> shared)
     {
         var text = readFile(path);
         if (text is null) return;
@@ -118,6 +126,8 @@ internal sealed class BuildScaffolder(
             Remove(d);
         }
 
+        var usingMarkers = ProjectUsings.Apply(usings.Plan(project, packages));
+        var inherited = usings.FromShared(project, shared, packages);
         var present = References(project).Select(Include).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var wanted = new[] { "Tamp.Core" }.Concat(packages.Order(StringComparer.Ordinal)).Where(p => !present.Contains(p)).ToList();
         if (wanted.Count > 0)
@@ -128,11 +138,12 @@ internal sealed class BuildScaffolder(
                 InsertLast(group, childIndent, new XElement("PackageReference", new XAttribute("Include", id), new XAttribute("Version", TampVersion)));
         }
 
-        if (ToText(doc, text) == text)
+        if (inherited is null && ToText(doc, text) == text)
         {
             // Already migrated. Its marker is reported for as long as it is in the file, like any other.
-            if (ProjectMarker(project, rule.Id) is { } left)
+            if (ProjectMarkers(project, rule.Id).FirstOrDefault() is { } left)
                 Sites.Add(new MigrationSite(path, 0, rule.Id, Outcome.Assisted, left));
+            UsingSites(path, project);
             return;
         }
 
@@ -141,14 +152,68 @@ internal sealed class BuildScaffolder(
         // transitively to this one. `--` can't appear in an XML comment (a note may quote a version such as 1.0--rc).
         var marker = rule.Marker + (notes.Count > 0 ? " Changed: " + string.Join("; ", notes) + "." : "");
         while (marker.Contains("--", StringComparison.Ordinal)) marker = marker.Replace("--", "- -", StringComparison.Ordinal);
-        if (ProjectMarker(project, rule.Id) is null)
-        {
-            var references = References(project).First(r => Include(r).Equals("Tamp.Core", StringComparison.OrdinalIgnoreCase)).Parent!;
-            references.AddBeforeSelf(new XComment($" {NukeMigrator.MarkerPrefix}({rule.Id}): {marker} "), new XText("\n" + Indent(references)));
-        }
+        // The usings' markers go below it: `--verify` takes the first one in the file for the project's.
+        var references = References(project).First(r => Include(r).Equals("Tamp.Core", StringComparison.OrdinalIgnoreCase)).Parent!;
+        if (!ProjectMarkers(project, rule.Id).Any()) AddMarker(references, rule.Id, marker);
+        foreach (var m in usingMarkers) AddMarker(references, UsingsRule, m);
+        if (inherited is not null) TakeOut(references, inherited);
+        UsingSites(path, project);
         Generated.Add(new GeneratedFile(path, ToText(doc, text), Created: false));
         Sites.Add(new MigrationSite(path, 0, rule.Id, Outcome.Assisted, marker));
     }
+
+    private string UsingsRule => mapping.Rules.FirstOrDefault(r => r.Handler == "usings")?.Id ?? "boilerplate.usings";
+
+    // A Directory.Build file in the build directory: its <Using> items, and not a character besides.
+    private void OwnUsings(UsingsFile file, ProjectUsings usings, HashSet<string> packages)
+    {
+        if (ProjectUsings.Load(file.Text)?.Root is not { } root) return;
+        var edits = usings.Plan(root, packages);
+        var text = ProjectUsings.Apply(edits, file.Text, m => $"<!-- {NukeMigrator.MarkerPrefix}({UsingsRule}): {m} -->");
+        if (edits.Count > 0)
+            Generated.Add(new GeneratedFile(file.Path, text, Created: false) { Change = "its <Using> items of NUKE's namespaces, and nothing else in it" });
+        UsingSites(file.Path, ProjectUsings.Load(text)!.Root!);
+    }
+
+    // After the package references: what the project takes out of the items it inherits, and what it uses instead.
+    private void TakeOut(XElement references, ProjectUsings.Inherited inherited)
+    {
+        var ns = references.Name.Namespace;
+        var indent = Indent(references);
+        var nodes = new List<object>();
+        foreach (var m in inherited.Markers) Line($" {NukeMigrator.MarkerPrefix}({UsingsRule}): {m} ");
+        var items = new List<XElement>();
+        if (inherited.Removed.Count > 0) items.Add(new XElement(ns + "Using", new XAttribute("Remove", string.Join(";", inherited.Removed))));
+        items.AddRange(inherited.Included.Select(i => new XElement(ns + "Using", new XAttribute("Include", i.Name),
+            i.Alias is { } alias ? new XAttribute("Alias", alias) : null, i.Condition.Length > 0 ? new XAttribute("Condition", i.Condition) : null)));
+        if (items.Count > 0) Line(Group(items, indent));
+        if (inherited.RemovedLate.Count > 0)
+        {
+            Line(" Directory.Build.targets is read after this project, so its items can only be taken out while the build runs. ");
+            Line(new XElement(ns + "Target", new XAttribute("Name", "RemoveInheritedNukeUsings"), new XAttribute("BeforeTargets", "GenerateGlobalUsings"),
+                new XText("\n" + indent + "  "), Group([new XElement(ns + "Using", new XAttribute("Remove", string.Join(";", inherited.RemovedLate)))], indent + "  "), new XText("\n" + indent)));
+        }
+        references.AddAfterSelf(nodes.ToArray());
+
+        void Line(object node)
+        {
+            nodes.Add(new XText("\n" + indent));
+            nodes.Add(node is string comment ? new XComment(comment.Replace("--", "- -", StringComparison.Ordinal)) : node);
+        }
+
+        XElement Group(IEnumerable<XElement> children, string at) =>
+            new(ns + "ItemGroup", children.SelectMany(c => new object[] { new XText("\n" + at + "  "), c }), new XText("\n" + at));
+    }
+
+    // Reported for as long as they are in the file, like any other marker.
+    private void UsingSites(string path, XElement project)
+    {
+        foreach (var marker in ProjectMarkers(project, UsingsRule)) Sites.Add(new MigrationSite(path, 0, UsingsRule,
+            marker.Contains(ProjectUsings.SharedNote, StringComparison.Ordinal) ? Outcome.Assisted : Outcome.Unmapped, marker));
+    }
+
+    private static void AddMarker(XElement above, string id, string text) =>
+        above.AddBeforeSelf(new XComment($" {NukeMigrator.MarkerPrefix}({id}): {text} "), new XText("\n" + Indent(above)));
 
     // [NuGetPackage] runs `dotnet tool install`, which takes only a .NET tool package. PackageDownload took any.
     private string DownloadedTool(string id, string version)
@@ -174,22 +239,21 @@ internal sealed class BuildScaffolder(
         .SelectMany(g => repositoryFiles.Where(f => Glob.Matches(Retarget(g), f)))
         .Any(f => readFile(f)?.Contains(NukeMigrator.MarkerPrefix + "(", StringComparison.Ordinal) == true);
 
-    // The text of the project's `<!-- TAMP-MIGRATE(<id>): ... -->` comment; null when there isn't one.
-    private static string? ProjectMarker(XElement project, string id)
+    // The texts of the project's `<!-- TAMP-MIGRATE(<id>): ... -->` comments.
+    private static IEnumerable<string> ProjectMarkers(XElement project, string id)
     {
         var prefix = $"{NukeMigrator.MarkerPrefix}({id}):";
         return project.DescendantNodes().OfType<XComment>()
             .Select(c => c.Value.Trim())
             .Where(v => v.StartsWith(prefix, StringComparison.Ordinal))
-            .Select(v => v[prefix.Length..].Trim())
-            .FirstOrDefault();
+            .Select(v => v[prefix.Length..].Trim());
     }
 
     private static IEnumerable<XElement> References(XElement project) => project.Elements("ItemGroup").Elements("PackageReference");
 
     private static string Include(XElement e) => e.Attribute("Include")?.Value ?? e.Attribute("Update")?.Value ?? "";
 
-    private static void Remove(XElement e)
+    internal static void Remove(XElement e)
     {
         if (e.PreviousNode is XText ws && string.IsNullOrWhiteSpace(ws.Value)) ws.Remove();
         var parent = e.Parent;
@@ -216,12 +280,13 @@ internal sealed class BuildScaffolder(
     }
 
     // The whitespace before an element on its line: its indentation.
-    private static string Indent(XElement e) =>
+    internal static string Indent(XElement e) =>
         e.PreviousNode is XText t && t.Value.LastIndexOf('\n') is var i and >= 0 ? t.Value[(i + 1)..] : "";
 
     private static string ToText(XDocument doc, string original)
     {
-        var body = doc.Root!.ToString(SaveOptions.DisableFormatting);
+        // Without its declaration, which is copied as written; with a comment above the root, such as a license.
+        var body = doc.ToString(SaveOptions.DisableFormatting).Trim();
         var head = original.TrimStart().StartsWith("<?xml", StringComparison.Ordinal) ? original[..(original.IndexOf("?>", StringComparison.Ordinal) + 2)] + "\n" : "";
         var trailing = original.EndsWith('\n') ? "\n" : "";
         var eol = original.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
@@ -249,7 +314,7 @@ internal sealed class BuildScaffolder(
         if (tools.ContainsKey("dotnet-tamp")) return;
         tools["dotnet-tamp"] = new JsonObject { ["version"] = TampVersion, ["commands"] = new JsonArray("dotnet-tamp") };
         var json = root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + "\n";
-        Generated.Add(new GeneratedFile(manifest, json.ReplaceLineEndings(existing.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n"), Created: false));
+        Generated.Add(new GeneratedFile(manifest, json.ReplaceLineEndings(existing.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n"), Created: false) { Change = "dotnet-tamp was added to the tool manifest" });
         if (tools.ContainsKey("nuke.globaltool"))
             Sites.Add(new MigrationSite(manifest, 0, "boilerplate.bootstrap-scripts", Outcome.Assisted,
                 "dotnet-tamp was added to the tool manifest. Remove nuke.globaltool once NUKE's scripts are gone."));

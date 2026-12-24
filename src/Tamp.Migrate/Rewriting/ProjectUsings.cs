@@ -1,0 +1,346 @@
+using System.Security;
+using System.Text.RegularExpressions;
+using System.Xml;
+using System.Xml.Linq;
+using Tamp.Migrate.Mapping;
+
+namespace Tamp.Migrate.Rewriting;
+
+/// <summary>A using that reaches every file of the build. <paramref name="Name"/> is without <c>global::</c>.</summary>
+internal sealed record GlobalUsing(string Name, bool Static, string? Alias);
+
+/// <summary>Where the build project gets a <c>&lt;Using&gt;</c> item from.</summary>
+internal enum UsingsFrom
+{
+    /// <summary>The build project.</summary>
+    Project,
+
+    /// <summary>A <c>Directory.Build</c> file in the build's own directory.</summary>
+    Own,
+
+    /// <summary>A <c>Directory.Build.props</c> above it, which other projects can take in too. Read before the project.</summary>
+    SharedProps,
+
+    /// <summary>The same, <c>Directory.Build.targets</c>. Read after the project.</summary>
+    SharedTargets,
+}
+
+/// <summary>A file the build project's <c>&lt;Using&gt;</c> items are in.</summary>
+internal sealed record UsingsFile(string Path, string Text, UsingsFrom From);
+
+/// <summary>What changes about one item. <paramref name="Include"/> is null when it goes; <paramref name="Sibling"/> is a second item's.</summary>
+internal sealed record UsingEdit(XElement Item, string? Include, string? Sibling, IReadOnlyList<string> Markers);
+
+/// <summary>
+/// The <c>&lt;Using Include="Nuke.Common" /&gt;</c> items of the build project and the MSBuild files it takes in: global
+/// usings that no C# file shows. Those in the build's own directory are rewritten where they are; one with no Tamp
+/// counterpart goes, and leaves a marker, because kept it would be a compiler error in a generated file. A file above
+/// that directory can serve other projects, so it is never written: the build project takes its items out for itself.
+/// Only namespaces NUKE has are touched, and none that the build declares.
+/// </summary>
+/// <param name="mapping">The mapping: its namespaces, tool families and components.</param>
+/// <param name="options">The package major the wrappers are referenced at.</param>
+/// <param name="build">The build: the tool families with a call the rewrite left, and the names it declares.</param>
+/// <param name="bodies">The namespace of the component bodies, when some file names one.</param>
+internal sealed class ProjectUsings(MigrationMapping mapping, MigrationOptions options, BuildIndex build, string? bodies)
+{
+    // The unconditional and conditional items there are after the migration: a duplicate is one under the same conditions.
+    private readonly HashSet<(string Name, string Condition)> _present = [];
+
+    // ---------------------------------------------------------------- which files
+
+    /// <summary>
+    /// The build project(s) and the Directory.Build files MSBuild takes in for them: the nearest one, and the next one up
+    /// for as long as the file imports it.
+    /// </summary>
+    public static List<UsingsFile> Files(string buildDirectory, IEnumerable<string>? repositoryFiles, Func<string, string?>? readFile)
+    {
+        if (readFile is null) return [];
+        var directory = buildDirectory.Trim('/');
+        if (directory == ".") directory = "";
+        var files = (repositoryFiles ?? []).Select(f => f.Replace('\\', '/'))
+            .Where(f => f.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase) && Parent(f) == directory)
+            .Select(f => (Path: f, Text: readFile(f))).Where(f => f.Text is not null)
+            .Select(f => new UsingsFile(f.Path, f.Text!, UsingsFrom.Project)).ToList();
+        foreach (var (name, shared) in new[] { ("Directory.Build.props", UsingsFrom.SharedProps), ("Directory.Build.targets", UsingsFrom.SharedTargets) })
+        {
+            for (var at = directory; ; at = Parent(at))
+            {
+                var path = at.Length == 0 ? name : $"{at}/{name}";
+                if (readFile(path) is { } text)
+                {
+                    files.Add(new UsingsFile(path, text, at == directory ? UsingsFrom.Own : shared));
+                    if (Load(text)?.Root is not { } root || !root.Descendants().Any(e => e.Name.LocalName == "Import"
+                        && e.Attribute("Project")?.Value.Contains(name, StringComparison.OrdinalIgnoreCase) == true)) break;
+                }
+                if (at.Length == 0) break;
+            }
+        }
+        return files;
+
+        static string Parent(string path) => path[..Math.Max(0, path.LastIndexOf('/'))];
+    }
+
+    /// <summary>The global usings a set of files gives the build, those its project takes out left aside.</summary>
+    public static List<GlobalUsing> Read(IReadOnlyList<UsingsFile> files)
+    {
+        var removed = files.Where(f => f.From == UsingsFrom.Project).Select(f => Load(f.Text)?.Root).OfType<XElement>().SelectMany(Removed).ToHashSet(StringComparer.Ordinal);
+        return files.SelectMany(f => Load(f.Text)?.Root is not { } root ? [] : Items(root)
+            .SelectMany(e => Names(e).Where(n => f.From == UsingsFrom.Project || !removed.Contains(n)).Select(n => new GlobalUsing(n, IsStatic(e), Metadata(e, "Alias"))))).ToList();
+    }
+
+    public static XDocument? Load(string text)
+    {
+        try { return XDocument.Parse(text, LoadOptions.PreserveWhitespace | LoadOptions.SetLineInfo); }
+        catch (XmlException) { return null; } // the build doesn't load either: MSBuild says so
+    }
+
+    // ---------------------------------------------------------------- what changes
+
+    /// <summary>The changes to the items under <paramref name="root"/>. Adds the packages they need.</summary>
+    public List<UsingEdit> Plan(XElement root, HashSet<string> packages)
+    {
+        var edits = new List<UsingEdit>();
+        foreach (var e in Items(root).Where(e => !IsStatic(e) && Metadata(e, "Alias") is null))
+            foreach (var n in Names(e).Where(n => !Goes(n, IsStatic(e)))) _present.Add((n, Condition(e)));
+
+        foreach (var e in Items(root).ToList())
+        {
+            var names = Names(e).ToList();
+            var isStatic = IsStatic(e);
+            var alias = Metadata(e, "Alias");
+            var markers = new List<string>();
+            var to = names.Where(n => Goes(n, isStatic) || IsNukes(n, isStatic)).SelectMany(n => Tamp(n, isStatic, alias, packages, markers)).Distinct(StringComparer.Ordinal)
+                .Where(n => alias is not null || _present.Add((n, Condition(e)))).ToList();
+            var others = names.Where(n => !Goes(n, isStatic)).ToList();
+            if (others.Count == names.Count && to.Count == 0) continue;
+
+            if (others.Count > 0 && isStatic)
+                edits.Add(new UsingEdit(e, string.Join(";", others), to.Count > 0 ? string.Join(";", to) : null, markers));
+            else
+                edits.Add(new UsingEdit(e, others.Count + to.Count == 0 ? null : string.Join(";", others.Concat(to)), null, markers));
+        }
+        return edits;
+    }
+
+    /// <summary>Makes the changes in the document.</summary>
+    /// <returns>The texts of the markers to leave.</returns>
+    public static List<string> Apply(IReadOnlyList<UsingEdit> edits)
+    {
+        foreach (var (e, include, sibling, _) in edits)
+        {
+            if (include is null)
+            {
+                BuildScaffolder.Remove(e);
+                continue;
+            }
+            if (sibling is not null) e.AddAfterSelf(new XText("\n" + BuildScaffolder.Indent(e)), Item(e, sibling));
+            var isStatic = IsStatic(e) && sibling is null && !Names(e).Intersect(include.Split(';')).Any();
+            e.SetAttributeValue("Include", include);
+            if (!isStatic) continue;
+            e.SetAttributeValue("Static", null);
+            e.Element(e.Name.Namespace + "Static")?.Remove();
+        }
+        return edits.SelectMany(e => e.Markers).ToList();
+    }
+
+    /// <summary>
+    /// Makes the changes in the text, and none to the rest of it: quotes, attribute layout, line ends. A marker goes where the
+    /// item is.
+    /// </summary>
+    public static string Apply(IReadOnlyList<UsingEdit> edits, string text, Func<string, string> marker)
+    {
+        var eol = text.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
+        foreach (var edit in edits.Select(e => (Edit: e, Span: Span(e.Item, text))).OrderByDescending(e => e.Span.Start))
+        {
+            var ((item, include, sibling, markers), (start, end)) = edit;
+            var lineStart = start == 0 ? 0 : text.LastIndexOf('\n', start - 1) + 1;
+            var indent = text[lineStart..start];
+            var ownLine = string.IsNullOrWhiteSpace(indent);
+            var separator = ownLine ? eol + indent : "";
+            var parts = markers.Select(marker).ToList();
+            if (include is not null) parts.Add(Rewritten(item, text[start..end], include, sibling is null));
+            if (sibling is not null) parts.Add(Item(item, sibling).ToString(SaveOptions.DisableFormatting));
+            if (parts.Count == 0 && ownLine)
+            {
+                // The whole line, when there is nothing else on it.
+                var next = text.IndexOf('\n', end);
+                if (next >= 0 && string.IsNullOrWhiteSpace(text[end..next])) (start, end) = (lineStart, next + 1);
+            }
+            text = text[..start] + string.Join(separator, parts) + text[end..];
+        }
+        return text;
+    }
+
+    /// <summary>
+    /// What a build project needs instead of the items it takes in from files above it, which stay as they are: the names to
+    /// remove, those of them that come from a file read after the project, the items to include with their conditions, and
+    /// what to say. Null when there is nothing left to do.
+    /// </summary>
+    public Inherited? FromShared(XElement project, IReadOnlyList<UsingsFile> shared, HashSet<string> packages)
+    {
+        var removed = Removed(project).ToHashSet(StringComparer.Ordinal);
+        var result = new Inherited([], [], [], []);
+        var sources = new List<string>();
+        foreach (var file in shared)
+        {
+            if (Load(file.Text)?.Root is not { } root) continue;
+            var found = false;
+            foreach (var e in Items(root))
+            {
+                var alias = Metadata(e, "Alias");
+                foreach (var n in Names(e).Where(n => !removed.Contains(n) && IsNukes(n, IsStatic(e))))
+                {
+                    // Conditions are read after every property is set, so they say the same in the project; but for one on
+                    // the file it is in. A needless using does no harm, so that one is dropped.
+                    var condition = Condition(e).Contains("MSBuildThisFile", StringComparison.OrdinalIgnoreCase) ? "" : Condition(e);
+                    var goes = Goes(n, IsStatic(e));
+                    if (goes)
+                    {
+                        found = true;
+                        var list = file.From == UsingsFrom.SharedTargets ? result.RemovedLate : result.Removed;
+                        if (!list.Contains(n)) list.Add(n);
+                    }
+                    foreach (var to in Tamp(n, IsStatic(e), alias, packages, result.Markers).ToList())
+                    {
+                        if (alias is null && !_present.Add((to, condition))) continue;
+                        if (!goes && alias is not null) continue; // its name is taken by the item that stays
+                        found = true;
+                        result.Included.Add((to, alias, condition));
+                    }
+                }
+            }
+            if (found) sources.Add(file.Path);
+        }
+        if (sources.Count == 0) return null;
+        var taken = result.Removed.Concat(result.RemovedLate).Distinct(StringComparer.Ordinal).Select(n => $"`{n}`").ToList();
+        result.Markers.Insert(0, $"{string.Join(" and ", sources.Select(s => $"`{s}`"))} {SharedNote} "
+            + (taken.Count > 0 ? $"It imports {string.Join(", ", taken)} for every file; this project removes them for itself below, and adds what replaces them. " : "What it imports has a Tamp counterpart, which is added below. ")
+            + "If no other project needs NUKE's, delete the items there and what removes them here.");
+        return result;
+    }
+
+    /// <summary>What the marker of a file that was left alone says, whatever file it is.</summary>
+    public const string SharedNote = "is outside the build directory, so other projects can use it too, and it was not changed.";
+
+    /// <summary>See <see cref="FromShared"/>.</summary>
+    internal sealed record Inherited(List<string> Removed, List<string> RemovedLate, List<(string Name, string? Alias, string Condition)> Included, List<string> Markers);
+
+    // ---------------------------------------------------------------- names
+
+    // NUKE's own: a namespace it has, or for `using static` a class in one.
+    private bool IsNukes(string name, bool isStatic)
+    {
+        if (!isStatic) return mapping.IsNukeNamespace(name);
+        var dot = name.LastIndexOf('.');
+        return dot > 0 && mapping.IsNukeNamespace(name[..dot]) && !build.DeclaredTypes.Contains(name[(dot + 1)..]);
+    }
+
+    // NUKE's, and gone with NUKE: the build doesn't declare it as well.
+    private bool Goes(string name, bool isStatic) => IsNukes(name, isStatic) && !build.DeclaredNamespaces.Contains(name);
+
+    // What one NUKE namespace, or static class, becomes. Nothing, with a marker, when there is no telling.
+    private IEnumerable<string> Tamp(string name, bool isStatic, string? alias, HashSet<string> packages, List<string> markers)
+    {
+        var major = options.PackageMajor;
+        var family = mapping.Tools.FirstOrDefault(t => name == (isStatic ? $"{t.NukeNamespace}.{t.NukeClass}" : t.NukeNamespace));
+        if (family is not null && alias is null)
+        {
+            if (family.Tier != Tier.Auto || build.FamiliesLeft.Contains(family))
+                markers.Add($"`{name}` was imported for every file of the build here, and is gone. Its calls that are not converted are marked where they are; "
+                    + $"port them to {family.Facade} ({family.PackageFor(major)}, `{family.NamespaceFor(major)}`).");
+            if (family.Tier != Tier.Auto) return [];
+            packages.Add(family.PackageFor(major));
+            return [family.NamespaceFor(major)];
+        }
+
+        var components = mapping.Rules.FirstOrDefault(r => r.Handler == "components-namespace")?.Namespace;
+        if (!isStatic && name == components)
+        {
+            packages.Add(mapping.Components.Package);
+            return bodies is null || alias is not null ? [mapping.Components.Namespace] : [mapping.Components.Namespace, bodies];
+        }
+        if (!isStatic && mapping.Namespaces.TryGetValue(name, out var tamp)) return [tamp];
+
+        if (Goes(name, isStatic))
+            markers.Add($"`{name}` was imported for every file of the build here{(alias is null ? "" : $" as {alias}")}, and has no Tamp mapping, so it is gone. Replace what the build uses from it.");
+        return [];
+    }
+
+    // ---------------------------------------------------------------- items
+
+    private static IEnumerable<XElement> Items(XElement root) => root.Descendants().Where(e => e.Name.LocalName == "Using" && e.Attribute("Include") is not null);
+
+    // What a project takes out whatever the configuration.
+    private static IEnumerable<string> Removed(XElement project) => project.Descendants()
+        .Where(e => e.Name.LocalName == "Using" && e.Attribute("Remove") is not null && Condition(e).Length == 0).SelectMany(e => Split(e.Attribute("Remove")!.Value));
+
+    private static IEnumerable<string> Names(XElement e) => Split(e.Attribute("Include")!.Value);
+
+    private static IEnumerable<string> Split(string names) => names.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(Syntax.WithoutGlobal);
+
+    // The item's own condition and those of what it is in.
+    private static string Condition(XElement e)
+    {
+        var all = e.AncestorsAndSelf().Select(a => a.Attribute("Condition")?.Value.Trim()).Where(c => !string.IsNullOrEmpty(c)).ToList();
+        return all.Count == 1 ? all[0]! : string.Join(" And ", all.Select(c => $"({c})"));
+    }
+
+    private static string? Metadata(XElement e, string name) => e.Attribute(name)?.Value ?? e.Element(e.Name.Namespace + name)?.Value.Trim();
+
+    private static bool IsStatic(XElement e) => string.Equals(Metadata(e, "Static"), "true", StringComparison.OrdinalIgnoreCase);
+
+    // A second item beside `e`, under the same condition.
+    private static XElement Item(XElement e, string include) =>
+        new(e.Name.LocalName, new XAttribute("Include", include), e.Attribute("Condition") is { } condition ? new XAttribute(condition) : null);
+
+    // ---------------------------------------------------------------- text
+
+    private static readonly TimeSpan Limit = TimeSpan.FromSeconds(2);
+
+    // The item as it is written, with another Include and, when it is no longer a static one, without that.
+    private static string Rewritten(XElement e, string written, string include, bool only)
+    {
+        var instance = only && IsStatic(e) && !Names(e).Intersect(include.Split(';')).Any();
+        var tag = TagEnd(written, 0);
+        var head = Regex.Replace(written[..tag], """(\sInclude\s*=\s*)("[^"]*"|'[^']*')""",
+            m => m.Groups[1].Value + m.Groups[2].Value[0] + SecurityElement.Escape(include) + m.Groups[2].Value[0], RegexOptions.CultureInvariant, Limit);
+        var rest = written[tag..];
+        if (instance)
+        {
+            head = Regex.Replace(head, """\sStatic\s*=\s*("[^"]*"|'[^']*')""", "", RegexOptions.CultureInvariant, Limit);
+            rest = Regex.Replace(rest, """\s*<Static>[^<]*</Static>""", "", RegexOptions.CultureInvariant, Limit);
+        }
+        return head + rest;
+    }
+
+    // Where an element is in the text it was read from.
+    private static (int Start, int End) Span(XElement e, string text)
+    {
+        var info = (IXmlLineInfo)e;
+        var line = 0;
+        for (var i = 1; i < info.LineNumber; i++)
+        {
+            var next = text.IndexOfAny(['\r', '\n'], line);
+            line = next + (text[next] == '\r' && next + 1 < text.Length && text[next + 1] == '\n' ? 2 : 1);
+        }
+        var start = line + info.LinePosition - 2; // it names the character after the `<`, counted from 1
+        var end = TagEnd(text, start);
+        if (text[end - 2] == '/') return (start, end);
+        var closing = Regex.Match(text[end..], $@"</{Regex.Escape(e.Name.LocalName)}\s*>", RegexOptions.CultureInvariant, Limit);
+        return (start, end + closing.Index + closing.Length);
+    }
+
+    // Past the `>` of the tag that starts at `start`; one in a quoted value isn't it.
+    private static int TagEnd(string text, int start)
+    {
+        var quote = '\0';
+        for (var i = start; ; i++)
+        {
+            var c = text[i];
+            if (quote != '\0') quote = c == quote ? '\0' : quote;
+            else if (c is '"' or '\'') quote = c;
+            else if (c == '>') return i + 1;
+        }
+    }
+}

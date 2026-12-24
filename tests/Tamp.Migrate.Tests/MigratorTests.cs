@@ -210,6 +210,15 @@ public sealed partial class MigratorTests
         { "injection.git-repository-members", "    object Tags(GitRepository r) => r.Tags;\n" },
         { "injection.git-repository-branch-tests", "    bool Main(GitRepository r) => r.IsOnMainOrMasterBranch();\n" },
         { "injection.git-repository-factory", "    object Here() => GitRepository.FromLocalDirectory(RootDirectory);\n" },
+        { "injection.attribute-arguments", "    [Parameter(List = true)] readonly string Frameworks;\n" },
+        { "injection.solution-generated", "    [Solution(GenerateProjects = true)] readonly Solution Solution;\n" },
+        { "injection.ci-host", "    [CI] readonly AppVeyor AppVeyor;\n" },
+        { "injection.ci-host-members", "    object Owner(GitHubActions a) => a.RepositoryOwner;\n" },
+        { "paths.build-project", "    AbsolutePath Here => BuildProjectDirectory;\n" },
+        { "target_dsl.when", "    Target B => _ => _.When(true, _ => _.Description(\"x\"));\n" },
+        { "target_dsl.base", "    Target B => _ => _.Base();\n" },
+        { "target_dsl.depends-on-context", "    Target B => _ => _.DependsOnContext<IThing>();\n" },
+        { "target_dsl.redeclared-target", "    interface IA { Target Zip => _ => _; }\n    interface IB : IA { new Target Zip => _ => _; }\n" },
         { "injection.git-protocol", "    bool Ssh(object p) => p is GitProtocol.Ssh;\n" },
         { "paths.delete-many", "    void D(AbsolutePath d) => d.GlobDirectories(\"**/bin\").DeleteDirectories();\n" },
         { "target_dsl.inherit", "    Target B => _ => _.Inherit<IFoo>();\n" },
@@ -250,7 +259,7 @@ public sealed partial class MigratorTests
         var marked = Mapping.Rules
             .Where(r => r.Tier != Tier.Auto && r.MatchKind is not ("using" or "file" or "component_member")
                 && r.Handler is not ("configuration-class" or "component-bodies" or "component-contracts" or "secret-field" or "parameter-name" or "parameter-unbound" or "executes-order" or "produces-outside-root")
-                && r.Id != "components.unshipped") // markers that say more than the rule's text, or depend on more than the name: MigratorTests.Advice and .Bodies
+                && r.Id is not ("components.unshipped" or "boilerplate.for-each")) // markers that say more than the rule's text, or depend on more than the name: MigratorTests.Advice and .Bodies
             .Select(r => r.Id);
         Assert.Empty(marked.Except(covered));
     }
@@ -518,10 +527,14 @@ public sealed partial class MigratorTests
     [Fact]
     public void An_Unmarked_Nuke_Using_Left_In_A_File_Is_Warned_About_And_Reported()
     {
-        // The guard: a `using Nuke.*` the usings rewrite never read (here a `global::`-qualified one, which it
-        // doesn't match) must not pass in silence, because nothing that depends on it was converted either.
+        // The guard: a `using Nuke.*` the usings rewrite never read (here because the mapping has no rule for them)
+        // must not pass in silence, because nothing that depends on it was converted either.
+        var mapping = new MigrationMapping
+        {
+            Version = Mapping.Version, Rules = Mapping.Rules.Where(r => r.Handler != "usings").ToList(), Tools = Mapping.Tools, Gaps = Mapping.Gaps, Namespaces = Mapping.Namespaces,
+        };
         var input = "using global::Nuke.Common;\n\nclass Build : NukeBuild\n{\n}\n";
-        var result = new NukeMigrator(Mapping).Migrate([new SourceFile("build/Build.cs", input)]);
+        var result = new NukeMigrator(mapping).Migrate([new SourceFile("build/Build.cs", input)]);
 
         Assert.Equal("using global::Nuke.Common;\n\nclass Build : TampBuild\n{\n}\n", result.Files[0].Text);
         var warning = Assert.Single(result.Warnings);
@@ -532,7 +545,7 @@ public sealed partial class MigratorTests
         Assert.Contains(site, result.Report.Markers);
 
         // Still there on a second run, so still reported: the report never gets quieter on its own.
-        var second = new NukeMigrator(Mapping).Migrate([new SourceFile("build/Build.cs", result.Files[0].Text)]);
+        var second = new NukeMigrator(mapping).Migrate([new SourceFile("build/Build.cs", result.Files[0].Text)]);
         Assert.Empty(second.Report.ChangedFiles);
         Assert.Single(second.Warnings);
     }

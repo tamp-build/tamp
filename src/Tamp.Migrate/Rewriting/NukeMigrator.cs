@@ -27,6 +27,9 @@ public sealed record MigrationResult(IReadOnlyList<SourceFile> Files, IReadOnlyL
     /// left in a file, which is also a site), and NUKE's own scripts still beside a finished build (which is not).
     /// </summary>
     public IReadOnlyList<string> Warnings { get; init; } = [];
+
+    /// <summary>The build named Tamp and nothing of NUKE's before this run: an earlier one migrated it.</summary>
+    public bool AlreadyMigrated { get; init; }
 }
 
 /// <summary>
@@ -67,7 +70,7 @@ public sealed class NukeMigrator
         ("base_type", "rename" or "keep", _) => true,
         ("base_type", "handler", "configuration-class" or "component-bodies" or "component-contracts") => true,
         ("attribute", null or "keep" or "rename", _) => true,
-        ("attribute", "handler", "secret-field" or "from-path" or "parameter-name" or "parameter-unbound") => true,
+        ("attribute", "handler", "secret-field" or "from-path" or "parameter-name" or "parameter-unbound" or "generated-projects") => true,
         ("invocation", null or "keep" or "rename" or "template", _) => true,
         ("invocation", "handler", "executes-order" or "produces-outside-root") => true,
         ("generic_invocation", null, _) => true,
@@ -76,6 +79,7 @@ public sealed class NukeMigrator
         ("type", null or "keep" or "rename", _) => true,
         ("type_constraint", null or "remove", _) => true,
         ("member", null or "keep" or "rename", _) => true,
+        ("member", "handler", "redeclared-target") => true,
         ("component_member", null, _) => true,
         ("component_member", "handler", "component-target-override") => true,
         ("member_access", null or "keep" or "rename", _) => true,
@@ -93,7 +97,9 @@ public sealed class NukeMigrator
     {
         var sites = new List<MigrationSite>();
         var trees = files.Select(f => CSharpSyntaxTree.ParseText(f.Text, ParseOptions, f.Path)).ToList();
-        var build = BuildIndex.Create(_mapping, trees);
+        var projects = ProjectFiles(repositoryFiles, readFile);
+        var usingsFiles = ProjectUsings.Files(_options.BuildDirectory, repositoryFiles, readFile);
+        var build = BuildIndex.Create(_mapping, trees, ProjectUsings.Read(usingsFiles));
         var migrations = trees.Select((t, i) => new FileMigration(_mapping, _options, files[i].Path, t, build, sites)).ToList();
 
         foreach (var m in migrations) m.Analyse();
@@ -112,6 +118,7 @@ public sealed class NukeMigrator
             if (text != files[i].Text) changed.Add(files[i].Path);
             output.Add(new SourceFile(files[i].Path, text));
             UnmarkedUsings(files[i].Path, text, sites, warnings);
+            if (!build.Migrated) InactiveCode(files[i].Path, trees[i], warnings);
         }
 
         var generated = new List<GeneratedFile>();
@@ -119,7 +126,8 @@ public sealed class NukeMigrator
         {
             var scaffolder = new BuildScaffolder(_mapping, _options, repositoryFiles.Select(f => f.Replace('\\', '/')).ToList(), readFile ?? (_ => null));
             // Finished in code: a migrated build with no marker left, whether found again or carried over.
-            scaffolder.Run(migrations.SelectMany(m => m.Packages).ToHashSet(StringComparer.Ordinal),
+            var usings = new ProjectUsings(_mapping, _options, build, build.BodiesNeeded ? migrations[0].BodiesNamespace : null);
+            scaffolder.Run(migrations.SelectMany(m => m.Packages).ToHashSet(StringComparer.Ordinal), usings, usingsFiles,
                 finished: build.Migrated && carried.Count == 0 && !sites.Any(s => s.Marker is not null));
             warnings.AddRange(scaffolder.Warnings);
             generated = scaffolder.Generated;
@@ -134,8 +142,9 @@ public sealed class NukeMigrator
             ChangedFiles = changed.Concat(generated.Select(g => g.Path)).ToList(),
             Sites = ordered,
             CarriedMarkers = carried.OrderBy(c => c.File, StringComparer.Ordinal).ThenBy(c => c.Line).ThenBy(c => c.RuleId, StringComparer.Ordinal).ToList(),
-            NukeGraph = TargetGraphExtractor.Extract(build.Declarations, ProjectFiles(repositoryFiles, readFile), ParametersFiles(repositoryFiles, readFile), Evaluate),
-        }) { Deleted = deleted, Warnings = warnings };
+            OtherChangedFiles = generated.Where(g => g.Change is not null).Select(g => new OtherChange(g.Path, g.Change!)).ToList(),
+            NukeGraph = TargetGraphExtractor.Extract(build.Declarations, projects, ParametersFiles(repositoryFiles, readFile), Evaluate),
+        }) { Deleted = deleted, Warnings = warnings, AlreadyMigrated = build.Migrated };
     }
 
     // Where NUKE reads parameter values from, the targets to run among them.
@@ -169,8 +178,7 @@ public sealed class NukeMigrator
         var ns = rule?.Namespace ?? "Nuke";
         foreach (var u in CSharpSyntaxTree.ParseText(text, ParseOptions, path).GetRoot().DescendantNodes().OfType<UsingDirectiveSyntax>())
         {
-            var name = u.Name?.ToString() ?? "";
-            if (name.StartsWith("global::", StringComparison.Ordinal)) name = name["global::".Length..];
+            var name = Syntax.WithoutGlobal(u.Name?.ToString() ?? "");
             if (name != ns && !name.StartsWith(ns + ".", StringComparison.Ordinal)) continue;
             if (u.GetLeadingTrivia().ToFullString().Contains(MarkerPrefix + "(", StringComparison.Ordinal)) continue;
 
@@ -181,47 +189,60 @@ public sealed class NukeMigrator
         }
     }
 
+    // The parser drops the code of a branch that isn't compiled: it is neither converted nor marked. Said for each such
+    // branch that has a name in it the mapping knows, while the build is still NUKE's.
+    private void InactiveCode(string path, SyntaxTree tree, List<string> warnings)
+    {
+        var known = _mapping.Rules.SelectMany(r => r.Names).ToHashSet(StringComparer.Ordinal);
+        foreach (var trivia in tree.GetRoot().DescendantTrivia().Where(t => t.IsKind(SyntaxKind.DisabledTextTrivia)))
+        {
+            var names = SyntaxFactory.ParseTokens(trivia.ToString()).Where(t => t.IsKind(SyntaxKind.IdentifierToken)).Select(t => t.ValueText);
+            if (!names.Any(n => n == "Nuke" || known.Contains(n) || _mapping.Tools.Any(t => n == t.NukeClass || t.Verbs.ContainsKey(n)))) continue;
+            var line = trivia.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+            warnings.Add($"{path}:{line}: this #if branch isn't active, so what it has of NUKE's was neither converted nor marked. Migrate it by hand.");
+        }
+    }
+
     // `Main() => Execute<Build>(x => x.Compile)` -> `Main(string[] args) => Execute<Build>(args)` plus
-    // `.Default()` on Compile, which may live in another (partial) file.
+    // `.Default()` on Compile, which may live in another (partial) file. What else Main does stays as it is.
     private void EntryPoint(List<FileMigration> migrations, BuildIndex build)
     {
         var rule = _mapping.Rules.FirstOrDefault(r => r.MatchKind == "entrypoint");
         if (rule is null) return;
         foreach (var m in migrations)
         {
-            foreach (var (main, defaults) in m.EntryPoints)
+            foreach (var entry in m.EntryPoints)
             {
                 // Main's signature and the Execute call don't depend on finding the default target, and NUKE's
                 // form doesn't compile against Tamp: always rewritten (#218). Only `.Default()` can be left over.
-                m.Edit(main, RewriteMain);
-                m.Site(main, rule, Outcome.Applied, null);
+                foreach (var (call, _) in entry.Calls) m.Edit(call, n => WithArguments((InvocationExpressionSyntax)n, entry.Arguments));
+                if (entry.AddParameter)
+                    m.Edit(entry.Main, n => ((MethodDeclarationSyntax)n).WithParameterList(
+                        SyntaxFactory.ParseParameterList($"(string[] {entry.Arguments})").WithTriviaFrom(((MethodDeclarationSyntax)n).ParameterList)));
+                m.Site(entry.Main, rule, Outcome.Applied, null);
 
-                if (defaults.Count > 1)
-                {
-                    m.Mark(main, rule, Outcome.Manual,
-                        $"NUKE named several default targets ({string.Join(", ", defaults.Select(d => d.Name ?? d.Lambda))}); Tamp has one. Mark one target .Default(), or add a target that DependsOn the others.");
-                    continue;
-                }
-                if (defaults.Count == 1)
-                {
-                    var (name, component, lambda) = defaults[0];
-                    if (name is null)
-                    {
-                        m.Mark(main, rule, Outcome.Manual, $"NUKE's default target was given as `{lambda}`, which the rewrite can't read as a target. Add .Default() to that target.");
-                        continue;
-                    }
-                    if (!build.Targets.TryGetValue(name, out var target))
-                    {
-                        m.Mark(main, rule, Outcome.Manual, component is null
-                            ? $"Default target '{name}' wasn't found in the build; add .Default() to it."
-                            : $"Default target '{name}' is inherited from the component {component}, so the build has no declaration to put .Default() on. Add a target marked .Default() that DependsOn(nameof({component}.{name})).");
-                        continue;
-                    }
-                    if (!target.AlreadyDefault)
-                        migrations.Single(x => x.Tree == target.Root.SyntaxTree).Edit(target.Root, n => AddDefault((ExpressionSyntax)n));
-                }
+                if (DefaultProblem(entry, build) is { } problem) m.Mark(entry.Main, rule, Outcome.Manual, problem);
+                else if (entry.Calls[0].Defaults is [{ Name: { } name }] && build.Targets[name] is { AlreadyDefault: false } target)
+                    migrations.Single(x => x.Tree == target.Root.SyntaxTree).Edit(target.Root, n => AddDefault((ExpressionSyntax)n));
             }
         }
+    }
+
+    // Why the target NUKE runs by default can't be given `.Default()`; null when it can, or when NUKE had none.
+    private static string? DefaultProblem(EntryPointCalls entry, BuildIndex build)
+    {
+        var defaults = entry.Calls[0].Defaults;
+        if (entry.Calls.Any(c => !c.Defaults.Select(d => d.Lambda).SequenceEqual(defaults.Select(d => d.Lambda))))
+            return $"Main calls Execute with different default targets ({string.Join(" / ", entry.Calls.Select(c => c.Defaults.Count == 0 ? "none" : string.Join(", ", c.Defaults.Select(d => d.Name ?? d.Lambda))))}); "
+                + "Tamp has one, whichever call runs. Mark one target .Default(), and pass the other's name to Execute where it is meant: Execute<T>([\"<Target>\"]).";
+        if (defaults.Count > 1)
+            return $"NUKE named several default targets ({string.Join(", ", defaults.Select(d => d.Name ?? d.Lambda))}); Tamp has one. Mark one target .Default(), or add a target that DependsOn the others.";
+        if (defaults is not [var (name, component, lambda)]) return null;
+        if (name is null) return $"NUKE's default target was given as `{lambda}`, which the rewrite can't read as a target. Add .Default() to that target.";
+        if (build.Targets.ContainsKey(name)) return null;
+        return component is null
+            ? $"Default target '{name}' wasn't found in the build; add .Default() to it."
+            : $"Default target '{name}' is inherited from the component {component}, so the build has no declaration to put .Default() on. Add a target marked .Default() that DependsOn(nameof({component}.{name})).";
     }
 
     private static SyntaxNode AddDefault(ExpressionSyntax root) =>
@@ -230,20 +251,25 @@ public sealed class NukeMigrator
                     root.WithoutTrivia(), SyntaxFactory.IdentifierName("Default")))
             .WithTriviaFrom(root);
 
-    private static SyntaxNode RewriteMain(SyntaxNode node)
+    // `Execute<T>(x => x.Target)` -> `Execute<T>(args)`; a comment among the arguments goes in front of the new one.
+    private static InvocationExpressionSyntax WithArguments(InvocationExpressionSyntax call, string arguments)
     {
-        var method = (MethodDeclarationSyntax)node;
-        var args = SyntaxFactory.ParseArgumentList("(args)");
-        var parameters = SyntaxFactory.ParseParameterList("(string[] args)").WithTriviaFrom(method.ParameterList);
-        method = method.WithParameterList(parameters);
-        if (method.ExpressionBody is { Expression: InvocationExpressionSyntax inv } body)
-            return method.WithExpressionBody(body.WithExpression(inv.WithArgumentList(args.WithTriviaFrom(inv.ArgumentList))));
-        var ret = method.Body!.Statements.OfType<ReturnStatementSyntax>().Single();
-        var call = (InvocationExpressionSyntax)ret.Expression!;
-        return method.ReplaceNode(call, call.WithArgumentList(args.WithTriviaFrom(call.ArgumentList)));
+        var argument = SyntaxFactory.Argument(SyntaxFactory.IdentifierName(arguments)).WithLeadingTrivia(Syntax.InnerComments(call.ArgumentList));
+        call = call.WithArgumentList(call.ArgumentList.WithArguments(SyntaxFactory.SingletonSeparatedList(argument))
+            .WithOpenParenToken(SyntaxFactory.Token(SyntaxKind.OpenParenToken).WithLeadingTrivia(call.ArgumentList.GetLeadingTrivia()))
+            .WithCloseParenToken(SyntaxFactory.Token(SyntaxKind.CloseParenToken).WithTrailingTrivia(call.ArgumentList.GetTrailingTrivia())));
+        return call.Expression is MemberAccessExpressionSyntax { Expression: IdentifierNameSyntax { Identifier.Text: "NukeBuild" } nuke }
+            ? call.ReplaceNode(nuke, SyntaxFactory.IdentifierName(nameof(TampBuild)).WithTriviaFrom(nuke))
+            : call;
     }
-
 }
+
+/// <summary>NUKE's <c>Execute&lt;T&gt;</c> calls in one <c>Main</c>, all of which can be given the command line.</summary>
+/// <param name="Main">The method.</param>
+/// <param name="Calls">The calls, each with the default targets it names.</param>
+/// <param name="Arguments">Main's <c>string[]</c> parameter.</param>
+/// <param name="AddParameter">Main has no parameter yet.</param>
+internal sealed record EntryPointCalls(MethodDeclarationSyntax Main, List<(InvocationExpressionSyntax Call, List<DefaultTarget> Defaults)> Calls, string Arguments, bool AddParameter);
 
 /// <summary>
 /// One default target of NUKE's <c>Execute&lt;T&gt;(x =&gt; x.Target)</c>. <paramref name="Name"/> is null when the
@@ -294,11 +320,14 @@ internal sealed class BuildIndex
     /// <summary>Names of the types the build's own files declare (classes, records, interfaces, enums, delegates).</summary>
     public required HashSet<string> DeclaredTypes { get; init; }
 
-    /// <summary>Namespaces a <c>global using</c> in any build file imports: in scope in every file.</summary>
-    public required HashSet<string> GlobalImports { get; init; }
+    /// <summary>What is imported in every file: by a <c>global using</c> in any of them, or a <c>&lt;Using&gt;</c> item of the project.</summary>
+    public required IReadOnlyList<GlobalUsing> GlobalUsings { get; init; }
 
-    /// <summary>Names a <c>global using X = ...;</c> alias in any build file gives another meaning, in every file.</summary>
-    public required HashSet<string> GlobalAliases { get; init; }
+    /// <summary>Tool families with a call left as it was, in any file: a using that serves every file stays while there is one.</summary>
+    public HashSet<ToolFamily> FamiliesLeft { get; } = [];
+
+    /// <summary>Some file names a component's <c>IDotNet*</c> body by its simple name.</summary>
+    public bool BodiesNeeded { get; set; }
 
     /// <summary>Every identifier any build file writes: what a rule's <c>build_names</c> is checked against.</summary>
     public required HashSet<string> Identifiers { get; init; }
@@ -318,6 +347,35 @@ internal sealed class BuildIndex
 
     /// <summary>The methods and local functions the build declares, by name.</summary>
     public required Dictionary<string, List<DeclaredMethod>> Methods { get; init; }
+
+    /// <summary>The namespaces the build's own files declare, in full.</summary>
+    public required HashSet<string> DeclaredNamespaces { get; init; }
+
+    /// <summary>The first name in the base list of each class the build declares, by class name; null when it has none.</summary>
+    public required Dictionary<string, HashSet<string>> FirstBases { get; init; }
+
+    /// <summary>What the build's methods add to a target's definition, themselves and through each other; filled in as it is asked for.</summary>
+    public Dictionary<SyntaxNode, object> AddedKinds { get; } = [];
+
+    /// <summary>
+    /// A class of the build that is a NUKE (or by now a Tamp) build: it derives from one, through classes the build declares. One whose
+    /// base is a package's counts when it has a target.
+    /// </summary>
+    public bool IsBuildClass(string name)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var next = new Queue<string>([name]);
+        while (next.TryDequeue(out var at))
+        {
+            if (at is "NukeBuild" or nameof(TampBuild)) return true;
+            if (seen.Add(at) && FirstBases.TryGetValue(at, out var bases))
+                foreach (var b in bases) next.Enqueue(b);
+        }
+        return FirstBases.TryGetValue(name, out var own) && own.Count > 0 && DeclaresTarget.Contains(name);
+    }
+
+    /// <summary>The types that declare a property of type <c>Target</c>.</summary>
+    public required HashSet<string> DeclaresTarget { get; init; }
 
     /// <summary>Names of the attribute types the build declares, without <c>Attribute</c>.</summary>
     public required HashSet<string> DeclaredAttributes { get; init; }
@@ -348,7 +406,7 @@ internal sealed class BuildIndex
     private static bool In(NameSyntax name, string ns) =>
         Syntax.WithoutGlobal(name.ToString()) is var text && (text == ns || text.StartsWith(ns + ".", StringComparison.Ordinal));
 
-    public static BuildIndex Create(MigrationMapping mapping, IEnumerable<SyntaxTree> trees)
+    public static BuildIndex Create(MigrationMapping mapping, IEnumerable<SyntaxTree> trees, IReadOnlyList<GlobalUsing> projectUsings)
     {
         trees = trees.ToList();
         var toolAttributes = mapping.Rules.Where(r => r.MatchKind == "field_invocation")
@@ -357,13 +415,14 @@ internal sealed class BuildIndex
         var fields = new HashSet<string>(StringComparer.Ordinal);
         var templateConfiguration = false;
         var declared = new HashSet<string>(StringComparer.Ordinal);
-        var globalImports = new HashSet<string>(StringComparer.Ordinal);
-        var globalAliases = new HashSet<string>(StringComparer.Ordinal);
+        var globalUsings = projectUsings.ToList();
         var identifiers = new HashSet<string>(StringComparer.Ordinal);
         var methods = new Dictionary<string, List<DeclaredMethod>>(StringComparer.Ordinal);
         var attributes = new HashSet<string>(StringComparer.Ordinal);
         var baseNames = new HashSet<string>(StringComparer.Ordinal);
         var namespaces = new HashSet<string>(StringComparer.Ordinal);
+        var firstBases = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        var withTarget = new HashSet<string>(StringComparer.Ordinal);
 
         foreach (var root in trees.Select(t => t.GetRoot()))
         {
@@ -377,21 +436,25 @@ internal sealed class BuildIndex
                         if (type is not ClassDeclarationSyntax) break;
                         var bases = type.BaseList?.Types.Select(b => ComponentSyntax.SimpleName(b.Type)).OfType<string>().ToList() ?? [];
                         baseNames.UnionWith(bases);
+                        if (!firstBases.TryGetValue(type.Identifier.Text, out var first)) firstBases[type.Identifier.Text] = first = new(StringComparer.Ordinal);
+                        if (bases.Count > 0) first.Add(bases[0]);
                         if (type.Identifier.Text.EndsWith("Attribute", StringComparison.Ordinal)) attributes.Add(type.Identifier.Text[..^"Attribute".Length]);
                         if (bases.Any(b => b.EndsWith("Attribute", StringComparison.Ordinal))) attributes.Add(type.Identifier.Text);
                         break;
-                    case BaseNamespaceDeclarationSyntax ns: namespaces.Add(ns.Name.ToString()); break;
-                    case MethodDeclarationSyntax method: Method(method.Identifier.Text, method.ReturnType, method.ParameterList); break;
-                    case LocalFunctionStatementSyntax function: Method(function.Identifier.Text, function.ReturnType, function.ParameterList); break;
+                    case BaseNamespaceDeclarationSyntax ns: namespaces.Add(string.Join(".", ns.AncestorsAndSelf().OfType<BaseNamespaceDeclarationSyntax>().Reverse().Select(n => n.Name.ToString()))); break;
+                    case MethodDeclarationSyntax method: Method(method, method.Identifier.Text, method.ReturnType, method.ParameterList); break;
+                    case LocalFunctionStatementSyntax function: Method(function, function.Identifier.Text, function.ReturnType, function.ParameterList); break;
                     case DelegateDeclarationSyntax @delegate: declared.Add(@delegate.Identifier.Text); break;
-                    case UsingDirectiveSyntax { GlobalKeyword.RawKind: not 0, Alias: { } alias }: globalAliases.Add(alias.Name.Identifier.Text); break;
-                    case UsingDirectiveSyntax { GlobalKeyword.RawKind: not 0, StaticKeyword.RawKind: 0, Name: { } name }: globalImports.Add(Syntax.WithoutGlobal(name.ToString())); break;
+                    case UsingDirectiveSyntax { GlobalKeyword.RawKind: not 0, Name: { } name } u:
+                        globalUsings.Add(new GlobalUsing(Syntax.WithoutGlobal(name.ToString()), u.StaticKeyword != default, u.Alias?.Name.Identifier.Text));
+                        break;
                 }
             }
 
             foreach (var p in root.DescendantNodes().OfType<PropertyDeclarationSyntax>())
             {
-                if (p.Type is not IdentifierNameSyntax { Identifier.Text: "Target" }) continue;
+                if (!ComponentSyntax.IsTarget(p.Type)) continue;
+                if (p.Parent is TypeDeclarationSyntax owner) withTarget.Add(owner.Identifier.Text);
                 if (p.ExpressionBody?.Expression is not SimpleLambdaExpressionSyntax { ExpressionBody: { } body } lambda) continue;
                 var chainRoot = Syntax.ChainRoot(body);
                 if (chainRoot is not IdentifierNameSyntax id || id.Identifier.Text != lambda.Parameter.Identifier.Text) continue;
@@ -414,23 +477,23 @@ internal sealed class BuildIndex
             Targets = targets,
             ToolFields = fields,
             TemplateConfiguration = templateConfiguration,
-            Components = ComponentIndex.Create(mapping, trees),
+            Components = ComponentIndex.Create(mapping, trees, projectUsings),
             Migrated = !trees.Any(t => NamesNuke(t.GetRoot(), mapping)) && trees.Any(t => NamesTamp(t.GetRoot(), namespaces)),
             Declarations = CSharpCompilation.Create("Declarations", trees, options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary)),
-            Methods = methods, DeclaredAttributes = attributes, BaseNames = baseNames,
-            DeclaredTypes = declared, GlobalImports = globalImports, GlobalAliases = globalAliases, Identifiers = identifiers,
+            Methods = methods, DeclaredNamespaces = namespaces, FirstBases = firstBases, DeclaresTarget = withTarget, DeclaredAttributes = attributes, BaseNames = baseNames,
+            DeclaredTypes = declared, GlobalUsings = globalUsings, Identifiers = identifiers,
         };
 
-        void Method(string name, TypeSyntax returns, ParameterListSyntax parameters)
+        void Method(SyntaxNode declaration, string name, TypeSyntax returns, ParameterListSyntax parameters)
         {
             if (!methods.TryGetValue(name, out var list)) methods[name] = list = [];
-            list.Add(new DeclaredMethod(returns, parameters.Parameters, parameters.Parameters.FirstOrDefault()?.Modifiers.Any(SyntaxKind.ThisKeyword) == true));
+            list.Add(new DeclaredMethod(declaration, returns, parameters.Parameters, parameters.Parameters.FirstOrDefault()?.Modifiers.Any(SyntaxKind.ThisKeyword) == true));
         }
     }
 }
 
 /// <summary>A method the build declares, as written.</summary>
-internal sealed record DeclaredMethod(TypeSyntax Returns, SeparatedSyntaxList<ParameterSyntax> Parameters, bool IsExtension);
+internal sealed record DeclaredMethod(SyntaxNode Declaration, TypeSyntax Returns, SeparatedSyntaxList<ParameterSyntax> Parameters, bool IsExtension);
 
 /// <summary>A target property; <see cref="Root"/> is the <c>_</c> its fluent chain starts from.</summary>
 internal sealed record TargetInfo(ExpressionSyntax Root, bool AlreadyDefault);

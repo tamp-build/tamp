@@ -33,6 +33,11 @@ public sealed record MigrationSite(string File, int Line, string RuleId, Outcome
 /// <param name="Marker">The marker's text.</param>
 public sealed record CarriedMarker(string File, int Line, string RuleId, string Marker);
 
+/// <summary>An existing file the migration changed that is neither the build's C# nor its project.</summary>
+/// <param name="File">The file, relative to the repository root.</param>
+/// <param name="Change">What was changed in it.</param>
+public sealed record OtherChange(string File, string Change);
+
 /// <summary>Counts per outcome.</summary>
 public sealed record CoverageSummary(int Applied, int Assisted, int Manual, int Unmapped)
 {
@@ -50,6 +55,9 @@ public sealed class MigrationReport
     public required IReadOnlyList<string> Files { get; init; }
     public required IReadOnlyList<string> ChangedFiles { get; init; }
     public required IReadOnlyList<MigrationSite> Sites { get; init; }
+
+    /// <summary>Those of <see cref="ChangedFiles"/> that existed and are neither C# nor the build project.</summary>
+    public IReadOnlyList<OtherChange> OtherChangedFiles { get; init; } = [];
 
     /// <summary>Markers an earlier run left that are still in the source and are not among <see cref="Sites"/>.</summary>
     public IReadOnlyList<CarriedMarker> CarriedMarkers { get; init; } = [];
@@ -87,6 +95,7 @@ public sealed class MigrationReport
         summary = Summary,
         files = Files,
         changedFiles = ChangedFiles,
+        otherChangedFiles = OtherChangedFiles.Count > 0 ? OtherChangedFiles : null,
         sites = Sites,
         carriedMarkers = CarriedMarkers.Count > 0 ? CarriedMarkers : null,
         nukeGraph = NukeGraph is { } g ? GraphJson(g) : null,
@@ -131,6 +140,15 @@ public sealed class MigrationReport
         md.AppendLine($"| manual (marker only) | {s.Manual} |");
         md.AppendLine($"| unmapped / gap | {s.Unmapped} |");
         md.AppendLine();
+
+        if (OtherChangedFiles.Count > 0)
+        {
+            md.AppendLine($"## Other files changed ({OtherChangedFiles.Count})").AppendLine();
+            md.AppendLine("Neither the build's C# nor its project. Review these too.").AppendLine();
+            md.AppendLine("| File | What changed |").AppendLine("|---|---|");
+            foreach (var o in OtherChangedFiles) md.AppendLine($"| `{o.File}` | {Cell(o.Change)} |");
+            md.AppendLine();
+        }
 
         var markers = Markers.ToList();
         if (markers.Count == 0 && CarriedMarkers.Count == 0)

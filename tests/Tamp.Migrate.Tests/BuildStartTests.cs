@@ -89,6 +89,30 @@ public sealed class BuildStartTests : IDisposable
         Assert.False(File.Exists(Path.Combine(_root, "TARGET-RAN.txt")));
     }
 
+    /// <summary>
+    /// NUKE's namespaces come from a file above the build that another project uses. The file stays as it is, the migrated
+    /// build compiles and starts, and with warnings as errors: nothing is imported that isn't there, or twice.
+    /// </summary>
+    [Theory]
+    [InlineData("Directory.Build.props")]
+    [InlineData("Directory.Build.targets")] // read after the project, so only a target can take its items out
+    public void A_Build_That_Inherits_Nukes_Usings_Compiles_And_The_Shared_File_Is_Not_Changed(string shared)
+    {
+        const string Items = "<Project>\n  <ItemGroup>\n    <Using Include='Nuke.Common'/>\n    <Using Include='Nuke.Common.IO' Condition=\"'$(MSBuildProjectName)' == '_build'\"/>\n    <Using Include='Nuke.Common.Utilities'/>\n  </ItemGroup>\n</Project>\n";
+        Write($"repo/{shared}", Items);
+        Write("repo/build/_build.csproj", Project().Replace("Tamp.Core\" Version=\"1.0.0", "Nuke.Common\" Version=\"9.0.4", StringComparison.Ordinal)
+            .Replace("$(BundledNETCoreAppTargetFrameworkVersion)", $"{Environment.Version.Major}.0", StringComparison.Ordinal) // one the migration keeps
+            .Replace("<OutputType>", "<TreatWarningsAsErrors>true</TreatWarningsAsErrors>\n    <OutputType>", StringComparison.Ordinal));
+        Write("repo/build/Build.cs", "class Build : NukeBuild\n{\n    public static int Main() => Execute<Build>(x => x.A);\n    AbsolutePath Out => RootDirectory / \"out\";\n    Target A => _ => _.Executes(() => { });\n}\n");
+
+        var exit = Program.Run(["nuke", "--root", _root, "--allow-dirty", "--tamp-version", "1.0.0", "--verify"], new DotnetBuildCompiler(Directory.CreateDirectory(Path.Combine(_temp, "scratch")).FullName));
+
+        var verify = VerifyReport.Read(File.ReadAllText(Path.Combine(_root, "tamp-migration.json")))!;
+        Assert.True(verify.Status == VerifyStatus.Clean, Describe(verify));
+        Assert.Equal(MigrateExitCodes.Success, exit);
+        Assert.Equal(Items, File.ReadAllText(Path.Combine(_root, shared)));
+    }
+
     /// <summary>The limit of the start alone is short here, however long the compile takes. The build would run for ever.</summary>
     [Fact]
     public void A_Build_That_Hangs_Is_Stopped_And_Is_Not_Verified()

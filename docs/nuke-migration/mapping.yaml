@@ -16,8 +16,14 @@
 #   nuke/tamp display strings (tamp: null = no equivalent)
 #   match     what the syntactic rewriter looks for (kind + fields):
 #               base_type  {names}               a base-list entry, e.g. `: NukeBuild`
-#               attribute  {names}               an attribute on a member or class
-#               invocation {names, receiver?}    a call `X.Name(...)` / `Name(...)`; receiver = simple name of X
+#               attribute  {names, arguments?}   an attribute on a member or class. arguments = only one that sets one
+#                                                of these properties (`[Parameter(List = true)]`); such an attribute is
+#                                                not reported as applied by an `auto` rule
+#               invocation {names, receiver?, namespace?, on?}
+#                                                a call `X.Name(...)` / `Name(...)`; receiver = simple name of X;
+#                                                namespace = where NUKE's extension method is: only in a file that imports
+#                                                it, and not on a List<T>, whose own method wins; on: definition = only on
+#                                                a target's definition, `_.Name(...)`
 #               generic_invocation {names}       a call with type arguments, `X.Name<T>(...)`: a different NUKE overload.
 #                                                An `invocation` rule never applies to one as auto; with no rule
 #                                                of this kind the call is marked.
@@ -30,9 +36,11 @@
 #                                                in full (`Namespace.Name`, `global::`, through a namespace alias)
 #                                                always matches, and a rename then writes the Tamp name in full
 #               type_constraint {names}          a `where T : Name` constraint
-#               member     {names}               a member access `x.Name` (not invoked), or a member declared with that name
+#               member     {names}               a member access `x.Name` (not invoked), or a member declared with that name.
+#                                                With a handler, a member whose type has that name
 #               member_access {names}            a member access `x.Name` / `x?.Name` (not invoked) only
-#               using      {namespace}           a using directive for this namespace or a child of it
+#               using      {namespace}           a using directive for this namespace or a child of it, `global` ones and the
+#                                                project's <Using> items included
 #               entrypoint {}                    `Main() => Execute<T>(x => x.Target)`
 #               component_member {}              a member of a Nuke.Components interface, as the build declares it
 #                                                (`T I.X`, or a public `X` on a class that implements I) or reads
@@ -50,6 +58,8 @@
 #               template {to}                    replace the whole match; placeholders {receiver} {args}
 #               remove                           delete the matched node
 #               handler  {name}                  code-defined transform; names are listed in `handlers`
+#   in_interface  {Name: expression}: what a matched name is written as inside an interface. NUKE's interfaces extend
+#             INukeBuild and get it from there; Tamp's have no base. `NukeBuild.Name` is written this way anywhere
 #   marker    the TAMP-MIGRATE text (required for assisted/manual; never on auto)
 #   since     {version, names?, marker}: Tamp behaviour the rewrite relies on that arrived in `version`. When
 #             --tamp-version asks for an older Tamp, a site (of one of `names`, when given) gets the same rewrite
@@ -116,8 +126,10 @@ source: docs/nuke-migration/mapping-reference.md
 adr: docs/adr/0021-nuke-to-tamp-migration.md
 
 handlers:
-  entrypoint-default: "Rewrite Main to `public static int Main(string[] args) => Execute<T>(args);` and add `.Default()` to the target Execute selected."
-  usings: "Drop `using Nuke.*`; add `using Tamp;` plus one using per tool family / component namespace the build uses. A Nuke namespace with no mapping is left with a marker."
+  entrypoint-default: "In Main, `Execute<T>(x => x.Target)` becomes `Execute<T>(args)`, with a `string[] args` parameter when Main has none (its own name is used when it has one), and the target gets `.Default()`. What else Main does stays. A call that can't be given the command line (outside Main, in a static local function, `args` already in use, a parameter that Main changes) is marked."
+  generated-projects: "`[Solution(GenerateProjects = true)]` loses the argument, under a marker, and so does each read of a generated accessor that is written on the member (`Solution.MyProject`, `this.Solution?.MyProject`)."
+  redeclared-target: "`new Target X` in an interface that inherits an X from another gets a marker, unless every build class that implements the interface has an X itself. Tamp finds the two ambiguous and doesn't start."
+  usings: "Drop `using Nuke.*`; add `using Tamp;` plus one using per tool family / component namespace the build uses. A Nuke namespace with no mapping is left with a marker. A `global using` is replaced by a `global using`, and a <Using> item of the build project, or of a Directory.Build file in its directory, by an item (one with no mapping is removed there, under a marker). A Directory.Build file above the build directory can serve other projects and is never written: the build project removes its NUKE items for itself, under a marker. An alias of a mapped namespace stays and names Tamp's. A name written in full (`Nuke.Common.X`) gets Tamp's namespace where Tamp has an X, else a marker."
   scaffold-bootstrap: "Generate tamp.sh / tamp.cmd and the dotnet-tamp tool-manifest entry (the `tamp init` scaffold); NUKE's scripts and .nuke/ are left for the user to delete."
   configuration-class: "Remove the `nuke :setup` template's `class Configuration : Enumeration` (just Debug and Release) so the build uses Tamp's built-in Configuration; any other Enumeration is marked."
   build-project: "Rewrite the NUKE build project in place: drop Nuke.* references and Nuke* properties, add Tamp.Core plus one package per wrapper family the build uses; keep everything else."
@@ -128,7 +140,7 @@ handlers:
   component-contracts: "For each `supply` member of an interface the class implements, directly or through another component: generate the declaration when the class has no such member; forward to the build's own member when it has one that can't implement the interface (a field, or not public); mark it when its type differs. A public property of the right type is left alone."
   component-target-override: "`Target I.X => ...` on a build class, where X is the component's target, becomes `[OverridesComponent] public Target X => ...`; a public `Target X` gets the attribute. A body that calls Inherit is left as written under a manual marker: Tamp has no Inherit, and the override would replace what Inherit kept."
   parameter-unbound: "A `[Parameter]` that Tamp doesn't bind gets a marker instead of a name: a member of an interface, a static one, a property without a setter, and what is private in a base class. ParameterBinder takes the instance fields (readonly and private ones too) and the properties with a setter that reflection finds on the build class."
-  executes-order: "A target with several `Executes` whose bodies Tamp runs in another order than they are written gets one marker. Tamp runs plain code first, then async code, then the commands bodies return; NUKE runs them as written. A body that is a tool call (`() => DotNetBuild(...)`) returns a command; one that is a block with tool calls as statements is code. Bodies in branches that exclude each other are not compared."
+  executes-order: "A target with several `Executes` whose bodies Tamp runs in another order than they are written gets one marker. Tamp runs plain code first, then async code, then the commands bodies return; NUKE runs them as written. Bodies added by a method of the build that takes a definition and returns one count where it is called. A body that is a tool call (`() => DotNetBuild(...)`) returns a command; one that is a block with tool calls as statements is code. Bodies in branches that exclude each other are not compared."
   produces-outside-root: "`Produces(RootDirectory.Parent / ...)`, `Produces(RootDirectory / \"..\" / ...)` and `Produces(Path.GetTempPath() ...)` get a marker: Tamp records outputs under the repository root only. A path the call itself doesn't show to be outside is left alone; Tamp warns about it when the target runs."
   parameter-name: "A `[Parameter]` whose command-line switch or environment variable Tamp derives differently than NUKE gets a marker with both names and the `Name` / `EnvironmentVariable` that keep NUKE's. One with the same names stays injection.parameter, applied. NUKE keeps known words whole (NuGet, GitHub, MSBuild, ...: `NuGetSource` -> `--nuget-source`); Tamp splits them (`--nu-get-source`)."
   component-target: "`.DependsOn<I>(x => x.Target)`, `.DependsOn(((I)this).Target)`, `.DependsOn((this as I).Target)`, `.DependsOn(From<I>().Target)` and `.DependsOn(i.Target)` with `i` declared as I in the same file -> `.DependsOn(nameof(I.Target))`, likewise Before / After / Triggers / TriggeredBy. Any other single argument is marked unless it is the name of a target the build declares (a local, parameter or field that holds one is not): Tamp reads the name off the argument as written. A call with several non-generic targets stays as written: Tamp finds those by their delegates, as NUKE does. In the generic form a single named argument loses its name, and a comment inside the lambda is kept. Applied when `I` is declared in the build or is an interface of `components.interfaces` that has the target (inherited ones included); for any other `I` the rewrite is made and marked. The bare `.Before<I>()`, arguments that aren't `x => x.Target`, several named arguments, a preprocessor directive among the arguments, and an `I` of components.unshipped are marked and left as written."
@@ -140,6 +152,119 @@ namespaces:
   Nuke.Common.Tooling: Tamp
   Nuke.Common.Execution: Tamp
   Nuke.Common.Git: Tamp
+
+# Every namespace the NUKE packages declare (read from the source of 8.0.0, 9.0.4 and 10.1.0). A `Nuke.` namespace that is
+# not here is the user's own or another package's: a <Using> item of it, or a name written in full, is left alone.
+nuke_namespaces:
+  - Nuke.Build.Execution.Extensions
+  - Nuke.Build.Shared
+  - Nuke.CodeGeneration
+  - Nuke.CodeGeneration.Generators
+  - Nuke.CodeGeneration.Model
+  - Nuke.CodeGeneration.Writers
+  - Nuke.Common
+  - Nuke.Common.CI
+  - Nuke.Common.CI.AppVeyor
+  - Nuke.Common.CI.AppVeyor.Configuration
+  - Nuke.Common.CI.AzurePipelines
+  - Nuke.Common.CI.AzurePipelines.Configuration
+  - Nuke.Common.CI.Bamboo
+  - Nuke.Common.CI.Bitbucket
+  - Nuke.Common.CI.Bitrise
+  - Nuke.Common.CI.GitHubActions
+  - Nuke.Common.CI.GitHubActions.Configuration
+  - Nuke.Common.CI.GitLab
+  - Nuke.Common.CI.Jenkins
+  - Nuke.Common.CI.SpaceAutomation
+  - Nuke.Common.CI.SpaceAutomation.Configuration
+  - Nuke.Common.CI.TeamCity
+  - Nuke.Common.CI.TeamCity.Configuration
+  - Nuke.Common.CI.TravisCI
+  - Nuke.Common.ChangeLog
+  - Nuke.Common.Execution
+  - Nuke.Common.Execution.Theming
+  - Nuke.Common.Git
+  - Nuke.Common.Gitter
+  - Nuke.Common.IO
+  - Nuke.Common.ProjectModel
+  - Nuke.Common.Tooling
+  - Nuke.Common.Tools.AzureKeyVault
+  - Nuke.Common.Tools.AzureSignTool
+  - Nuke.Common.Tools.BenchmarkDotNet
+  - Nuke.Common.Tools.Boots
+  - Nuke.Common.Tools.Chocolatey
+  - Nuke.Common.Tools.CloudFoundry
+  - Nuke.Common.Tools.CodeMetrics
+  - Nuke.Common.Tools.Codecov
+  - Nuke.Common.Tools.CorFlags
+  - Nuke.Common.Tools.CoverallsNet
+  - Nuke.Common.Tools.Coverlet
+  - Nuke.Common.Tools.Discord
+  - Nuke.Common.Tools.DocFX
+  - Nuke.Common.Tools.Docker
+  - Nuke.Common.Tools.DotCover
+  - Nuke.Common.Tools.DotMemoryUnit
+  - Nuke.Common.Tools.DotNet
+  - Nuke.Common.Tools.DotnetPackaging
+  - Nuke.Common.Tools.EntityFramework
+  - Nuke.Common.Tools.Fixie
+  - Nuke.Common.Tools.Git
+  - Nuke.Common.Tools.GitHub
+  - Nuke.Common.Tools.GitLink
+  - Nuke.Common.Tools.GitReleaseManager
+  - Nuke.Common.Tools.GitVersion
+  - Nuke.Common.Tools.Helm
+  - Nuke.Common.Tools.ILRepack
+  - Nuke.Common.Tools.InnoSetup
+  - Nuke.Common.Tools.Kubernetes
+  - Nuke.Common.Tools.MSBuild
+  - Nuke.Common.Tools.MSpec
+  - Nuke.Common.Tools.MakeNSIS
+  - Nuke.Common.Tools.Mastodon
+  - Nuke.Common.Tools.MauiCheck
+  - Nuke.Common.Tools.MinVer
+  - Nuke.Common.Tools.NSwag
+  - Nuke.Common.Tools.NUnit
+  - Nuke.Common.Tools.NerdbankGitVersioning
+  - Nuke.Common.Tools.Netlify
+  - Nuke.Common.Tools.Npm
+  - Nuke.Common.Tools.NuGet
+  - Nuke.Common.Tools.NuGetKeyVaultSignTool
+  - Nuke.Common.Tools.OctoVersion
+  - Nuke.Common.Tools.Octopus
+  - Nuke.Common.Tools.OpenCover
+  - Nuke.Common.Tools.Paket
+  - Nuke.Common.Tools.PowerShell
+  - Nuke.Common.Tools.Pulumi
+  - Nuke.Common.Tools.Pwsh
+  - Nuke.Common.Tools.ReSharper
+  - Nuke.Common.Tools.ReportGenerator
+  - Nuke.Common.Tools.SignClient
+  - Nuke.Common.Tools.SignPath
+  - Nuke.Common.Tools.SignTool
+  - Nuke.Common.Tools.Slack
+  - Nuke.Common.Tools.SonarScanner
+  - Nuke.Common.Tools.SpecFlow
+  - Nuke.Common.Tools.Squirrel
+  - Nuke.Common.Tools.StaticWebApps
+  - Nuke.Common.Tools.Teams
+  - Nuke.Common.Tools.TestCloud
+  - Nuke.Common.Tools.Twitter
+  - Nuke.Common.Tools.Unity
+  - Nuke.Common.Tools.Unity.Logging
+  - Nuke.Common.Tools.VSTest
+  - Nuke.Common.Tools.VSWhere
+  - Nuke.Common.Tools.WebConfigTransformRunner
+  - Nuke.Common.Tools.Xunit
+  - Nuke.Common.Utilities
+  - Nuke.Common.Utilities.Collections
+  - Nuke.Common.Utilities.Net
+  - Nuke.Common.ValueInjection
+  - Nuke.Components
+  - Nuke.GlobalTool
+  - Nuke.GlobalTool.Rewriting.Cake
+  - Nuke.Utilities.Text.Json
+  - Nuke.Utilities.Text.Yaml
 
 packages:
   # Not .NET tools: the package holds the program, or a library, and the tool is another package.
@@ -260,6 +385,16 @@ rules:
     match: { kind: identifier, names: [InvokedTargets, SkippedTargets, ScheduledTargets, RunningTargets, AbortedTargets, FailedTargets, SucceededTargets, FinishedTargets] }
     marker: "TampBuild doesn't expose which targets were invoked or how they ended. Decide from a [Parameter] or an OnlyWhen condition instead, or move the conditional work into its own target."
 
+  - id: boilerplate.for-each
+    category: boilerplate
+    tier: manual
+    also_tamp: true
+    nuke: "items.ForEach(x => ...) / items.ForEachLazy(x => ...) (Nuke.Common.Utilities.Collections)"
+    tamp: "foreach (var x in items) ..."
+    match: { kind: invocation, names: [ForEach, ForEachLazy], namespace: Nuke.Common.Utilities.Collections }
+    marker: "ForEach and ForEachLazy on a sequence are NUKE's extensions, and Tamp has neither. Write a foreach loop, or .ToList().ForEach(...). ForEachLazy ran its action while the result was enumerated: Select(x => { ...; return x; })."
+    note: "Only in a file that imports the namespace. List<T> has a ForEach of its own: a receiver that is plainly a List is not marked."
+
   # ---- injection ----
   - id: injection.parameter
     category: injection
@@ -289,6 +424,41 @@ rules:
     marker: "If they change, update every CI file, script and document that passes the value (the migration doesn't read them). NUKE also took other spellings (any case, with or without dashes or underscores); Tamp takes exactly these."
     note: "Only on a parameter whose names differ; the others are injection.parameter. The marker is about the names, so --verify ties no compiler error to it."
     verify: [Tamp.ParameterAttribute.Name, Tamp.ParameterAttribute.EnvironmentVariable]
+  - id: injection.attribute-arguments
+    category: injection
+    tier: manual
+    nuke: "[Parameter(List = true, Separator = \"+\", ValueProviderMember = nameof(X))] / [Solution(SuppressBuildProjectCheck = true)]"
+    tamp: null
+    match: { kind: attribute, names: [Parameter, Solution], arguments: [List, Separator, ValueProviderType, ValueProviderMember, SuppressBuildProjectCheck] }
+    marker: "Tamp's attribute doesn't have every property set here: [Parameter] has Name and EnvironmentVariable, [Solution] has a path. Remove the others. A parameter is one value: for NUKE's lists (List, Separator, or an array type) take a string and split it; check allowed values (ValueProviderType, ValueProviderMember) in a target."
+    verify: [Tamp.ParameterAttribute.Name, Tamp.ParameterAttribute.EnvironmentVariable, Tamp.SolutionAttribute]
+  - id: injection.solution-generated
+    category: injection
+    tier: assisted
+    nuke: "[Solution(GenerateProjects = true)] readonly Solution Solution; ... Solution.MyProject"
+    tamp: "[Solution] readonly Solution Solution; ... Solution.GetProject(\"MyProject\")"
+    match: { kind: attribute, names: [Solution], arguments: [GenerateProjects] }
+    rewrite: { kind: handler, name: generated-projects }
+    marker: "GenerateProjects is removed: Tamp generates no project accessors. The field's type is Tamp's Solution (rename it if it was a generated class). Each Solution.<Project> the rewrite found is marked where it is read; write Solution.GetProject(\"<name>\") there."
+    verify: [Tamp.SolutionAttribute, Tamp.Solution.GetProject]
+  - id: injection.ci-host
+    category: injection
+    tier: manual
+    nuke: "[CI] readonly GitHubActions GitHubActions;"
+    tamp: "CiHost.Detect() as GitHubActionsHost"
+    match: { kind: attribute, names: [CI] }
+    marker: "Tamp injects no CI host. Remove the attribute and declare a property: GitHubActionsHost GitHubActions => CiHost.Detect() as GitHubActionsHost (null on another host, and locally, as in NUKE). There are also AzureDevOpsHost and TeamCityHost; for any other host read its environment variables."
+    verify: [Tamp.CiHost.Detect, Tamp.GitHubActionsHost, Tamp.AzureDevOpsHost, Tamp.TeamCityHost]
+  - id: injection.ci-host-members
+    category: injection
+    tier: manual
+    also_tamp: true
+    nuke: "GitHubActions.RepositoryOwner / .EventPath / .RefType / .RunAttempt / .ServerUrl / .StepSummaryFile / .JobId / .GitHubEvent / .PullRequestNumber / .PullRequestAction"
+    tamp: "Environment.GetEnvironmentVariable(\"GITHUB_REPOSITORY_OWNER\")"
+    match: { kind: member_access, names: [RepositoryOwner, EventPath, RefType, RunAttempt, ServerUrl, StepSummaryFile, JobId, GitHubEvent, PullRequestNumber, PullRequestAction], build_names: [GitHubActions] }
+    marker: "Tamp's GitHubActionsHost doesn't have this member. Read the environment variable: RepositoryOwner is GITHUB_REPOSITORY_OWNER, EventPath GITHUB_EVENT_PATH, RefType GITHUB_REF_TYPE, RunAttempt GITHUB_RUN_ATTEMPT, ServerUrl GITHUB_SERVER_URL, StepSummaryFile GITHUB_STEP_SUMMARY (or AppendStepSummary). GitHubEvent, PullRequestNumber and PullRequestAction come from the JSON file at GITHUB_EVENT_PATH; JobId from the GitHub API. If this is not NUKE's GitHubActions, delete the marker."
+    note: "Matched by member name, in a build that names GitHubActions anywhere."
+    verify: [Tamp.GitHubActionsHost, Tamp.GitHubActionsHost.AppendStepSummary]
   - id: injection.solution
     category: injection
     tier: auto
@@ -420,7 +590,11 @@ rules:
     tamp: "IsLocalBuild / IsServerBuild"
     match: { kind: identifier, names: [IsLocalBuild, IsServerBuild] }
     rewrite: { kind: keep }
-    verify: [Tamp.TampBuild.IsLocalBuild, Tamp.TampBuild.IsServerBuild]
+    in_interface:
+      IsLocalBuild: "(HostProfileBuilder.Build().Ci is null)"
+      IsServerBuild: "(HostProfileBuilder.Build().Ci is not null)"
+    note: "Protected in TampBuild, so an interface can't name them; the expression is what they return."
+    verify: [Tamp.TampBuild.IsLocalBuild, Tamp.TampBuild.IsServerBuild, Tamp.HostProfileBuilder.Build, Tamp.HostProfile.Ci]
   - id: injection.host
     category: injection
     tier: assisted
@@ -438,6 +612,7 @@ rules:
     tamp: "RootDirectory"
     match: { kind: identifier, names: [RootDirectory] }
     rewrite: { kind: keep }
+    in_interface: { RootDirectory: TampBuild.RootDirectory }
     verify: [Tamp.TampBuild.RootDirectory]
   - id: paths.temporary-directory
     category: paths
@@ -446,7 +621,16 @@ rules:
     tamp: "TemporaryDirectory"
     match: { kind: identifier, names: [TemporaryDirectory] }
     rewrite: { kind: keep }
+    in_interface: { TemporaryDirectory: TampBuild.TemporaryDirectory }
     verify: [Tamp.TampBuild.TemporaryDirectory]
+  - id: paths.build-project
+    category: paths
+    tier: manual
+    nuke: "BuildProjectDirectory / BuildProjectFile / BuildAssemblyDirectory / BuildAssemblyFile"
+    tamp: null
+    match: { kind: identifier, names: [BuildProjectDirectory, BuildProjectFile, BuildAssemblyDirectory, BuildAssemblyFile] }
+    marker: "TampBuild doesn't have this path. Write the build project's from the root (RootDirectory / \"build\"), and the assembly's from AppContext.BaseDirectory."
+    verify: [Tamp.TampBuild.RootDirectory]
   - id: paths.absolute-path
     category: paths
     tier: auto
@@ -722,6 +906,41 @@ rules:
     match: { kind: invocation, names: [WhenSkipped, DependentFor, TryDependsOn, TryBefore, TryAfter, TryTriggers, TryTriggeredBy, TryDependentFor] }
     marker: "No direct Tamp equivalent. Restate it with DependsOn / Before / After / TriggeredBy."
 
+  - id: target_dsl.when
+    category: target_dsl
+    tier: manual
+    nuke: "_.When(IsServerBuild, _ => _.Produces(...))"
+    tamp: null
+    match: { kind: invocation, names: [When], on: definition }
+    marker: "Tamp's definition has no When (NUKE's applied the lambda if the condition held). Use a conditional expression on the chain: `_ => condition ? <chain with it> : <chain without>`, or OnlyWhen(() => condition) if the whole target depends on it."
+    verify: [Tamp.ITargetDefinition.OnlyWhen]
+  - id: target_dsl.base
+    category: target_dsl
+    tier: manual
+    nuke: "public override Target Compile => _ => _.Base().Executes(...)"
+    tamp: "public override Target Compile => _ => base.Compile(_).Executes(...)"
+    match: { kind: invocation, names: [Base], on: definition }
+    marker: "Tamp's definition has no Base(). In NUKE it began from the target this one overrides in the base class: call that target on the definition instead, `_ => base.<Target>(_)...`."
+    verify: [Tamp.Target]
+  - id: target_dsl.depends-on-context
+    category: target_dsl
+    tier: manual
+    nuke: ".DependsOnContext<T>()"
+    tamp: null
+    match: { kind: generic_invocation, names: [DependsOnContext] }
+    marker: "Tamp has no DependsOnContext. NUKE set the context up before this target and cleaned it up after: do both in the target's body with try/finally, or in targets of their own (the cleanup one with AssuredAfterFailure)."
+    verify: [Tamp.ITargetDefinition.AssuredAfterFailure]
+  - id: target_dsl.redeclared-target
+    category: target_dsl
+    tier: assisted
+    nuke: "interface IB : IA { new Target Zip => _ => _ ...; } (IA has a Zip)"
+    tamp: "interface IB : IA { Target IA.Zip => _ => _ ...; }"
+    match: { kind: member, names: [Target] }
+    rewrite: { kind: handler, name: redeclared-target }
+    marker: "An interface this one extends has a target of the same name. NUKE ran this one; Tamp stops every run with \"Ambiguous component target\". Implement the inherited one here, `Target <Interface>.<Target> => ...`, or declare the target on the build class with [OverridesComponent]."
+    note: "Left as written: it compiles, so --verify finds no error. Not marked when every class that implements the interface declares the target."
+    verify: [Tamp.OverridesComponentAttribute]
+
   # ---- logging ----
   - id: logging.serilog
     category: logging
@@ -740,7 +959,7 @@ rules:
     tamp: "using Tamp.Components; (+ using Tamp.Components.NetCli.V<N>; when the build implements IRestore / ICompile / ITest / IPack)"
     match: { kind: using, namespace: Nuke.Components }
     rewrite: { kind: handler, name: components-namespace }
-    marker: "Tamp.Components keeps NUKE's interface names, but IRestore / ICompile / ITest / IPack are abstract shapes here (a target and a *Plan()); the dotnet bodies are IDotNet* in Tamp.Components.NetCli.V{N}. A member NUKE's interfaces have and Tamp's lack is marked where the build declares it, and where it reads it through the interface by name: From<I>(), a cast, a variable declared as the interface, nameof, or the bare name inside an interface that extends the component. A read through a value whose type the code doesn't spell out isn't found."
+    marker: "Tamp.Components keeps NUKE's interface names, but IRestore / ICompile / ITest / IPack are abstract shapes here (a target and a *Plan()); the dotnet bodies are IDotNet* in Tamp.Components.NetCli.V{N}. A member NUKE's interfaces have and Tamp's lack is marked where the build declares it, and where it reads it through the interface by name: From<I>(), a cast, a variable declared as the interface, nameof, or the bare name inside an interface that extends the component; and, by the member's name, where the code doesn't say what type the value is."
     verify: [Tamp.Components.IHazSolution, Tamp.Components.IHazConfiguration, Tamp.Components.IHazArtifacts, Tamp.Components.IRestore, Tamp.Components.ICompile, Tamp.Components.ITest, Tamp.Components.IPack]
   - id: components.dotnet-bodies
     category: components
@@ -781,7 +1000,7 @@ rules:
     tier: manual
     nuke: "IPublish, IReportCoverage, IReportIssues, IReportDuplicates, IHazReports, ISignPackages, ICreateGitHubRelease, IGlobalTool, IHazGitVersion, IHazGitRepository, IHazChangelog, IHazNerdbankGitVersioning, IHazTwitterCredentials"
     tamp: null
-    match: { kind: identifier, names: [IPublish, IReportCoverage, IReportTestCount, IReportIssues, ISignPackages, IHazGitVersion, IHazGitRepository, IHazChangelog, IHazNerdbankGitVersioning, IHazTwitterCredentials, IReportDuplicates, IHazReports, ICreateGitHubRelease, IGlobalTool] }
+    match: { kind: identifier, names: [IPublish, IReportCoverage, IReportIssues, ISignPackages, IHazGitVersion, IHazGitRepository, IHazChangelog, IHazNerdbankGitVersioning, IHazTwitterCredentials, IReportDuplicates, IHazReports, ICreateGitHubRelease, IGlobalTool] }
     marker: "Tamp.Components doesn't ship this component. Restate on the build class what the build used of it, then remove it."
   - id: components.nuke-build-constraint
     category: components

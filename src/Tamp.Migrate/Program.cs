@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Text;
 using Tamp.Migrate.Mapping;
 using Tamp.Migrate.Report;
 using Tamp.Migrate.Rewriting;
@@ -10,8 +11,8 @@ namespace Tamp.Migrate;
 /// <summary>
 /// <c>tamp-migrate nuke [--root &lt;dir&gt;] [--build-dir &lt;dir&gt;] [--dry-run] [--verify] [--verify-timeout &lt;s&gt;]
 /// [--allow-dirty] [--package-major &lt;N&gt;] [--tamp-version &lt;v&gt;]</c>, also reached as <c>tamp migrate nuke …</c>.
-/// Rewrites the NUKE build in place (review with <c>git diff</c>): its C# files, its build project, and
-/// <c>tamp init</c>'s bootstrap. Writes <c>tamp-migration.json</c> and <c>tamp-migration.md</c> to the root.
+/// Rewrites the NUKE build in place (review with <c>git diff</c>): its C# files, its build project, NUKE's
+/// <c>&lt;Using&gt;</c> items in a <c>Directory.Build</c> file beside it, and <c>tamp init</c>'s bootstrap. Writes <c>tamp-migration.json</c> and <c>tamp-migration.md</c> to the root.
 /// With <c>--verify</c> it then compiles the migrated build, reports the compiler errors no marker
 /// accounts for, and starts a build that compiles with <c>--list</c>. Exit codes: <see cref="MigrateExitCodes"/>.
 /// </summary>
@@ -169,12 +170,15 @@ internal static class Program
                 return MigrateExitCodes.Report;
         }
 
-        // Quartz.NET-style forks (Fallout) or a build that's already Tamp: say so rather than report silence.
+        // Quartz.NET-style forks (Fallout): say so rather than report silence.
         // Not when re-checking with --dry-run --verify: there an already-migrated build is the expected input.
-        if (!(dryRun && verify) && !result.Report.Sites.Any(x => x.RuleId is "boilerplate.base-class" or "boilerplate.usings"))
+        if (result.AlreadyMigrated)
+            Console.WriteLine($"tamp-migrate: the build under {buildDir} is already migrated: this run looked for markers that are left.");
+        else if (!(dryRun && verify) && !result.Report.Sites.Any(x => x.RuleId is "boilerplate.base-class" or "boilerplate.usings"))
             Console.Error.WriteLine($"tamp-migrate: warning: no NukeBuild class and no Nuke.* usings under {buildDir}. "
                 + "Is this a NUKE 8+ build? (Forks with their own namespaces, such as Fallout, aren't recognised.)");
 
+        foreach (var notice in Notices(result.Report, dryRun)) Console.WriteLine($"tamp-migrate: {notice}");
         foreach (var warning in result.Warnings)
             Console.Error.WriteLine($"tamp-migrate: warning: {warning}");
 
@@ -185,6 +189,10 @@ internal static class Program
         return result.Report.Verify is { } verified ? Announce(verified) : MigrateExitCodes.Success;
     }
 
+    /// <summary>One line for each file changed that is neither the build's C# nor its project: a user need not expect those.</summary>
+    internal static IEnumerable<string> Notices(MigrationReport report, bool dryRun) =>
+        report.OtherChangedFiles.Select(o => $"{(dryRun ? "would also change" : "also changed")} {o.File}: {o.Change}.");
+
     // Puts the migrated build on disk. `written` gets each file as it is done; the result says which one failed, if one did.
     private static string? Rewrite(string root, MigrationResult result, List<string> written)
     {
@@ -193,7 +201,7 @@ internal static class Program
             .Concat(result.Generated.Select(g => (g.Path, Do: (Action<string>)(target =>
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-                File.WriteAllText(target, g.Text);
+                File.WriteAllText(target, g.Text, g.Change is null ? Utf8 : EncodingOf(target));
                 if (g.Executable && !OperatingSystem.IsWindows())
                     File.SetUnixFileMode(target, File.GetUnixFileMode(target) | UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute);
             }))));
@@ -204,6 +212,16 @@ internal static class Program
             written.Add(path);
         }
         return null;
+    }
+
+    private static readonly UTF8Encoding Utf8 = new(encoderShouldEmitUTF8Identifier: false);
+
+    // What a file that isn't the build's own is written back in: its byte order mark is not the migration's to change.
+    private static Encoding EncodingOf(string path)
+    {
+        using var reader = new StreamReader(path, Utf8, detectEncodingFromByteOrderMarks: true);
+        reader.Peek();
+        return reader.CurrentEncoding;
     }
 
     private static string Rewritten(List<string> written) => written.Count == 0
@@ -281,8 +299,10 @@ internal static class Program
     {
         w.WriteLine("tamp migrate nuke [--root <dir>] [--build-dir <dir>] [--dry-run] [--verify] [--verify-timeout <s>] [--allow-dirty] [--package-major <N>] [--tamp-version <v>]");
         w.WriteLine();
-        w.WriteLine("  Preview. Rewrites a NUKE build to Tamp in place: its C# files, its build project, and the");
-        w.WriteLine("  tamp init bootstrap (tamp.sh, tamp.cmd, the dotnet-tamp tool entry). Auto-tier mappings are");
+        w.WriteLine("  Preview. Rewrites a NUKE build to Tamp in place: its C# files, its build project, NUKE's <Using>");
+        w.WriteLine("  items in a Directory.Build.props or .targets in the build directory, and the tamp init bootstrap");
+        w.WriteLine("  (tamp.sh, tamp.cmd, the dotnet-tamp entry in .config/dotnet-tools.json). A Directory.Build file");
+        w.WriteLine("  above the build directory is not changed. Auto-tier mappings are");
         w.WriteLine("  applied; every other recognised site gets a // TAMP-MIGRATE(<id>) marker. Writes");
         w.WriteLine("  tamp-migration.json and tamp-migration.md to the root.");
         w.WriteLine();

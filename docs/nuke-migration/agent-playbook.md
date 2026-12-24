@@ -71,7 +71,7 @@ If a setting has no setter in Tamp, pass the MSBuild property with `.SetProperty
 
 ### Traps that compile
 
-The first two can be in code with no marker. The rewriter marks the second, and the first where the call itself shows a path outside the root; versions up to 1.21.2 marked neither, and no version reads an `#if` branch that isn't active. Search for them in every build. The rest carry a marker, or are mistakes made while resolving one.
+The first two can be in code with no marker. The rewriter marks the second, and the first where the call itself shows a path outside the root; versions up to 1.21.2 marked neither, and no version reads an `#if` branch that isn't active (later versions print a warning for one that names something of NUKE's). Search for them in every build. The rest carry a marker, or are mistakes made while resolving one.
 
 | You see | What happens | Write |
 |---|---|---|
