@@ -105,6 +105,7 @@ Target NotifyOpsOnFailure => _ => _
 - A handler's failure does **not** reverse the original failure. `Deploy` is still the `FailedTarget` in the result.
 - Multiple handlers for the same failed target all run; they're independent.
 - `OnFailureOf` is intentionally excluded from cycle detection — runtime-only.
+- Under `--enforce=agent`, a handler's side effects are denied like any other target's. That ends the handler; the other handlers still run. See [capability tiers](Agent-Channel#capability-tiers).
 - The handler can read `Git`, `Solution`, `[Parameter]` properties — same context as any target.
 
 ### vs. AssuredAfterFailure (next section)

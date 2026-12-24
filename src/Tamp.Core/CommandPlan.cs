@@ -23,6 +23,10 @@ public sealed record CommandPlan
     /// </summary>
     public CapabilityTier RequiredCapability { get; init; } = CapabilityTier.Safe;
 
+    /// <summary>The tier the capability gate judges this command by: declared secrets make it side-effectful.</summary>
+    internal CapabilityTier GatedTier
+        => Secrets.Count > 0 && RequiredCapability < CapabilityTier.SideEffectful ? CapabilityTier.SideEffectful : RequiredCapability;
+
     /// <summary>
     /// Optional content fed to the child process's standard input. Used by
     /// wrappers whose underlying tool accepts a sensitive value via stdin

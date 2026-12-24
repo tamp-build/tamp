@@ -205,9 +205,31 @@ public static class BuildEvents
     /// are visible on the canonical stream, not only on the ADR-0018 span. The executor's own
     /// declarative loop emits these itself and suppresses this call to avoid double emission.
     /// </remarks>
+    /// <exception cref="CapabilityDeniedException">
+    /// #245: under <c>--enforce=agent</c> without <c>--allow-side-effects</c>, the plan is side-effectful. Nothing was
+    /// announced; do not start the process.
+    /// </exception>
     public static string? ToolInvoked(CommandPlan plan)
     {
+        ThrowIfDenied(plan);
+        return Announce(plan);
+    }
+
+    /// <summary>
+    /// #245: ask the running build's capability gate about a command target code is about to start; emits
+    /// <c>gate.evaluated</c>. No-op when inactive, and for the executor's own dispatch, which has already asked.
+    /// </summary>
+    /// <exception cref="CapabilityDeniedException">The gate denies it.</exception>
+    internal static void ThrowIfDenied(CommandPlan plan)
+    {
         if (plan is null) throw new ArgumentNullException(nameof(plan));
+        if (Suppressed.Value || Current.Value?.CommandBlocked is not { } blocked) return;
+        if (blocked(plan)) throw new CapabilityDeniedException(plan.Executable);
+    }
+
+    /// <summary><see cref="ToolInvoked"/> for a caller that has already asked the gate.</summary>
+    internal static string? Announce(CommandPlan plan)
+    {
         var scope = Current.Value;
         if (scope is null || Suppressed.Value) return null;
 
@@ -287,6 +309,9 @@ internal sealed class BuildEventScope
     private readonly RedactionTable _redaction;
     private readonly Action<string, string?, string, string?, BuildEventPayload>? _emitRaw;
     private readonly Func<(string? TargetId, string ParentSpanId)>? _currentParent;
+
+    /// <summary>#245: evaluates the capability gate for a command; true when it must not run. Null: nothing is enforced.</summary>
+    internal Func<CommandPlan, bool>? CommandBlocked { get; init; }
 
     /// <param name="emit">Ambient emission, parented to whatever target is current when it's called.</param>
     /// <param name="newSpanId">Span id factory.</param>

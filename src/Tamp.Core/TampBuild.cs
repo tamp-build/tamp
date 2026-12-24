@@ -1207,6 +1207,9 @@ public abstract partial class TampBuild
         {
             if (prop.PropertyType != typeof(Target)) continue;
             if (prop.GetIndexParameters().Length > 0) continue;
+            // #312: `Target IPack.Pack => ...` is the body of the component's target, not a second target. Pass 1b
+            // collects it under the component's name.
+            if (IsExplicitComponentTarget(type, prop)) continue;
 
             var del = (Target?)prop.GetValue(build);
             if (del is null)
@@ -1284,6 +1287,25 @@ public abstract partial class TampBuild
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// #312: whether <paramref name="prop"/> is the class's explicit implementation of a Target that the component walk
+    /// in <see cref="CollectTargets"/> finds on the interface. Reflection lists it as a private property of the class
+    /// named <c>Namespace.IPack.Pack</c>.
+    /// </summary>
+    private static bool IsExplicitComponentTarget(Type type, PropertyInfo prop)
+    {
+        // No property declared in C# has a dot in its name except an explicit implementation.
+        if (!prop.Name.Contains('.') || prop.GetMethod is not { } getter) return false;
+        foreach (var iface in type.GetInterfaces())
+        {
+            var map = type.GetInterfaceMap(iface);
+            var i = Array.IndexOf(map.TargetMethods, getter);
+            // Only what the walk finds: it reads the interface's public properties.
+            if (i >= 0) return map.InterfaceMethods[i].IsPublic;
+        }
+        return false;
     }
 
     /// <summary>

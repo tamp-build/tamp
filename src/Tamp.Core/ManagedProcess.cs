@@ -192,6 +192,7 @@ public sealed class ManagedProcess : IAsyncDisposable, IDisposable
     /// Start <paramref name="plan"/> and wait until <see cref="ManagedProcessOptions.Readiness"/> passes. Honours the
     /// build's cancellation (<see cref="TampBuild.BuildCancellation"/>) as well as <paramref name="cancellationToken"/>.
     /// </summary>
+    /// <exception cref="CapabilityDeniedException">The build enforces capabilities and denies this command; it was not started.</exception>
     public static async Task<ManagedProcess> StartAsync(CommandPlan plan, ManagedProcessOptions options, CancellationToken cancellationToken = default)
     {
         if (plan is null) throw new ArgumentNullException(nameof(plan));
@@ -206,6 +207,7 @@ public sealed class ManagedProcess : IAsyncDisposable, IDisposable
         var build = TampBuild.BuildCancellation;
         build.ThrowIfCancellationRequested();
         cancellationToken.ThrowIfCancellationRequested();
+        BuildEvents.ThrowIfDenied(plan);
 
         var mp = new ManagedProcess(plan, options);
         // Ctrl+C / SIGTERM / SIGHUP: stop at once, whatever the target is doing.
