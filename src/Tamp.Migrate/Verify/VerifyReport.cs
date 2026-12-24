@@ -52,7 +52,7 @@ internal sealed record FlaggedBy(string Via, string RuleId, string File, int Lin
 
 /// <summary>
 /// One compiler error, with the marker that accounts for it when there is one. <c>File</c> is relative to the
-/// repository root, and null when the compiler gave no location. Lines and columns are 1-based (0 with no
+/// repository root (<see cref="VerifyReport.Outside"/> for a file outside it; a path is cut off after <c>bin/</c> or <c>obj/</c>), and null when the compiler gave no location. Lines and columns are 1-based (0 with no
 /// location) and <c>EndColumn</c> is exclusive. A null <c>FlaggedBy</c> means the error is unflagged.
 /// </summary>
 internal sealed record VerifiedError(
@@ -88,11 +88,26 @@ internal sealed record VerifyReport
     /// <summary>The contract metric: errors no marker accounts for.</summary>
     public int Unflagged { get; init; }
 
+    /// <summary>
+    /// The build that was compiled (<see cref="BuildInputs.Hash"/>, taken before the compile). Null in a report from a
+    /// version that did not record it: whether the result is of the build as it is now can't be told then.
+    /// </summary>
+    public string? InputsHash { get; init; }
+
+    /// <summary>
+    /// Files the build was compiled from that <see cref="InputsHash"/> does not cover, so a change to one of them would not
+    /// show. Empty when it covers all of them; null when that was not established (the build failed before it compiled).
+    /// </summary>
+    public IReadOnlyList<string>? InputsNotHashed { get; init; }
+
+    /// <summary>When the compile started, UTC, as <c>yyyy-MM-ddTHH:mm:ssZ</c>.</summary>
+    public string? TakenAt { get; init; }
+
     public IReadOnlyList<VerifyFileSummary> Files { get; init; } = [];
 
     public IReadOnlyList<VerifiedError> Diagnostics { get; init; } = [];
 
-    /// <summary>With <see cref="VerifyStatus.NotCompiled"/>: why, in the build's own words.</summary>
+    /// <summary>With <see cref="VerifyStatus.NotCompiled"/>: why. No text a build printed (<see cref="SafeOutput"/>).</summary>
     public IReadOnlyList<string> BuildErrors { get; init; } = [];
 
     /// <summary>Source files the build's own source generators produced. 0 for a build that uses none.</summary>
@@ -104,6 +119,9 @@ internal sealed record VerifyReport
     /// generator implements), so its counts are an upper bound, not the definitive list.
     /// </summary>
     public bool GeneratedSourcesIncluded { get; init; }
+
+    /// <summary>In place of the path of a file outside the repository.</summary>
+    public const string Outside = "(outside the repository)";
 
     /// <summary>
     /// The exit code this result stands for. Only the two statuses that are a pass exit 0: a status this
@@ -178,6 +196,10 @@ internal sealed record VerifyReport
                 UnderMarker = Number(v, "underMarker"),
                 AtDeclaration = Number(v, "atDeclaration"),
                 Unflagged = Number(v, "unflagged"),
+                InputsHash = Text(v, "inputsHash"),
+                TakenAt = Text(v, "takenAt"),
+                InputsNotHashed = v.TryGetProperty("inputsNotHashed", out var n) && n.ValueKind == JsonValueKind.Array
+                    ? n.EnumerateArray().Select(i => (i.ValueKind == JsonValueKind.String ? String(i) : null) ?? "(unreadable)").ToList() : null,
                 GeneratedSources = Number(v, "generatedSources"),
                 GeneratedSourcesIncluded = v.TryGetProperty("generatedSourcesIncluded", out var g) && g.ValueKind == JsonValueKind.True,
                 Files = Items(v, "files").Select(f => new VerifyFileSummary(
@@ -188,14 +210,21 @@ internal sealed record VerifyReport
                     d.ValueKind == JsonValueKind.Object && d.TryGetProperty("flaggedBy", out var by) && by.ValueKind == JsonValueKind.Object
                         ? new FlaggedBy(Text(by, "via") ?? "", Text(by, "ruleId") ?? "", Text(by, "file") ?? "", Number(by, "line"))
                         : null)).ToList(),
-                BuildErrors = Items(v, "buildErrors").Where(e => e.ValueKind == JsonValueKind.String).Select(e => e.GetString()!).ToList(),
+                BuildErrors = Items(v, "buildErrors").Where(e => e.ValueKind == JsonValueKind.String).Select(String).OfType<string>().ToList(),
             };
         }
     }
 
     // A report written by another version is read as far as it makes sense: a missing or mistyped value is its default.
     private static string? Text(JsonElement e, string name) =>
-        e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() : null;
+        e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.String ? String(p) : null;
+
+    // Half of an escaped surrogate pair parses, and throws when it is read.
+    private static string? String(JsonElement e)
+    {
+        try { return e.GetString(); }
+        catch (InvalidOperationException) { return null; }
+    }
 
     private static int Number(JsonElement e, string name) =>
         e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.Number && p.TryGetInt32(out var n) ? n : 0;

@@ -1,0 +1,96 @@
+{
+  "tamp_version": "1.21.2",
+  "build_assembly": "build/bin/Debug/_build.dll",
+  "defaults": [
+    "Publish"
+  ],
+  "targets": [
+    {
+      "name": "Compile",
+      "tags": [],
+      "top_level": true,
+      "is_default": false,
+      "depends_on": [],
+      "produces": [],
+      "capability": "Safe",
+      "order_after": [],
+      "order_before": [],
+      "triggers": [],
+      "triggered_by": [],
+      "on_failure_of": [],
+      "requires_network": false,
+      "requires_docker": false,
+      "requires_admin": false,
+      "tool_requirements": [],
+      "failure_mode": "Fatal",
+      "idempotent": false
+    },
+    {
+      "name": "Pack",
+      "tags": [],
+      "top_level": true,
+      "is_default": false,
+      "depends_on": [
+        "Compile"
+      ],
+      "produces": [],
+      "capability": "Safe",
+      "order_after": [],
+      "order_before": [],
+      "triggers": [],
+      "triggered_by": [],
+      "on_failure_of": [],
+      "requires_network": false,
+      "requires_docker": false,
+      "requires_admin": false,
+      "tool_requirements": [],
+      "failure_mode": "Fatal",
+      "idempotent": false
+    },
+    {
+      "name": "Publish",
+      "tags": [],
+      "top_level": true,
+      "is_default": true,
+      "depends_on": [
+        "Pack"
+      ],
+      "produces": [],
+      "capability": "Safe",
+      "order_after": [],
+      "order_before": [],
+      "triggers": [],
+      "triggered_by": [],
+      "on_failure_of": [],
+      "requires_network": false,
+      "requires_docker": false,
+      "requires_admin": false,
+      "tool_requirements": [],
+      "failure_mode": "Fatal",
+      "idempotent": false
+    },
+    {
+      "name": "Sign",
+      "tags": [],
+      "top_level": true,
+      "is_default": false,
+      "depends_on": [
+        "Compile"
+      ],
+      "produces": [],
+      "capability": "Safe",
+      "order_after": [],
+      "order_before": [],
+      "triggers": [],
+      "triggered_by": [],
+      "on_failure_of": [],
+      "requires_network": false,
+      "requires_docker": false,
+      "requires_admin": false,
+      "tool_requirements": [],
+      "failure_mode": "Fatal",
+      "idempotent": false
+    }
+  ],
+  "parameters": []
+}

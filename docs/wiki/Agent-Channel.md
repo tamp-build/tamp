@@ -52,6 +52,10 @@ stdio, exposing the build graph as callable tools:
 | `run_target` | run a target **under agent capability enforcement** |
 | `get_result` | the typed result of the last run (status, outputs, `inputsHash`, `remedy`) |
 | `get_log` | the addressable per-target log from the last run |
+| `compile_diagnostics` | NUKE migration: the build's compiler errors, each with the `TAMP-MIGRATE` marker that accounts for it, or none |
+| `migration_status` | NUKE migration: markers left, the last verify result, and the NUKE graph against Tamp's |
+
+The last two are the [NUKE migration loop](https://github.com/tamp-build/tamp/blob/main/docs/agent-first.md#the-nuke-migration-loop).
 
 Read tools need no elevation. `run_target` executes under default-deny side-effect enforcement unless
 explicitly elevated.

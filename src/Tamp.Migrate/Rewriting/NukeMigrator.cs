@@ -3,6 +3,7 @@ using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Tamp.Migrate.Mapping;
 using Tamp.Migrate.Report;
+using Tamp.Migrate.Verify;
 
 namespace Tamp.Migrate.Rewriting;
 
@@ -43,6 +44,9 @@ public sealed class NukeMigrator
 
     private readonly MigrationMapping _mapping;
     private readonly MigrationOptions _options;
+
+    /// <summary>Asks MSBuild what the build project compiles, for the recorded graph. Without it the graph has a gap that says so.</summary>
+    internal Func<ProjectEvaluation>? Evaluate { get; init; }
 
     public NukeMigrator(MigrationMapping mapping, MigrationOptions? options = null)
     {
@@ -130,7 +134,29 @@ public sealed class NukeMigrator
             ChangedFiles = changed.Concat(generated.Select(g => g.Path)).ToList(),
             Sites = ordered,
             CarriedMarkers = carried.OrderBy(c => c.File, StringComparer.Ordinal).ThenBy(c => c.Line).ThenBy(c => c.RuleId, StringComparer.Ordinal).ToList(),
+            NukeGraph = TargetGraphExtractor.Extract(build.Declarations, ProjectFiles(repositoryFiles, readFile), ParametersFiles(repositoryFiles, readFile), Evaluate),
         }) { Deleted = deleted, Warnings = warnings };
+    }
+
+    // Where NUKE reads parameter values from, the targets to run among them.
+    private static List<(string Path, string Text)> ParametersFiles(IEnumerable<string>? repositoryFiles, Func<string, string?>? readFile) =>
+        (repositoryFiles ?? []).Select(f => f.Replace('\\', '/')).Where(f => f.StartsWith(".nuke/parameters.", StringComparison.Ordinal) && f.EndsWith(".json", StringComparison.Ordinal))
+            .Order(StringComparer.Ordinal).Select(f => (Path: f, Text: readFile?.Invoke(f))).Where(f => f.Text is not null).Select(f => (f.Path, f.Text!)).ToList();
+
+    // The build project, and what MSBuild adds to it from its directory up to the root.
+    private List<(string Path, string Text)> ProjectFiles(IEnumerable<string>? repositoryFiles, Func<string, string?>? readFile)
+    {
+        if (readFile is null) return [];
+        var build = _options.BuildDirectory.Trim('/');
+        var paths = (repositoryFiles ?? []).Select(f => f.Replace('\\', '/'))
+            .Where(f => f.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase) && f[..Math.Max(0, f.LastIndexOf('/'))] == build).ToList();
+        for (var at = build; ; at = at[..Math.Max(0, at.LastIndexOf('/'))])
+        {
+            foreach (var name in new[] { "Directory.Build.props", "Directory.Build.targets", "Directory.Packages.props" })
+                paths.Add(at.Length == 0 ? name : $"{at}/{name}");
+            if (at.Length == 0) break;
+        }
+        return paths.Distinct(StringComparer.Ordinal).Select(p => (Path: p, Text: readFile(p))).Where(f => f.Text is not null).Select(f => (f.Path, f.Text!)).ToList();
     }
 
     // The guard behind #211: every `using Nuke.*` the migration leaves must carry a marker. One that doesn't

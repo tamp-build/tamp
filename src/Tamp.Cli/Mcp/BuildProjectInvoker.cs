@@ -1,17 +1,30 @@
-using System.Diagnostics;
-
 namespace Tamp.Cli.Mcp;
 
 /// <summary>
 /// Real <see cref="IBuildInvoker"/>: shells to the located build project via
-/// <c>dotnet run --project &lt;build&gt; -- …</c> (the same dispatch the CLI already uses),
-/// capturing stdout/stderr so the MCP stdio channel stays clean.
+/// <c>dotnet run --project &lt;build&gt; -- …</c> (the same dispatch the CLI already uses), once <see cref="BuildGuard"/>
+/// has compiled it and shown that it is a Tamp build,
+/// capturing stdout/stderr so the MCP stdio channel stays clean. The build gets no standard input: ours is the
+/// protocol's other half, and a build that read a line of it would take a request away from the server.
 /// </summary>
 internal sealed class BuildProjectInvoker : IBuildInvoker
 {
-    private readonly string _buildProject;
+    /// <summary>How long a build may take to list or plan its targets, compiling it included.</summary>
+    internal static readonly TimeSpan ReadLimit = TimeSpan.FromMinutes(10);
 
-    public BuildProjectInvoker(string buildProject) => _buildProject = buildProject;
+    /// <summary>The exit code for a build that was not run, or not to its end; the reason is where standard error goes.</summary>
+    internal const int NotRun = -1;
+
+    private readonly string _buildProject;
+    private readonly Func<string, IReadOnlyList<string>, TimeSpan, MigrateRun> _run;
+
+    public BuildProjectInvoker(string buildProject) : this(buildProject, MigrateForwarder.CaptureProcess) { }
+
+    internal BuildProjectInvoker(string buildProject, Func<string, IReadOnlyList<string>, TimeSpan, MigrateRun> run)
+    {
+        _buildProject = MigrationWorkspace.For(buildProject).Project; // with the links above the repository resolved
+        _run = run;
+    }
 
     internal const string DotnetNotFound =
         "couldn't find dotnet: not the running host, not under DOTNET_ROOT, and not on PATH "
@@ -20,31 +33,23 @@ internal sealed class BuildProjectInvoker : IBuildInvoker
     public (int ExitCode, string Stdout, string Stderr) Run(IReadOnlyList<string> args)
     {
         if (ExecutableLocator.Current.ResolveDotnet() is not { } dotnet)
-            return (-1, string.Empty, DotnetNotFound);
-        var psi = new ProcessStartInfo
-        {
-            FileName = dotnet,
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-        };
-        psi.ArgumentList.Add("run");
-        psi.ArgumentList.Add("--project");
-        psi.ArgumentList.Add(_buildProject);
-        psi.ArgumentList.Add("--");
-        foreach (var a in args) psi.ArgumentList.Add(a);
+            return (NotRun, string.Empty, DotnetNotFound);
+        // Every tool that starts the build comes through here, so this is the one place it is checked.
+        var built = _run(dotnet, BuildGuard.Arguments(_buildProject), ReadLimit);
+        if (built.StartFailure is { } notStarted) return (NotRun, string.Empty, notStarted);
+        if (built.TimedOut) return (NotRun, string.Empty, $"the build project did not compile within {ReadLimit.TotalMinutes:0} minutes and was stopped. Nothing was run.");
+        if (BuildGuard.Problem(_buildProject, built) is { } refused)
+            return (NotRun, string.Empty, RestoreDowngradeDiagnostic.TryDescribe(_buildProject, built.Stdout + "\n" + built.Stderr) is { } downgrade
+                ? refused + Environment.NewLine + downgrade : refused); // #119
 
-        using var process = Process.Start(psi);
-        if (process is null) return (-1, string.Empty, "failed to start dotnet");
+        // run_target runs the real thing, a deploy perhaps: how long that may take is the build's own business.
+        var limit = args.Contains("--list") || args.Contains("--plan") ? ReadLimit : Timeout.InfiniteTimeSpan;
+        // No launch profile: it can name another program to start.
+        var run = _run(dotnet, ["run", "--no-build", "--no-launch-profile", "--project", _buildProject, "--", .. args], limit);
+        if (run.StartFailure is { } why) return (NotRun, string.Empty, why);
+        if (run.TimedOut)
+            return (NotRun, string.Empty, $"the build project did not answer within {limit.TotalMinutes:0} minutes and was stopped.");
 
-        var stdout = process.StandardOutput.ReadToEndAsync();
-        var stderr = process.StandardError.ReadToEndAsync();
-        process.WaitForExit();
-        var stdoutText = stdout.GetAwaiter().GetResult();
-        var stderrText = stderr.GetAwaiter().GetResult();
-        if (process.ExitCode != 0
-            && RestoreDowngradeDiagnostic.TryDescribe(_buildProject, stdoutText + "\n" + stderrText) is { } diagnostic)
-            stderrText += Environment.NewLine + diagnostic + Environment.NewLine;   // #119
-        return (process.ExitCode, stdoutText, stderrText);
+        return (run.ExitCode, run.Stdout, run.Stderr);
     }
 }
