@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 
 namespace Tamp.Migrate.Verify;
 
@@ -22,8 +21,26 @@ internal sealed record CompileResult
     /// <summary>False when <see cref="Errors"/> is only what the compiler reported before it stopped early.</summary>
     public bool Complete { get; init; } = true;
 
-    /// <summary>When the build failed with no compiler error to show for it: what it said instead.</summary>
+    /// <summary>When the build failed with no compiler error to show for it: why, in this tool's words.</summary>
     public IReadOnlyList<string> BuildErrors { get; init; } = [];
+
+    /// <summary>And the errors it printed: ids and places, no text.</summary>
+    public IReadOnlyList<BuildFailure> Failures { get; init; } = [];
+
+    /// <summary>What NuGet recorded of the restore: the text for <see cref="Failures"/> that are its own.</summary>
+    public IReadOnlyList<NuGetMessage> NuGetMessages { get; init; } = [];
+
+    /// <summary>
+    /// Every file the build was compiled from (sources, imports, references, analyzers, their configuration) apart from
+    /// what is installed on the machine: the SDK, restored packages. Null when that is not known.
+    /// </summary>
+    public IReadOnlyList<string>? Inputs { get; init; }
+
+    /// <summary>
+    /// The <c>Nuke.*</c> package the project resolves to, however it is referenced; it was not compiled then. Null for
+    /// a build that has none.
+    /// </summary>
+    public string? NukePackage { get; init; }
 
     /// <summary>Source files the build's own source generators produced. 0 for a build that uses none.</summary>
     public int GeneratedSources { get; init; }
@@ -87,16 +104,31 @@ internal sealed class DotnetBuildCompiler(string? scratchRoot = null) : IBuildCo
             File.WriteAllText(targets, Targets);
             File.WriteAllBytes(Path.Combine(scratch, ProbeResource), Probe());
 
+            // Is it NUKE's? Only the resolved graph knows. When the restore fails there is no answer, and the build
+            // below fails on the same restore and says why.
+            var resolved = Run(dotnet, ResolvedPackages.Arguments(projectPath), projectDirectory, timeout - clock.Elapsed);
+            if (resolved.TimedOut) return TimedOut(timeout);
+            var packages = ResolvedPackages.Read(ResolvedPackages.AssetsFile(resolved.StandardOutput, projectDirectory));
+            if (packages.Nuke is { } nuke)
+                return new CompileResult { Succeeded = false, Complete = false, NukePackage = nuke };
+            if (packages.Linked) return NotBuilt($"It can't be told whether this is still a NUKE build, so it was not compiled: {packages.Problem}.");
+
             // The property that imports the targets file is global, so it replaces the repository's own value
             // of it. Read that first, and import it from the targets file.
             var evaluated = Run(dotnet, EvaluateArguments(projectPath), projectDirectory, timeout - clock.Elapsed);
             if (evaluated.TimedOut) return TimedOut(timeout);
             var chained = evaluated.ExitCode == 0 ? ChainedTargets(evaluated.StandardOutput, projectDirectory) : null;
 
+            // Every file the evaluated project is made of, each named on a line of its own.
+            var whole = Path.Combine(scratch, "project.xml");
+            var preprocessed = Run(dotnet, ["msbuild", projectPath, "-nologo", "-pp:" + whole], projectDirectory, timeout - clock.Elapsed);
+            if (preprocessed.TimedOut) return TimedOut(timeout);
+
             var first = Path.Combine(scratch, "1") + Path.DirectorySeparatorChar;
             var build = Run(dotnet, BuildArguments(projectPath, targets, first, chained), projectDirectory, timeout - clock.Elapsed);
             if (build.TimedOut) return TimedOut(timeout);
-            if (build.ExitCode == 0) return new CompileResult { Succeeded = true };
+            var inputs = preprocessed.ExitCode == 0 ? Inputs(whole, first, dotnet, scratch) : null;
+            if (build.ExitCode == 0) return new CompileResult { Succeeded = true, Inputs = inputs };
 
             var logs = Logs(first);
             var generatedDirectory = Path.Combine(first, GeneratedDirectory) + Path.DirectorySeparatorChar;
@@ -128,12 +160,13 @@ internal sealed class DotnetBuildCompiler(string? scratchRoot = null) : IBuildCo
                     Complete = complete,
                     GeneratedSources = generated,
                     GeneratedSourcesIncluded = included,
+                    Inputs = inputs,
                 }
-                : new CompileResult { Succeeded = false, Complete = false, BuildErrors = BuildErrors(build.Output, build.ExitCode) };
+                : Failed(build.Output, build.ExitCode, projectDirectory, packages.Messages ?? []);
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
         {
-            return NotBuilt($"dotnet build couldn't be started ({ex.Message}).");
+            return NotBuilt($"dotnet build couldn't be started ({ex.GetType().Name}).");
         }
         finally
         {
@@ -155,6 +188,21 @@ internal sealed class DotnetBuildCompiler(string? scratchRoot = null) : IBuildCo
             catch (DirectoryNotFoundException) { return; }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Thread.Sleep(100); }
         }
+    }
+
+    // Null unless both halves are there: the imports, from the preprocessed project, and at least one compile's list.
+    private static List<string>? Inputs(string preprocessed, string output, string dotnet, string scratch)
+    {
+        if (!File.Exists(preprocessed) || !Directory.Exists(output)) return null;
+        var lists = Directory.EnumerateFiles(output, "*.inputs").SelectMany(File.ReadAllLines).Select(l => l.Trim()).Where(l => l.Length > 1).ToList();
+        if (lists.Count == 0) return null;
+
+        var installed = lists.Where(l => l[0] == '=').Select(l => l[1..]).Where(Path.IsPathFullyQualified)
+            .Append(Path.GetDirectoryName(PhysicalPath.Of(dotnet))!).Append(scratch).Select(PhysicalPath.Of).Distinct(StringComparer.Ordinal).ToList();
+        var imports = File.ReadLines(preprocessed).Select(l => l.Trim()).Where(l => l.Length is > 1 and < 1000 && Path.IsPathFullyQualified(l) && File.Exists(l));
+        // The SDK lists a .globalconfig for every directory above, there or not.
+        return lists.Where(l => l[0] == '+').Select(l => l[1..]).Where(File.Exists).Concat(imports).Distinct(StringComparer.Ordinal)
+            .Where(f => !installed.Any(i => BuildInputs.IsUnder(i, PhysicalPath.Of(f)))).ToList();
     }
 
     private static List<SarifErrorLog.Log> Logs(string directory) =>
@@ -222,6 +270,13 @@ internal sealed class DotnetBuildCompiler(string? scratchRoot = null) : IBuildCo
               <EmitCompilerGeneratedFiles>true</EmitCompilerGeneratedFiles>
               <CompilerGeneratedFilesOutputPath>$(TampVerifyOutput)tamp-verify-generated/$(MSBuildProjectName)-$(TargetFramework)</CompilerGeneratedFilesOutputPath>
             </PropertyGroup>
+            <!-- What this compile reads (+), and where the machine's own files are (=). -->
+            <ItemGroup>
+              <_TampVerifyInput Include="@(Compile->'+%(FullPath)');@(AdditionalFiles->'+%(FullPath)');@(EditorConfigFiles->'+%(FullPath)');@(GlobalAnalyzerConfigFiles->'+%(FullPath)');@(Analyzer->'+%(FullPath)');@(ReferencePathWithRefAssemblies->'+%(FullPath)');@(EmbeddedFiles->'+%(FullPath)')" />
+              <_TampVerifyInstalled Include="$(NuGetPackageRoot);$(NuGetPackageFolders);$(NetCoreRoot);$(NetCoreTargetingPackRoot);$(MSBuildExtensionsPath);$(MSBuildUserExtensionsPath);$(MSBuildToolsPath)" />
+              <_TampVerifyInput Include="@(_TampVerifyInstalled->'=%(FullPath)')" />
+            </ItemGroup>
+            <WriteLinesToFile File="$(TampVerifyOutput)$(MSBuildProjectName)-$(TargetFramework).inputs" Lines="@(_TampVerifyInput)" Overwrite="true" />
             <ItemGroup>
               <Analyzer Include="$(MSBuildThisFileDirectory)Tamp.Migrate.Probe.dll" />
               <AdditionalFiles Include="$(TampVerifyGenerated)$(MSBuildProjectName)-$(TargetFramework)/**/*.cs" Condition="'$(TampVerifyGenerated)' != ''" />
@@ -246,12 +301,12 @@ internal sealed class DotnetBuildCompiler(string? scratchRoot = null) : IBuildCo
     private static string Escape(string value) =>
         value.Replace("%", "%25", StringComparison.Ordinal).Replace(";", "%3B", StringComparison.Ordinal).Replace(",", "%2C", StringComparison.Ordinal);
 
-    private sealed record Finished(int ExitCode, string StandardOutput, string Output, bool TimedOut);
+    internal sealed record Finished(int ExitCode, string StandardOutput, string Output, bool TimedOut);
 
     // One dotnet process, run to its end or to the deadline. On the deadline the whole process tree goes:
     // MSBuild's worker nodes and the compiler are children, and would otherwise keep running (and keep this
-    // process's pipes open).
-    private static Finished Run(string dotnet, IReadOnlyList<string> arguments, string workingDirectory, TimeSpan remaining)
+    // process's pipes open). `slow` is told once when it is still running after a while.
+    internal static Finished Run(string dotnet, IReadOnlyList<string> arguments, string workingDirectory, TimeSpan remaining, (TimeSpan After, Action Say)? slow = null)
     {
         if (remaining <= TimeSpan.Zero) return new Finished(-1, "", "", TimedOut: true);
         var psi = new ProcessStartInfo(dotnet)
@@ -270,6 +325,11 @@ internal sealed class DotnetBuildCompiler(string? scratchRoot = null) : IBuildCo
         process.StandardInput.Close();
         var stdout = process.StandardOutput.ReadToEndAsync();
         var stderr = process.StandardError.ReadToEndAsync();
+        if (slow is { } notice && notice.After < remaining && !process.WaitForExit(notice.After))
+        {
+            notice.Say();
+            remaining -= notice.After;
+        }
         if (!process.WaitForExit(remaining))
         {
             try { process.Kill(entireProcessTree: true); }
@@ -290,59 +350,23 @@ internal sealed class DotnetBuildCompiler(string? scratchRoot = null) : IBuildCo
     private static CompileResult TimedOut(TimeSpan timeout) => NotBuilt(
         $"dotnet build did not finish within {timeout.TotalSeconds.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)} s and was stopped (--verify-timeout <seconds> raises the limit).");
 
-    private static readonly Regex ErrorLine = new(@"(?<![\w.])error\s+(?<id>[A-Za-z]+\d+)\s*:\s*(?<text>.*?)(?:\s+\[[^\]]+\])?$",
-        RegexOptions.Multiline | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(2));
-
     /// <summary>
-    /// A build that failed without a compiler error failed before compiling: restore (NU1101), the SDK
-    /// (NETSDK1045), MSBuild itself. Those aren't in the compiler's log, so this is the one place console text is
-    /// read, and only to tell the person why nothing was counted.
+    /// A build that failed without a compiler error failed before compiling (restore, the SDK, MSBuild itself) or in a
+    /// task of its own. Those aren't in the compiler's log, so this is the one place console text is read, and only for
+    /// which errors there were (<see cref="SafeOutput"/>).
     /// </summary>
-    internal static IReadOnlyList<string> BuildErrors(string output, int exitCode)
+    internal static CompileResult Failed(string output, int exitCode, string projectDirectory, IReadOnlyList<NuGetMessage> nuget)
     {
-        var lines = ErrorLine.Matches(output.ReplaceLineEndings("\n"))
-            .Select(m => $"{m.Groups["id"].Value}: {m.Groups["text"].Value.Trim()}")
-            .Distinct(StringComparer.Ordinal)
-            .Take(20)
-            .ToList();
-        if (lines.Count > 0) return lines;
-        var tail = output.ReplaceLineEndings("\n").Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).TakeLast(5);
-        return [$"dotnet build exited {exitCode} with no compiler error in its log.", .. tail];
-    }
-}
-
-/// <summary>A path with every symbolic link in it resolved: the path the operating system reports back.</summary>
-internal static class PhysicalPath
-{
-    /// <summary>
-    /// The compiler reports files by their physical path, so a repository reached through a link
-    /// (<c>/tmp/link/repo</c>, or macOS's <c>/var</c>, which is <c>/private/var</c>) has to be named the same way
-    /// here or no error would be found in the build's files. A path that can't be resolved is returned as given.
-    /// </summary>
-    public static string Of(string path) => Of(Path.GetFullPath(path), hops: 0);
-
-    private static string Of(string full, int hops)
-    {
-        try
+        var failures = SafeOutput.FailuresIn(output, projectDirectory);
+        return new CompileResult
         {
-            var root = Path.GetPathRoot(full) ?? "";
-            var current = root;
-            var parts = full[root.Length..].Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries);
-            for (var i = 0; i < parts.Length; i++)
-            {
-                current = Path.Combine(current, parts[i]);
-                FileSystemInfo info = Directory.Exists(current) ? new DirectoryInfo(current) : new FileInfo(current);
-                if (info.LinkTarget is null) continue;
-                if (hops >= 40 || info.ResolveLinkTarget(returnFinalTarget: true) is not { } target) return full;
-                // The target can itself sit behind a link further up: resolve it, and what is left, from the top.
-                return Of(Path.Combine([target.FullName, .. parts[(i + 1)..]]), hops + 1);
-            }
-            return current.Length == 0 ? full : current;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
-        {
-            return full;
-        }
+            Succeeded = false,
+            Complete = false,
+            Failures = failures,
+            NuGetMessages = nuget,
+            BuildErrors = failures.Count > 0 ? []
+                : [$"dotnet build exited {exitCode} with no compiler error in its log and no error with an id in its output. Run `dotnet build` on the build project to see what it prints."],
+        };
     }
 }
 

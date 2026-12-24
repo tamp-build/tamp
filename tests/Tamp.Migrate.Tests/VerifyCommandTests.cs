@@ -251,8 +251,41 @@ public sealed class VerifyCommandTests : IDisposable
         Assert.Equal(0, compiler.Calls);
         var verify = VerifyReport.Read(File.ReadAllText(Path.Combine(_root, "tamp-migration.json")))!;
         Assert.Equal(VerifyStatus.NotCompiled, verify.Status);
-        Assert.Contains("still references Nuke.*", Assert.Single(verify.BuildErrors), StringComparison.Ordinal);
+        Assert.Contains("still references Nuke.Common", Assert.Single(verify.BuildErrors), StringComparison.Ordinal);
         Assert.Equal(before, Snapshot());
+    }
+
+    [Fact]
+    public void Verify_Refuses_A_Build_That_Only_Resolves_To_Nuke()
+    {
+        Write(CleanBuild);
+
+        var exit = Program.Run(["nuke", "--root", _root, "--verify", "--allow-dirty"],
+            new CannedCompiler(new CompileResult { Succeeded = false, NukePackage = "Nuke.Common" }));
+
+        Assert.Equal(MigrateExitCodes.NotVerified, exit);
+        var verify = VerifyReport.Read(File.ReadAllText(Path.Combine(_root, "tamp-migration.json")))!;
+        Assert.Equal(VerifyStatus.NotCompiled, verify.Status);
+        Assert.Contains("still references Nuke.Common", Assert.Single(verify.BuildErrors), StringComparison.Ordinal);
+    }
+
+    /// <summary>What <c>migration_status</c> tells a current result from another build's by.</summary>
+    [Fact]
+    public void The_Result_Says_Which_Build_It_Is_Of_And_When_It_Was_Taken()
+    {
+        Write(CleanBuild);
+        Program.Run(["nuke", "--root", _root, "--verify", "--allow-dirty"], new CannedCompiler(new CompileResult { Succeeded = true }));
+        VerifyReport Read() => VerifyReport.Read(File.ReadAllText(Path.Combine(_root, "tamp-migration.json")))!;
+
+        var verify = Read();
+        Assert.StartsWith("sha256:", verify.InputsHash, StringComparison.Ordinal);
+        Assert.Equal(BuildInputs.Hash(_root, "build"), verify.InputsHash);
+        Assert.Matches(@"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$", verify.TakenAt);
+
+        // Build output is not an input.
+        Directory.CreateDirectory(Path.Combine(_root, "build", "obj"));
+        File.WriteAllText(Path.Combine(_root, "build", "obj", "x.cs"), "");
+        Assert.Equal(verify.InputsHash, BuildInputs.Hash(_root, "build"));
     }
 
     // ------------------------------------------------------------------ could not compile
@@ -479,8 +512,104 @@ public sealed class VerifyCommandTests : IDisposable
         Assert.Equal(MigrateExitCodes.UnflaggedErrors, exit);
         var verify = VerifyReport.Read(File.ReadAllText(Path.Combine(_root, "tamp-migration.json")))!;
         Assert.Equal(2, verify.Unflagged);
-        Assert.Contains(verify.Diagnostics, d => d.File == elsewhere);
-        Assert.Contains(verify.Diagnostics, d => d.File == "(generated)/G/Regex.g.cs");
+        // Only that, and which error: the message and the path are not the repository's own source.
+        Assert.Contains(verify.Diagnostics, d => d is { File: "(outside the repository)", Line: 3, Id: "CS0103" } && d.Message == SafeOutput.Withheld);
+        Assert.DoesNotContain("shared-", File.ReadAllText(Path.Combine(_root, "tamp-migration.json")), StringComparison.Ordinal);
+        Assert.Contains(verify.Diagnostics, d => d is { File: "(generated)/…", Line: 1 } && d.Message == SafeOutput.Withheld);
+    }
+
+    /// <summary>A message about a file the build made, or about no file, can quote anything the build was given.</summary>
+    [Fact]
+    public void A_Message_Is_Returned_Only_For_A_Source_File_Of_The_Repository()
+    {
+        Write(CleanBuild);
+        string File_(params string[] parts)
+        {
+            var path = Path.Combine([_root, .. parts]);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, "");
+            return path;
+        }
+        var written = File_("shared", "WrittenByTheBuild.cs");
+        File.SetLastWriteTimeUtc(written, DateTime.UtcNow.AddMinutes(5));
+        CompilerError At(string? file, string message, string id = "CS0103") => new(file, 3, 1, 3, 9, id, message);
+        var compiler = new CannedCompiler(new CompileResult
+        {
+            Succeeded = false,
+            Errors =
+            [
+                At(Path.Combine(_root, "build", "Build.cs"), "shown 1"), At(File_("shared", "Helpers.cs"), "shown 2"),
+                At(null, "hunter2 a"), At(File_("build", "obj", "hunter2", "Gen.cs"), "hunter2 b"), At(File_("artifacts", "obj", "hunter2.cs"), "hunter2 c"),
+                At(written, "hunter2 d"), At(Path.Combine(_root, "hunter2-gone.cs"), "hunter2 e", "CS2001"),
+            ],
+        });
+
+        Program.Run(["nuke", "--root", _root, "--verify", "--allow-dirty"], compiler);
+
+        var json = File.ReadAllText(Path.Combine(_root, "tamp-migration.json"));
+        Assert.Equal(
+            [
+                " CS0103 withheld", "artifacts/obj/… CS0103 withheld", "build/Build.cs CS0103 shown 1", "build/obj/… CS0103 withheld",
+                "(file not found) CS2001 withheld", "shared/Helpers.cs CS0103 shown 2", "shared/WrittenByTheBuild.cs CS0103 withheld",
+            ],
+            VerifyReport.Read(json)!.Diagnostics.Select(d => $"{d.File} {d.Id} {(d.Message == SafeOutput.Withheld ? "withheld" : d.Message)}").OrderBy(l => l.TrimStart('('), StringComparer.Ordinal));
+        Assert.DoesNotContain("hunter2", json, StringComparison.Ordinal);
+        Assert.DoesNotContain("hunter2", File.ReadAllText(Path.Combine(_root, "tamp-migration.md")), StringComparison.Ordinal);
+    }
+
+    // ------------------------------------------------------------------ what a result is of
+
+    /// <summary>Every kind of file, wherever it is under the build directory, and what the tools look for above it.</summary>
+    [Theory]
+    [InlineData("repo/build/Strings.resx", true)]
+    [InlineData("repo/build/value.txt", true)]
+    [InlineData("repo/build/parts/bin/Extra.cs", true)]
+    [InlineData("repo/build/parts/obj/data.bin", true)]
+    [InlineData("repo/Directory.Build.props", true)]
+    [InlineData("Directory.Build.props", true)]
+    [InlineData("Directory.Build.targets", true)]
+    [InlineData("Directory.Packages.props", true)]
+    [InlineData("nuget.config", true)]
+    [InlineData(".editorconfig", true)]
+    [InlineData(".globalconfig", true)]
+    [InlineData("global.json", true)]
+    // What a build writes, and what is not looked for.
+    [InlineData("repo/build/obj/x.txt", false)]
+    [InlineData("repo/build/bin/Debug/x.dll", false)]
+    [InlineData("repo/build/tools/bin/x.dll", false)] // tools/ has a project of its own
+    [InlineData("repo/shared/Helpers.cs", false)]
+    [InlineData("value.txt", false)]
+    public void What_The_Hash_Is_Of(string file, bool recorded)
+    {
+        var up = Path.Combine(_root, "up");
+        var root = Path.Combine(up, "repo");
+        Directory.CreateDirectory(Path.Combine(root, "build", "tools"));
+        File.WriteAllText(Path.Combine(root, "build", "tools", "Tool.csproj"), "<Project />");
+        var path = Path.Combine(up, Path.Combine(file.Split('/')));
+        var before = BuildInputs.Hash(root, "build");
+        Assert.NotNull(before);
+
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, "");
+        var added = BuildInputs.Hash(root, "build"); // that it is there counts, even empty
+        File.WriteAllText(path, "changed");
+        var changed = BuildInputs.Hash(root, "build");
+
+        Assert.Equal((!recorded, !recorded), (before == added, added == changed));
+        // The build's own output is accounted for too: nothing has to be said about it.
+        var output = file.Contains("build/obj/", StringComparison.Ordinal) || file.Contains("/bin/", StringComparison.Ordinal);
+        Assert.Equal(recorded || output, BuildInputs.Covers(root, "build", path));
+    }
+
+    /// <summary>With the build at the root, the report is beside the project and changes with every run.</summary>
+    [Fact]
+    public void The_Report_Itself_Is_Not_Hashed()
+    {
+        var before = BuildInputs.Hash(_root, ".");
+        File.WriteAllText(Path.Combine(_root, "tamp-migration.json"), "{}");
+        Assert.Equal(before, BuildInputs.Hash(_root, "."));
+        File.WriteAllText(Path.Combine(_root, "Build.cs"), "");
+        Assert.NotEqual(before, BuildInputs.Hash(_root, "."));
     }
 
     // ------------------------------------------------------------------ source generators in the build
@@ -546,10 +675,10 @@ public sealed class VerifyCommandTests : IDisposable
         Assert.Contains("\"logging.serilog\"", json, StringComparison.Ordinal); // the migration's own findings are there
         var verify = VerifyReport.Read(json)!;
         Assert.Equal(VerifyStatus.NotCompiled, verify.Status);
-        Assert.Contains("the compiler fell over", Assert.Single(verify.BuildErrors), StringComparison.Ordinal);
+        Assert.Contains("failed before it had a result (", Assert.Single(verify.BuildErrors), StringComparison.Ordinal);
         var markdown = File.ReadAllText(Path.Combine(_root, "tamp-migration.md"));
         Assert.Contains("## Markers to resolve", markdown, StringComparison.Ordinal);
-        Assert.Contains("the compiler fell over", markdown, StringComparison.Ordinal);
+        Assert.Contains("failed before it had a result (", markdown, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -683,7 +812,7 @@ public sealed class VerifyCommandTests : IDisposable
     {
         var declared = typeof(MigrateExitCodes).GetFields().Where(f => f.IsLiteral).Select(f => (int)f.GetRawConstantValue()!).Order();
         Assert.Equal(declared, MigrateExitCodes.All.Order());
-        Assert.Equal([0, 2, 3, 4, 5], MigrateExitCodes.All.Order());
+        Assert.Equal([0, 2, 3, 4, 5, 6], MigrateExitCodes.All.Order());
     }
 
     // ------------------------------------------------------------------ helpers

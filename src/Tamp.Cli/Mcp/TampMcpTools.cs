@@ -27,12 +27,21 @@ internal sealed class TampMcpTools
     public TampMcpTools(IBuildInvoker invoker) => _invoker = invoker ?? throw new ArgumentNullException(nameof(invoker));
 
     /// <summary>The full target catalog as JSON (targets with deps / produces / capability, parameters).</summary>
-    public string ListTargets() => _invoker.Run(new[] { "--list", "--all", "--format", "json" }).Stdout;
+    public string ListTargets() => Read("--list", "--all", "--format", "json");
+
+    // What the build printed, or an error object with the reason when it was not run.
+    private string Read(params string[] args)
+    {
+        var (exit, stdout, stderr) = _invoker.Run(args);
+        return exit == BuildProjectInvoker.NotRun ? JsonSerializer.Serialize(new { error = stderr }, Json) : stdout;
+    }
 
     /// <summary>A single target's catalog entry (inputs/outputs/deps/capability tier), or an error object if unknown.</summary>
     public string DescribeTarget(string name)
     {
-        using var doc = JsonDocument.Parse(_invoker.Run(new[] { "--list", "--all", "--format", "json" }).Stdout);
+        var catalog = ListTargets();
+        using var doc = JsonDocument.Parse(catalog);
+        if (!doc.RootElement.TryGetProperty("targets", out _)) return catalog;
         foreach (var t in doc.RootElement.GetProperty("targets").EnumerateArray())
             if (t.GetProperty("name").GetString() == name)
                 return t.GetRawText();
@@ -40,7 +49,7 @@ internal sealed class TampMcpTools
     }
 
     /// <summary>The resolved execution order for a target (DAG slice), without running anything.</summary>
-    public string Plan(string target) => _invoker.Run(new[] { target, "--plan", "--format", "json" }).Stdout;
+    public string Plan(string target) => Read(target, "--plan", "--format", "json");
 
     /// <summary>
     /// Run a target under agent enforcement (default-deny side effects unless

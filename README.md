@@ -123,8 +123,8 @@ below is additive and opt-in; the human console stays the default.
   it. `--events build.ndjson` (or `TAMP_EVENTS=…`) writes the agent NDJSON firehose to its own
   channel; `--reporter=json` gives quiet stdout NDJSON.
 - **`tamp mcp` control surface.** Runs Tamp as a [Model Context Protocol](https://modelcontextprotocol.io)
-  server — `list_targets` / `describe_target` / `plan` / `run_target` / `get_result` / `get_log`
-  — so an agent drives the build as callable tools.
+  server — `list_targets` / `describe_target` / `plan` / `run_target` / `get_result` / `get_log`,
+  plus `compile_diagnostics` / `migration_status` for a NUKE migration — so an agent drives the build as callable tools.
 - **Typed results + remedies.** `target.finished` carries produced `outputs` (path + sha256 +
   kind), `inputsHash`, and on failure a `remedy { class, reproduce, hint }` — a command that
   re-runs *just* that failure, not a stack trace to mine.

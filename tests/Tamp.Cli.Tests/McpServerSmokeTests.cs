@@ -16,7 +16,8 @@ namespace Tamp.Cli.Tests;
 /// (<see cref="TampMcpToolset"/> registered via <c>AddMcpServer().WithTools</c>) to a real MCP
 /// client over an in-memory duplex-stream transport — exercising tool discovery, argument
 /// binding, and the JSON-RPC round-trip that the <see cref="TampMcpTools"/> unit tests skip.
-/// A fake <see cref="IBuildInvoker"/> stands in for the build project (no subprocess, no Docker).
+/// A fake <see cref="IBuildInvoker"/> stands in for the build project (no subprocess, no Docker), and a fake
+/// <see cref="IMigrateInvoker"/> for <c>tamp migrate</c> behind the two migration tools (#199).
 /// </summary>
 public sealed class McpServerSmokeTests
 {
@@ -33,15 +34,36 @@ public sealed class McpServerSmokeTests
             => args.Contains("--list") ? (0, Catalog, "") : (0, "", "");
     }
 
+    /// <summary>Records what <c>compile_diagnostics</c> asked for; it never ran, so there is nothing to verify.</summary>
+    private sealed class FakeMigrate : IMigrateInvoker
+    {
+        public List<IReadOnlyList<string>> Calls { get; } = [];
+
+        public MigrateRun Run(IReadOnlyList<string> args, TimeSpan timeout)
+        {
+            Calls.Add(args);
+            return MigrateRun.NotStarted("no tamp migrate in this test");
+        }
+    }
+
     [Fact]
     public async Task Client_Discovers_Tools_And_Calls_Them_Over_The_Mcp_Transport()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
 
+        // A repository with nothing in it but a marker: enough for migration_status to answer from.
+        var repository = Directory.CreateTempSubdirectory("tamp-mcp-smoke-").FullName;
+        Directory.CreateDirectory(Path.Combine(repository, "build"));
+        File.WriteAllText(Path.Combine(repository, "build", "Build.cs"), "// TAMP-MIGRATE(logging.serilog): Serilog isn't referenced any more.\n");
+        var migrate = new FakeMigrate();
+
         // ── Server: the same DI wiring tamp mcp uses, minus the stdio host. ──
         var services = new ServiceCollection();
         services.AddSingleton<IBuildInvoker>(new FakeInvoker());
         services.AddSingleton<TampMcpTools>();
+        services.AddSingleton(MigrationWorkspace.For(Path.Combine(repository, "build", "Build.csproj")));
+        services.AddSingleton<IMigrateInvoker>(migrate);
+        services.AddSingleton<MigrationTools>();
         services.AddSingleton<TampMcpToolset>();
         services.AddMcpServer().WithTools<TampMcpToolset>();
         await using var sp = services.BuildServiceProvider();
@@ -71,6 +93,20 @@ public sealed class McpServerSmokeTests
             Assert.Contains("run_target", names);
             Assert.Contains("get_result", names);
             Assert.Contains("get_log", names);
+            // #199: the migration loop's two tools, and each says in its description what it writes.
+            Assert.Contains("compile_diagnostics", names);
+            Assert.Contains("migration_status", names);
+            Assert.Equal(8, names.Count);
+            var compileDiagnostics = tools.Single(t => t.Name == "compile_diagnostics").Description;
+            Assert.Contains("tamp-migration.json", compileDiagnostics, StringComparison.Ordinal);
+            Assert.Contains("bin/ and obj/", compileDiagnostics, StringComparison.Ordinal);
+            Assert.Contains("changes no source file", compileDiagnostics, StringComparison.Ordinal);
+            Assert.Contains("executes that repository's MSBuild targets, analyzers and source generators", compileDiagnostics, StringComparison.Ordinal);
+            var migrationStatus = tools.Single(t => t.Name == "migration_status").Description;
+            Assert.Contains("restores, builds and runs the migrated build project", migrationStatus, StringComparison.Ordinal);
+            // What a good answer does not prove, and where to look instead.
+            Assert.Contains("not proof of equivalence: the ground truth is NUKE's own --help output", migrationStatus, StringComparison.Ordinal);
+            Assert.Contains("compile_diagnostics is the authority", migrationStatus, StringComparison.Ordinal);
 
             // A no-arg call round-trips and returns the catalog JSON.
             var list = await client.CallToolAsync("list_targets",
@@ -83,6 +119,28 @@ public sealed class McpServerSmokeTests
             var describeText = TextOf(describe);
             Assert.Contains("SideEffectful", describeText);
             Assert.Contains("artifacts/*.nupkg", describeText);
+
+            // migration_status with no arguments: its defaults bind, and it answers from the repository.
+            var status = TextOf(await client.CallToolAsync("migration_status",
+                new Dictionary<string, object?>(), cancellationToken: cts.Token));
+            using (var document = System.Text.Json.JsonDocument.Parse(status))
+            {
+                Assert.Equal(1, document.RootElement.GetProperty("markers").GetProperty("count").GetInt32());
+                Assert.Equal("unavailable", document.RootElement.GetProperty("parity").GetProperty("status").GetString());
+            }
+
+            // compile_diagnostics with arguments: they bind, the forwarder is asked once, and "tamp migrate did
+            // not run" comes back as a result (not-compiled), not as a failed tool call.
+            var compiled = await client.CallToolAsync("compile_diagnostics",
+                new Dictionary<string, object?> { ["unflaggedOnly"] = true, ["maxDiagnostics"] = 5, ["timeoutSeconds"] = 45 }, cancellationToken: cts.Token);
+            Assert.NotEqual(true, compiled.IsError);
+            using (var document = System.Text.Json.JsonDocument.Parse(TextOf(compiled)))
+            {
+                Assert.Equal("not-run", document.RootElement.GetProperty("status").GetString());
+                Assert.True(document.RootElement.GetProperty("unflaggedOnly").GetBoolean());
+            }
+            var asked = Assert.Single(migrate.Calls);
+            Assert.Equal(["nuke", "--dry-run", "--verify", "--verify-timeout", "45", "--root", Tamp.Migrate.Verify.PhysicalPath.Of(repository), "--build-dir", "build"], asked);
         }
         finally
         {
@@ -90,6 +148,7 @@ public sealed class McpServerSmokeTests
             await clientToServer.Writer.CompleteAsync();
             await serverToClient.Writer.CompleteAsync();
             try { await serverTask.WaitAsync(TimeSpan.FromSeconds(5)); } catch { /* server winds down on transport close */ }
+            try { Directory.Delete(repository, recursive: true); } catch (IOException) { /* the OS temp directory */ }
         }
     }
 
