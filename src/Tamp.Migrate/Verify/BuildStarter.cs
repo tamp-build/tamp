@@ -22,7 +22,10 @@ internal sealed class BuildStarter(Func<string, IReadOnlyList<string>, string, T
     private const int MinPart = 8;
 
     /// <summary>As every <c>tamp mcp</c> tool starts a build: what was just compiled and checked, without a launch profile.</summary>
-    internal static IReadOnlyList<string> Arguments(string project) => ["run", "--no-build", "--no-launch-profile", "--project", project, "--", "--list"];
+    /// <param name="project">The build project.</param>
+    /// <param name="framework">Only to find out what a project with <c>TargetFrameworks</c> needs: <c>tamp</c> passes none.</param>
+    internal static IReadOnlyList<string> Arguments(string project, string? framework = null) =>
+        ["run", "--no-build", "--no-launch-profile", "--project", project, .. framework is null ? [] : new[] { "--framework", framework }, "--", "--list"];
 
     /// <param name="root">The repository root (absolute): where it is started, as <c>tamp</c> does.</param>
     /// <param name="project">The build project (absolute).</param>
@@ -34,20 +37,52 @@ internal sealed class BuildStarter(Func<string, IReadOnlyList<string>, string, T
         try
         {
             var built = run(dotnet, BuildGuard.Arguments(project), root, timeout);
-            if (built.TimedOut) return BuildStart.NotVerified($"The time limit was reached before the build could be started. {RaiseIt}");
-            if (built.OutputIncomplete) return BuildStart.NotVerified($"Compiling the build to check it {built.CutOff}, so the build was not started.");
+            if (Unfinished(built, "Compiling the build to check it") is { } unfinished) return unfinished;
+            IReadOnlyList<string> frameworks = [];
+            if (BuildGuard.HasNoSingleFramework(project, built.ExitCode, built.StandardOutput, built.StandardError))
+            {
+                var asked = run(dotnet, BuildGuard.FrameworksArguments(project), root, timeout - clock.Elapsed);
+                if (Unfinished(asked, "Asking the project for its target frameworks") is { } notAsked) return notAsked;
+                frameworks = BuildGuard.Frameworks(asked.ExitCode, asked.StandardOutput);
+                if (frameworks.Count > 0)
+                {
+                    built = run(dotnet, BuildGuard.Arguments(project, frameworks[0]), root, timeout - clock.Elapsed);
+                    if (Unfinished(built, "Compiling the build to check it") is { } notBuilt) return notBuilt;
+                }
+            }
             if (BuildGuard.Problem(project, built.ExitCode, built.StandardOutput, built.StandardError) is { } refused) return BuildStart.NotVerified(refused);
 
-            var ran = run(dotnet, Arguments(project), root, timeout - clock.Elapsed);
-            return ran.TimedOut
-                ? BuildStart.NotVerified($"Run with --list, the build did not end within the time limit and was stopped. Its constructor or a field initializer may be waiting for something. {RaiseIt}")
-                : ran.OutputIncomplete ? BuildStart.NotVerified($"Run with --list, the build {ran.CutOff}.")
-                : Read(ran.ExitCode, ran.StandardError, root, Environment.GetEnvironmentVariables());
+            // Several: only the first was checked, so without --framework it is not run, whichever `dotnet run` might pick.
+            if (frameworks.Count > 1)
+                return List(frameworks[0]) is { Outcome: not StartOutcome.Started } failed ? failed : CannotStart(null,
+                    $"With `--framework {frameworks[0]}` it starts, and without it does not: {BuildGuard.Several(frameworks)}.");
+
+            var start = List(null);
+            // A list of one: an SDK before 10.0.200 refuses it all the same, and says so in words of its own.
+            if (frameworks.Count == 0 || start is not { Outcome: StartOutcome.Failed, ExceptionType: null }) return start;
+            return List(frameworks[0]) is { Outcome: not StartOutcome.Started } same ? same : CannotStart(start.ExitCode,
+                $"With `--framework {frameworks[0]}` it starts, and without it `dotnet run`, which is how `tamp` starts a build, exited with code {start.ExitCode?.ToString(CultureInfo.InvariantCulture)}: "
+                + $"some SDKs take a <TargetFrameworks> of one for several. Make it <TargetFramework>{frameworks[0]}</TargetFramework>.");
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
         {
             return BuildStart.NotVerified($"dotnet couldn't be started ({ex.GetType().Name}), so the build was not started.");
         }
+
+        BuildStart List(string? framework)
+        {
+            var ran = run(dotnet, Arguments(project, framework), root, timeout - clock.Elapsed);
+            return ran.TimedOut
+                ? BuildStart.NotVerified($"Run with --list, the build did not end within the time limit and was stopped. Its constructor or a field initializer may be waiting for something. {RaiseIt}")
+                : ran.OutputIncomplete ? BuildStart.NotVerified($"Run with --list, the build {ran.CutOff}.")
+                : Read(ran.ExitCode, ran.StandardError, root, Environment.GetEnvironmentVariables());
+        }
+
+        static BuildStart? Unfinished(DotnetBuildCompiler.Finished run, string what) =>
+            run.TimedOut ? BuildStart.NotVerified($"The time limit was reached before the build could be started. {RaiseIt}")
+            : run.OutputIncomplete ? BuildStart.NotVerified($"{what} {run.CutOff}, so the build was not started.") : null;
+
+        static BuildStart CannotStart(int? exitCode, string reason) => new() { Outcome = StartOutcome.Failed, ExitCode = exitCode, Reason = reason };
     }
 
     private const string RaiseIt = "--verify-timeout <seconds> raises the limit.";

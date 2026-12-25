@@ -83,19 +83,12 @@ internal static class Verifier
                 else if (TemplateCall.Match(to) is { Success: true } call) set.Add(call.Groups["name"].Value);
             }
             if (r.Handler == "configuration-class") set.Add("Configuration");
-            if (r.MatchKind == "outside_file") set.UnionWith(NamesOfNuke(mapping));
+            if (r.MatchKind == "outside_file") set.UnionWith(mapping.NamesOfNuke);
+            if (r.MatchKind == "own_attribute") return new RuleScope([], NamesOnly: true) { Inherited = r.Members };
             return new RuleScope(set, NamesOnly: r.MatchKind is "nuke_name" or "nuke_tool" or "build_member");
         }, StringComparer.Ordinal);
         return id => names.GetValueOrDefault(id) ?? RuleScope.None;
     }
-
-    // What a file that is still written for NUKE can name that is gone, or that it doesn't import from Tamp.
-    private static IEnumerable<string> NamesOfNuke(MigrationMapping mapping) => mapping.Rules.SelectMany(r => r.Names)
-        .Concat(mapping.Tools.SelectMany(t => t.Verbs.Keys.Append(t.NukeClass)))
-        .Concat(mapping.Gaps.SelectMany(g => g.NukeClasses))
-        .Concat(mapping.NukeNames.Values.SelectMany(n => (string?[])[n.CiHost, .. n.Types, .. n.Attributes, .. n.Classes.Keys, .. n.Classes.Values.SelectMany(m => m)]).OfType<string>())
-        .Concat(typeof(TampBuild).Assembly.GetExportedTypes().Select(t => t.Name.EndsWith("Attribute", StringComparison.Ordinal) ? t.Name[..^"Attribute".Length] : t.Name))
-        .Select(n => n.Split('`')[0]);
 
     // "{receiver}.FailureMode(FailureMode.Continue)" -> FailureMode
     private static readonly System.Text.RegularExpressions.Regex TemplateCall = new(

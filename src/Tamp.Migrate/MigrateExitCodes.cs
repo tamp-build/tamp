@@ -45,7 +45,7 @@ internal static class MigrateExitCodes
 
     /// <summary>
     /// <c>--verify</c>: the migrated build compiles and does not start: run with <c>--list</c>, which runs no target,
-    /// it failed. Not <see cref="UnflaggedErrors"/>, which is about what the compiler found.
+    /// it failed, or <c>dotnet run</c> needs a <c>--framework</c> to run it at all, which <c>tamp</c> doesn't pass. Not <see cref="UnflaggedErrors"/>, which is about what the compiler found.
     /// </summary>
     public const int DoesNotStart = 7;
 

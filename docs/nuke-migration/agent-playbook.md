@@ -24,7 +24,7 @@ You are finishing a migration that `tamp migrate nuke` started. The rewriter con
 
 If `compile_diagnostics` is missing, your Tamp predates it: use the command line.
 
-`incomplete`, `not-compiled` and `start-not-verified` (exit code 5) are not a pass. For the first two, fix the syntax error or the restore first; for the third, `start.reason` says why the build was not started, or that it ran past the time limit. If the reason for either is that output could not be read to the end, run the check once more; if it comes back, something the build starts stays running and holds its output open. `does-not-start` (exit code 7) means that it compiles and every run of it fails: `start` has the exception, and it is yours to fix before anything else. `not-run` says nothing about the build: the check itself could not be made, and `notVerified` says why.
+`incomplete`, `not-compiled` and `start-not-verified` (exit code 5) are not a pass. For the first two, fix the syntax error or the restore first; for the third, `start.reason` says why the build was not started, or that it ran past the time limit. If the reason for either is that output could not be read to the end, run the check once more; if it comes back, something the build starts stays running and holds its output open. `does-not-start` (exit code 7) means that it compiles and every run of it fails: `start` has the exception, or the reason, and it is yours to fix before anything else. For a project with several `<TargetFrameworks>` the reason names the `--framework` it starts with: `tamp` passes none, so give the project a single `<TargetFramework>`. `not-run` says nothing about the build: the check itself could not be made, and `notVerified` says why.
 
 ## Phase 1: record what NUKE does
 

@@ -21,11 +21,42 @@ internal static class BuildGuard
     /// The <c>dotnet</c> arguments: build, then print the properties <c>dotnet run</c> goes by. With
     /// <c>-getProperty</c> the only thing on standard output is one JSON object, and errors go to standard error.
     /// </summary>
-    public static IReadOnlyList<string> Arguments(string project) =>
+    /// <param name="project">The build project.</param>
+    /// <param name="framework">For a project with <c>TargetFrameworks</c>: the one to build. Without it there is nothing to ask such a project.</param>
+    public static IReadOnlyList<string> Arguments(string project, string? framework = null) =>
     [
-        "build", project, "-nologo", "-nodeReuse:false", "-t:Build;ComputeRunArguments",
+        "build", project, .. framework is null ? [] : new[] { "-f", framework }, "-nologo", "-nodeReuse:false", "-t:Build;ComputeRunArguments",
         "-getProperty:TargetPath", "-getProperty:RunCommand", "-getProperty:RunArguments", "-getProperty:ProjectAssetsFile",
     ];
+
+    /// <summary>The <c>dotnet</c> arguments that ask for the project's frameworks. Evaluation only: no target runs.</summary>
+    public static IReadOnlyList<string> FrameworksArguments(string project) =>
+        ["msbuild", project, "-nologo", "-nodeReuse:false", "-getProperty:TargetFrameworks", "-getProperty:TargetFramework"];
+
+    /// <summary>
+    /// True when a run of <see cref="Arguments"/> without a framework failed only because the project has a
+    /// <c>TargetFrameworks</c>, be it a list of one: ComputeRunArguments is not there then, compile as it may (#346).
+    /// </summary>
+    public static bool HasNoSingleFramework(string project, int exitCode, string stdout, string stderr) =>
+        exitCode != 0 && IsMissingTarget(SafeOutput.FailuresIn(stdout + "\n" + stderr, Path.GetDirectoryName(Path.GetFullPath(project))!));
+
+    /// <summary>
+    /// The entries of <c>TargetFrameworks</c> as the project has them, from what <see cref="FrameworksArguments"/> printed.
+    /// None when the answer can't be read, or one of them is no name of a framework.
+    /// </summary>
+    public static IReadOnlyList<string> Frameworks(int exitCode, string stdout)
+    {
+        if (exitCode != 0) return [];
+        var frameworks = (Properties(stdout).GetValueOrDefault("TargetFrameworks") ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        return frameworks.All(f => f.Length <= 60 && char.IsAsciiLetter(f[0]) && f.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or '_')) ? frameworks : [];
+    }
+
+    /// <summary>Why a project with a real list can't be started the way <c>tamp</c> starts one, and what to do.</summary>
+    public static string Several(IReadOnlyList<string> frameworks) =>
+        $"the project lists several target frameworks ({string.Join(", ", frameworks)}), and `dotnet run`, which is how `tamp` starts a build, needs one. "
+        + $"Give it a single <TargetFramework>, or start it with `dotnet run --framework {frameworks[0]}`";
+
+    private static bool IsMissingTarget(IReadOnlyList<BuildFailure> failures) => failures.Count > 0 && failures.All(f => f.Id == "MSB4057");
 
     /// <param name="project">The build project.</param>
     /// <param name="exitCode">What the run of <see cref="Arguments"/> exited with.</param>
@@ -45,8 +76,7 @@ internal static class BuildGuard
         if (exitCode != 0)
         {
             var failures = SafeOutput.FailuresIn(stdout + "\n" + stderr, directory);
-            // ComputeRunArguments is not there when a project is built for several frameworks, compile as it may.
-            if (failures.Count > 0 && failures.All(f => f.Id == "MSB4057"))
+            if (IsMissingTarget(failures))
                 return $"{name} has no single assembly that `dotnet run` would start (error MSB4057, as for a project with several target frameworks), so it was not run. Give it a single <TargetFramework>.";
             return $"{name} does not compile, so it was not run.{Errors(failures)} Run `dotnet build` on it to see the messages.";
         }

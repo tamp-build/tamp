@@ -101,6 +101,7 @@ public sealed class NukeMigrator
         ("entrypoint", "handler", "entrypoint-default") => true,
         ("field_invocation", null or "template", _) => true,
         ("file", null or "handler", _) => true,
+        ("own_attribute", "handler", "own-attribute") => true,
         ("build_member" or "nuke_name" or "nuke_tool" or "inactive_code" or "outside_file", null, _) => true,
         _ => false,
     };
@@ -117,6 +118,12 @@ public sealed class NukeMigrator
         var usingsFiles = ProjectUsings.Files(_options.BuildDirectory, repositoryFiles, readFile, unread, LinkedOut);
         var outside = trees.Where((_, i) => LinkedOut?.Invoke(files[i].Path) == true).ToHashSet();
         var build = BuildIndex.Create(_mapping, trees, ProjectUsings.Read(usingsFiles), outside, NukeMajor(projects));
+        if (build.OwnAttributes.Inline(_mapping, trees) is { } written) // no file outside is among what changed
+        {
+            trees = written.Trees;
+            build = BuildIndex.Create(_mapping, trees, ProjectUsings.Read(usingsFiles), outside, NukeMajor(projects));
+            build.WrittenOut = written.Classes;
+        }
         var outsideSites = outside.ToDictionary(t => t, _ => new List<MigrationSite>());
         var migrations = trees.Select((t, i) => new FileMigration(_mapping, _options, files[i].Path, t, build, outsideSites.GetValueOrDefault(t) ?? sites)).ToList();
 
@@ -416,6 +423,12 @@ internal sealed class BuildIndex
     /// <summary>The build declares the <c>nuke :setup</c> template Configuration, which the migration removes.</summary>
     public required bool TemplateConfiguration { get; init; }
 
+    /// <summary>The attributes the build declares that extend one of NUKE's.</summary>
+    public OwnAttributes OwnAttributes { get; private set; } = null!;
+
+    /// <summary>The names of those that every use was rewritten of, to what they stood for: the classes go.</summary>
+    public IReadOnlySet<string> WrittenOut { get; set; } = new HashSet<string>();
+
     /// <summary>What the build's types implement from <c>Nuke.Components</c> (ADR 0020).</summary>
     public required ComponentIndex Components { get; init; }
 
@@ -602,7 +615,7 @@ internal sealed class BuildIndex
             }
         }
 
-        return new BuildIndex
+        var index = new BuildIndex
         {
             ToolFields = fields,
             TemplateConfiguration = templateConfiguration,
@@ -614,6 +627,13 @@ internal sealed class BuildIndex
             Methods = methods, DeclaredNamespaces = namespaces, FirstBases = firstBases, DeclaresTarget = withTarget, DeclaredAttributes = attributes, BaseNames = baseNames,
             DeclaredTypes = declared, GlobalUsings = globalUsings, UsingItems = projectUsings, Identifiers = identifiers,
         };
+        index.OwnAttributes = new OwnAttributes(mapping, index);
+        // `[GitExe] readonly Tool Git;` where GitExeAttribute extends NUKE's [PathVariable]: called like any other.
+        if (index.OwnAttributes.Any)
+            foreach (var f in trees.SelectMany(t => t.GetRoot().DescendantNodes().OfType<FieldDeclarationSyntax>())
+                .Where(f => f.AttributeLists.SelectMany(l => l.Attributes).Any(a => index.OwnAttributes.BaseOf(index.OwnAttributes.TypeOf(a)) is { } nuke && toolAttributes.Contains(OwnAttributes.Simple(nuke)))))
+                fields.UnionWith(f.Declaration.Variables.Select(v => v.Identifier.Text));
+        return index;
 
         void Method(SyntaxNode declaration, string name, TypeSyntax returns, ParameterListSyntax parameters)
         {

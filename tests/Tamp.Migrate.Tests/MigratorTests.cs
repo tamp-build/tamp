@@ -263,7 +263,7 @@ public sealed partial class MigratorTests
         var marked = Mapping.Rules
             .Where(r => r.Tier != Tier.Auto && r.MatchKind is not ("using" or "file" or "component_member")
                 && r.Handler is not ("configuration-class" or "component-bodies" or "component-contracts" or "secret-field" or "parameter-name" or "parameter-unbound" or "executes-order" or "produces-outside-root")
-                && r.Id is not ("components.unshipped" or "boilerplate.for-each" or "boilerplate.unmapped-name" or "boilerplate.unmapped-tool" or "boilerplate.inactive-code" or "boilerplate.outside-file")) // markers that say more than the rule's text, or depend on more than the name: MigratorTests.Advice and .Bodies, ComponentsTests.Unmapped, LinkedFileTests
+                && r.Id is not ("components.unshipped" or "boilerplate.for-each" or "boilerplate.unmapped-name" or "boilerplate.unmapped-tool" or "boilerplate.inactive-code" or "boilerplate.outside-file" or "injection.own-attribute")) // markers that say more than the rule's text, or depend on more than the name: MigratorTests.Advice and .Bodies, ComponentsTests.Unmapped and .OwnAttributes, LinkedFileTests
             .Select(r => r.Id);
         Assert.Empty(marked.Except(covered));
     }

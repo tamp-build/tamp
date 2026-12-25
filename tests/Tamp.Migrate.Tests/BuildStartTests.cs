@@ -146,6 +146,56 @@ public sealed class BuildStartTests : IDisposable
         Assert.Equal(Central, File.ReadAllText(Path.Combine(_root, "Directory.Packages.props")));
     }
 
+    /// <summary>#346: a list of one is started as <c>tamp</c> starts it. What fails in it is that, and not that nobody looked.</summary>
+    [Theory]
+    [InlineData("", StartOutcome.Started)]
+    [InlineData("throw new ApplicationException(\"boom\");", StartOutcome.Failed)]
+    public void A_Build_With_One_Framework_In_TargetFrameworks_Is_Started(string constructor, string expected)
+    {
+        Write("repo/build/_build.csproj", Project().Replace("TargetFramework>", "TargetFrameworks>", StringComparison.Ordinal));
+        Write("repo/build/Build.cs", Build(constructor));
+        var runs = new RunReport();
+
+        var start = new BuildStarter(runs.Run).Start(_root, Path.Combine(_root, "build", "_build.csproj"), TimeSpan.FromMinutes(10));
+
+        // An SDK before 10.0.200 refuses `dotnet run` here, with the same reason as for several.
+        if (expected == StartOutcome.Started && start.Outcome == StartOutcome.Failed)
+            Assert.True(start.Reason?.Contains("Make it <TargetFramework>", StringComparison.Ordinal) == true, $"{start}\n{runs}");
+        else
+            Assert.True(start.Outcome == expected, $"{start}\n{runs}");
+        if (expected == StartOutcome.Failed) Assert.True(start is { ExceptionType: "System.ApplicationException", Message: "boom" }, $"{start}\n{runs}");
+        Assert.False(File.Exists(Path.Combine(_root, "TARGET-RAN.txt")));
+    }
+
+    /// <summary>
+    /// #346: with several, the build starts when it is told which, and <c>tamp</c> tells it none. That is said, with the switch.
+    /// The second is never built: only one runtime and one targeting pack are here.
+    /// </summary>
+    [Fact]
+    public void A_Build_With_Several_Frameworks_Does_Not_Start_And_The_Switch_Is_Named()
+    {
+        var current = $"net{Environment.Version.Major}.0";
+        Write("repo/build/_build.csproj", Project().Replace("<TargetFramework>net$(BundledNETCoreAppTargetFrameworkVersion)</TargetFramework>", $"<TargetFrameworks>{current};netstandard2.0</TargetFrameworks>", StringComparison.Ordinal));
+        Write("repo/build/Build.cs", Build(""));
+        var project = Path.Combine(_root, "build", "_build.csproj");
+        var runs = new RunReport();
+        var calls = new List<IReadOnlyList<string>>();
+
+        // The restore of the second framework is not what is asked here: the first build is answered as the SDK answers it.
+        var start = new BuildStarter((dotnet, arguments, directory, limit) =>
+        {
+            calls.Add(arguments);
+            if (arguments[0] == "build" && !arguments.Contains("-f")) return new DotnetBuildCompiler.Finished(1, "", $"{project} : error MSB4057: The target \"ComputeRunArguments\" does not exist in the project.\n", TimedOut: false);
+            return runs.Run(dotnet, arguments[0] == "build" ? [.. arguments, $"-p:TargetFrameworks={current}"] : arguments, directory, limit);
+        }).Start(_root, project, TimeSpan.FromMinutes(10));
+
+        Assert.True(start.Outcome == StartOutcome.Failed, $"{start}\n{runs}");
+        Assert.True(start.Reason?.Contains($"`dotnet run --framework {current}`", StringComparison.Ordinal) == true, $"{start}\n{runs}");
+        Assert.Equal(["build", "msbuild", "build", "run"], calls.Select(c => c[0]));
+        Assert.Equal(["--framework", current, "--", "--list"], calls[^1].TakeLast(4));
+        Assert.Equal(MigrateExitCodes.DoesNotStart, VerifyReport.Compiled("build/_build.csproj", []).With(start).ExitCode);
+    }
+
     /// <summary>The limit of the start alone is short here, however long the compile takes. The build would run for ever.</summary>
     [Fact]
     public void A_Build_That_Hangs_Is_Stopped_And_Is_Not_Verified()
