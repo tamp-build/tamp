@@ -106,7 +106,9 @@ public sealed class BuildStartTests : IDisposable
         var verify = VerifyReport.Read(File.ReadAllText(Path.Combine(_root, "tamp-migration.json")))!;
         Assert.True(verify.Status == VerifyStatus.DoesNotStart, Describe(verify));
         Assert.Equal((MigrateExitCodes.DoesNotStart, "--plan"), (exit, verify.Start?.RunWith));
-        Assert.Contains($"under the repository root: src{Path.DirectorySeparatorChar}A.sln; src{Path.DirectorySeparatorChar}B.sln; Set Path", verify.Start?.Message, StringComparison.Ordinal);
+        // Tamp names them in the order the file system has them in.
+        var (a, b) = (Path.Combine("src", "A.sln"), Path.Combine("src", "B.sln"));
+        Assert.True(new[] { $"{a}; {b}", $"{b}; {a}" }.Any(both => verify.Start!.Message!.Contains($"under the repository root: {both}; Set Path", StringComparison.Ordinal)), Describe(verify));
 
         // The second start has the same limits as the first.
         var calls = new List<IReadOnlyList<string>>();
