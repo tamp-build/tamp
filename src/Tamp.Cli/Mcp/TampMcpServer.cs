@@ -25,7 +25,7 @@ internal static class TampMcpServer
         builder.Logging.AddConsole(o => o.LogToStandardErrorThreshold = Microsoft.Extensions.Logging.LogLevel.Trace);
 
         // A running build is interrupted when the server has to stop, and gets its time to clean up.
-        builder.Services.Configure<HostOptions>(o => o.ShutdownTimeout = BuildProjectInvoker.StopGrace + TimeSpan.FromSeconds(10));
+        builder.Services.Configure<HostOptions>(o => o.ShutdownTimeout = BuildProjectInvoker.ServerStopLimit);
 
         builder.Services.AddSingleton<IBuildInvoker>(new BuildProjectInvoker(buildProject));
         builder.Services.AddSingleton<TampMcpTools>();

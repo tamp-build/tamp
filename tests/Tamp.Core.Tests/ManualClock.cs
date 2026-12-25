@@ -25,6 +25,10 @@ internal sealed class ManualClock : TimeProvider
 
     public override DateTimeOffset GetUtcNow() { lock (_gate) return _now; }
 
+    public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+    public override long GetTimestamp() => GetUtcNow().Ticks;
+
     /// <summary>
     /// Due points of the timers that are scheduled and have not fired, measured from the clock's start, in order.
     /// </summary>

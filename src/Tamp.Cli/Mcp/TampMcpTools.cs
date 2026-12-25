@@ -23,6 +23,7 @@ internal sealed class TampMcpTools
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = false };
     private readonly IBuildInvoker _invoker;
     private IReadOnlyList<BuildEvent> _lastRunEvents = Array.Empty<BuildEvent>();
+    private (string Target, int ExitCode, string Stderr)? _lastRun;
 
     public TampMcpTools(IBuildInvoker invoker) => _invoker = invoker ?? throw new ArgumentNullException(nameof(invoker));
 
@@ -131,6 +132,7 @@ internal sealed class TampMcpTools
 
         var (exit, stdout, stderr) = _invoker.Run(args, cancel);
         _lastRunEvents = ReadEvents(eventsFile);
+        _lastRun = (target, exit, stderr);
 
         var finished = _lastRunEvents
             .Where(e => e.Type == BuildEventTypes.TargetFinished && e.Payload is TargetFinishedPayload)
@@ -161,8 +163,23 @@ internal sealed class TampMcpTools
     {
         var e = _lastRunEvents.LastOrDefault(x => x.Type == BuildEventTypes.TargetFinished
             && x.Payload is TargetFinishedPayload p && p.Target == target);
-        if (e is null) return Error($"no result for '{target}' — run_target first");
-        return BuildEventJson.Serialize(e);
+        return e is null ? NoResult(target) : BuildEventJson.Serialize(e);
+    }
+
+    // A killed build has no result for the target it was at. Nobody has had the answer of a run_target that was cancelled, so
+    // what became of it is said here (#358).
+    private string NoResult(string target)
+    {
+        if (_lastRun is not { } run || (run.Target != target && !_lastRunEvents.Any(e => e.TargetId == target)))
+            return Error($"no result for '{target}' — run_target first");
+        return run.ExitCode == BuildProjectInvoker.NotRun
+            ? Error($"no result for '{target}': the build was not run by the last run_target. {run.Stderr}")
+            : JsonSerializer.Serialize(new
+            {
+                error = $"no result for '{target}': the last run_target ended with exit code {run.ExitCode} and left none. stderr has what it said.",
+                exitCode = run.ExitCode,
+                stderr = Excerpt(run.Stderr),
+            }, Json);
     }
 
     /// <summary>

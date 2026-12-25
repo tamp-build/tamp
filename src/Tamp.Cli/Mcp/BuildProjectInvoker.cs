@@ -36,7 +36,8 @@ internal sealed class BuildProjectInvoker : IBuildInvoker
 
     /// <summary>
     /// How long a run that has to stop gets, from the interrupt to the kill. The build ends itself when its own grace
-    /// period is over (the default, or TAMP_SHUTDOWN_TIMEOUT); the kill is for one that does not.
+    /// period is over (the default, or TAMP_SHUTDOWN_TIMEOUT); the kill is for one that does not. Also the limit for sending
+    /// the interrupt, which takes a process of its own on Windows.
     /// </summary>
     internal static TimeSpan StopGrace
     {
@@ -50,6 +51,9 @@ internal sealed class BuildProjectInvoker : IBuildInvoker
     }
 
     private static readonly TimeSpan LongestGrace = TimeSpan.FromHours(1);
+
+    /// <summary>How long the server waits for a run that has to stop: for the interrupt and the grace period, and a little for the rest.</summary>
+    internal static TimeSpan ServerStopLimit => StopGrace * (OperatingSystem.IsWindows() ? 2 : 1) + TimeSpan.FromSeconds(10);
 
     public (int ExitCode, string Stdout, string Stderr) Run(IReadOnlyList<string> args, CancellationToken cancel = default)
     {
@@ -87,9 +91,15 @@ internal sealed class BuildProjectInvoker : IBuildInvoker
             return (NotRun, string.Empty, $"the build project did not answer within {limit.TotalMinutes:0} minutes and was stopped.");
         if (run.Stopped)
         {
-            const string why = "the request was cancelled, or the server is stopping, so the build was";
-            return read ? (NotRun, string.Empty, $"{why} stopped.") : (run.ExitCode, run.Stdout, $"{run.Stderr}{Environment.NewLine}tamp mcp: {why} "
-                + (run.Killed ? "interrupted, and killed because it did not end. Its cleanup targets may not have run." : "interrupted. It ended by itself."));
+            const string why = "the request was cancelled, or the server is stopping";
+            return read ? (NotRun, string.Empty, $"{why}, so the build was stopped.") : (run.ExitCode, run.Stdout, $"{run.Stderr}{Environment.NewLine}tamp mcp: {why}"
+                + (run.Interrupted, run.Killed) switch
+                {
+                    (true, false) => ", so the build was interrupted. It ended by itself.",
+                    (true, true) => ", so the build was interrupted, and killed because it had not ended when its grace period was over. Its cleanup targets may not have run.",
+                    (false, true) => ", so the build was to be interrupted. That could not be done, and it was killed. Its cleanup targets may not have run.",
+                    (false, false) => ", but the build ended by itself before it was interrupted.",
+                });
         }
         if (run.OutputIncomplete)
         {

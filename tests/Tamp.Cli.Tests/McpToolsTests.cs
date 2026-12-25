@@ -82,7 +82,49 @@ public sealed class McpToolsTests
     public void GetResult_Without_A_Run_Reports_An_Error()
     {
         var tools = new TampMcpTools(new FakeInvoker());
-        Assert.Contains("error", tools.GetResult("Push"));
+        Assert.Contains("run_target first", ErrorOf(tools.GetResult("Push")), StringComparison.Ordinal);
+    }
+
+    /// <summary>A run_target that was cancelled has no reader for its answer. If the build was killed, this is where it is told (#358).</summary>
+    [Fact]
+    public void GetResult_After_A_Build_That_Was_Killed_Says_What_Became_Of_It()
+    {
+        var tools = new TampMcpTools(new FakeInvoker
+        {
+            Handler = args =>
+            {
+                File.WriteAllLines(args[args.ToList().IndexOf("--events") + 1],
+                    [BuildEventJson.Serialize(Ev(BuildEventTypes.TargetStarted, "Pack", new TargetStartedPayload { Target = "Pack" }))]);
+                return (137, "", "tamp mcp: it was killed.");
+            },
+        });
+        tools.RunTarget("Push");
+
+        foreach (var target in new[] { "Push", "Pack" }) // the one that was asked for, and the one it was at
+        {
+            var answer = tools.GetResult(target);
+            Assert.True(TampMcpTools.IsError(answer));
+            Assert.Contains($"no result for '{target}': the last run_target ended with exit code 137", ErrorOf(answer), StringComparison.Ordinal);
+            using var document = JsonDocument.Parse(answer);
+            Assert.Equal(137, document.RootElement.GetProperty("exitCode").GetInt32());
+            Assert.Equal("tamp mcp: it was killed.", document.RootElement.GetProperty("stderr").GetString());
+        }
+        Assert.Contains("run_target first", ErrorOf(tools.GetResult("Deploy")), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void GetResult_After_A_Build_That_Was_Not_Run_Says_Why()
+    {
+        var tools = new TampMcpTools(new FakeInvoker { Handler = _ => (BuildProjectInvoker.NotRun, "", "It does not compile.") });
+        tools.RunTarget("Push");
+
+        Assert.Equal("no result for 'Push': the build was not run by the last run_target. It does not compile.", ErrorOf(tools.GetResult("Push")));
+    }
+
+    private static string ErrorOf(string answer)
+    {
+        using var document = JsonDocument.Parse(answer);
+        return document.RootElement.GetProperty("error").GetString()!;
     }
 
     [Fact]

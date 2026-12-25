@@ -265,31 +265,23 @@ public sealed class MigrateForwarderTests
     /// <summary>
     /// Runs <see cref="TenMinutes"/> and asks it to stop when its first line has been read. So it is running then, and has
     /// got to where it takes no notice, however long the machine took to start it (#341). Returns when everything that had
-    /// its output is gone: what the run says of a kill is no proof of one. <c>Took</c> is the time from the request to the
-    /// end of the run.
+    /// its output is gone: what the run says of a kill is no proof of one. <paramref name="interrupt"/> stands in for the real one.
     /// </summary>
-    private static (MigrateRun Run, string Report, TimeSpan Took) StopOnceItRuns(bool deaf, TimeSpan grace)
+    private static (MigrateRun Run, string Report) StopOnceItRuns(bool deaf, TimeSpan grace, Func<System.Diagnostics.Process, TimeSpan, bool>? interrupt = null)
     {
         var (program, arguments) = TenMinutes(deaf);
         using var cancel = new CancellationTokenSource();
         var heard = 0;
-        var sinceStop = new System.Diagnostics.Stopwatch();
         var open = new CountdownEvent(2); // not disposed of: if the test fails, a stream may still end later
         var watch = new HangWatch();
 
         var (run, report) = ProcessReport.Of(() => MigrateForwarder.CaptureProcess(program, arguments, TimeSpan.FromMinutes(5), ProcessOutput.AfterTheEnd,
-            stream => new Followed(stream, () =>
-            {
-                if (Interlocked.Exchange(ref heard, 1) != 0) return;
-                sinceStop.Start();
-                cancel.Cancel();
-            }, () => open.Signal()),
-            new StopRequest(cancel.Token, grace)));
-        sinceStop.Stop();
+            stream => new Followed(stream, () => { if (Interlocked.Exchange(ref heard, 1) == 0) cancel.Cancel(); }, () => open.Signal()),
+            new StopRequest(cancel.Token, grace), interrupt));
 
         Assert.True(run.StartFailure is null, report);
         if (!open.Wait(HangWatch.Guard)) Assert.Fail($"It is still running: {report}{Environment.NewLine}{watch.Report(Environment.ProcessId)}");
-        return (run, report, sinceStop.Elapsed);
+        return (run, report);
     }
 
     /// <summary>Tells when something has been read, and when there is no more.</summary>
@@ -311,9 +303,9 @@ public sealed class MigrateForwarderTests
     {
         if (grace && OperatingSystem.IsWindows()) return; // nothing at hand there that ignores Ctrl+C
 
-        var (run, report, _) = StopOnceItRuns(deaf: true, TimeSpan.FromSeconds(grace ? 1 : 0));
+        var (run, report) = StopOnceItRuns(deaf: true, TimeSpan.FromSeconds(grace ? 1 : 0));
 
-        Assert.True(run is { Stopped: true, Killed: true, TimedOut: false, ExitCode: MigrateForwarder.KilledExitCode }, report);
+        Assert.True(run is { Stopped: true, Killed: true, TimedOut: false, ExitCode: MigrateForwarder.KilledExitCode } && run.Interrupted == grace, report);
     }
 
     [Fact]
@@ -321,19 +313,66 @@ public sealed class MigrateForwarderTests
     {
         if (OperatingSystem.IsWindows()) Assert.True(SetConsoleCtrlHandler(0, false)); // "ignore Ctrl+C" is inherited
 
-        MigrateRun run;
-        string report;
-        TimeSpan took;
-        var watch = new HangWatch();
-        // A known defect on a busy Windows machine, which this test steps around and does not check: a second `tamp` presses
-        // Ctrl+C there, and it is given 5 s (ConsoleInterrupt.Limit). If it has not done so by then, the process is killed at
-        // once, without its grace period. For a user of `tamp mcp` that is the wrong outcome: the build does not clean up.
-        // Such a run is made again here, because the test is about an interrupt that was sent. A kill that comes sooner, or
-        // when the grace period is over, is a failure. When the limit is gone from the product, so is this loop.
-        do (run, report, took) = StopOnceItRuns(deaf: false, HangWatch.Guard);
-        while (OperatingSystem.IsWindows() && run.Killed && took >= TimeSpan.FromSeconds(5) && took < HangWatch.Guard && watch.Elapsed < HangWatch.Guard);
+        var (run, report) = StopOnceItRuns(deaf: false, HangWatch.Guard);
 
-        Assert.True(run is { Stopped: true, Killed: false }, report);
+        Assert.True(run is { Stopped: true, Interrupted: true, Killed: false }, report);
+    }
+
+    /// <summary>
+    /// #358: on Windows it can take long to send the interrupt. Whatever it takes is not taken from the grace period, and it
+    /// has a limit too.
+    /// </summary>
+    [Theory]
+    [InlineData(15, true, true, "interrupt 15, wait 15", MigrateForwarder.Ending.Interrupted)]
+    [InlineData(15, true, false, "interrupt 15, wait 15, kill", MigrateForwarder.Ending.KilledAfterItsGrace)]
+    [InlineData(15, false, true, "interrupt 15, wait 0.1", MigrateForwarder.Ending.EndedFirst)] // its console was gone
+    [InlineData(15, false, false, "interrupt 15, wait 0.1, kill", MigrateForwarder.Ending.Killed)]
+    [InlineData(0, true, false, "kill", MigrateForwarder.Ending.Killed)]
+    public void The_Grace_Period_Begins_When_The_Interrupt_Has_Been_Sent(int grace, bool sent, bool ends, string steps, object ending)
+    {
+        List<string> taken = [];
+        string Seconds(TimeSpan time) => time.TotalSeconds.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture);
+
+        var ended = MigrateForwarder.Stop(TimeSpan.FromSeconds(grace),
+            limit => { taken.Add($"interrupt {Seconds(limit)}"); return sent; },
+            limit => { taken.Add($"wait {Seconds(limit)}"); return ends; },
+            () => { taken.Add("kill"); return true; });
+
+        Assert.Equal(steps, string.Join(", ", taken));
+        Assert.Equal(ending, ended);
+    }
+
+    /// <summary>There was nothing left to kill: it had ended by itself, and has its own exit code.</summary>
+    [Theory]
+    [InlineData(0, false, MigrateForwarder.Ending.EndedFirst)]
+    [InlineData(15, false, MigrateForwarder.Ending.EndedFirst)]
+    [InlineData(15, true, MigrateForwarder.Ending.Interrupted)]
+    public void A_Process_That_Ends_Just_Before_The_Kill_Was_Not_Killed(int grace, bool sent, object ending) =>
+        Assert.Equal(ending, MigrateForwarder.Stop(TimeSpan.FromSeconds(grace), _ => sent, _ => false, () => false));
+
+    [Fact]
+    public void A_Process_That_Could_Not_Be_Interrupted_Is_Killed_And_The_Run_Says_So()
+    {
+        TimeSpan? limit = null;
+        var (run, report) = StopOnceItRuns(deaf: false, HangWatch.Guard, (_, given) => { limit = given; return false; });
+
+        Assert.True(run is { Stopped: true, Interrupted: false, Killed: true, ExitCode: MigrateForwarder.KilledExitCode }, report);
+        Assert.Equal(HangWatch.Guard, limit);
+    }
+
+    [Fact]
+    public void A_Process_That_Ends_Before_It_Is_Interrupted_Keeps_Its_Exit_Code()
+    {
+        int? own = null;
+        var (run, report) = StopOnceItRuns(deaf: false, HangWatch.Guard, (process, _) =>
+        {
+            process.Kill(); // stands for an end of its own
+            process.WaitForExit();
+            own = process.ExitCode;
+            return false;
+        });
+
+        Assert.True(run is { Stopped: true, Interrupted: false, Killed: false } && run.ExitCode == own, report);
     }
 
     [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
@@ -371,6 +410,31 @@ public sealed class MigrateForwarderTests
         Assert.Equal([TimeSpan.Zero, interrupted ? Mcp.BuildProjectInvoker.StopGrace : TimeSpan.Zero], stops.Select(s => s.Grace));
         Assert.Equal(interrupted ? 130 : Mcp.BuildProjectInvoker.NotRun, exit);
         Assert.Contains("the request was cancelled, or the server is stopping", stderr, StringComparison.Ordinal);
+    }
+
+    /// <summary>What became of the build. Only one that was interrupted is said to have been (#358).</summary>
+    [Theory]
+    [InlineData(true, false, 130, "so the build was interrupted. It ended by itself.")]
+    [InlineData(true, true, 137, "so the build was interrupted, and killed because it had not ended when its grace period was over. Its cleanup targets may not have run.")]
+    [InlineData(false, true, 137, "so the build was to be interrupted. That could not be done, and it was killed. Its cleanup targets may not have run.")]
+    [InlineData(false, false, 0, "but the build ended by itself before it was interrupted.")]
+    public void The_Answer_Says_How_A_Stopped_Build_Ended(bool interrupted, bool killed, int exitCode, string said)
+    {
+        using var build = new GuardedBuild();
+        var invoker = Compiled(build, (_, _) => new MigrateRun(exitCode, "", "said") { Stopped = true, Interrupted = interrupted, Killed = killed });
+
+        var (exit, _, stderr) = invoker.Run(["Deploy"]);
+
+        Assert.Equal(exitCode, exit);
+        Assert.Equal($"said{Environment.NewLine}tamp mcp: the request was cancelled, or the server is stopping, {said}", stderr);
+    }
+
+    /// <summary>A server that does not wait for the interrupt and the grace period leaves the build behind.</summary>
+    [Fact]
+    public void The_Server_Waits_For_The_Interrupt_And_The_Whole_Grace_Period()
+    {
+        var grace = Mcp.BuildProjectInvoker.StopGrace;
+        Assert.True(Mcp.BuildProjectInvoker.ServerStopLimit > (OperatingSystem.IsWindows() ? grace + grace : grace));
     }
 
     /// <summary>The build forces its own exit after 12 seconds (10, and 2 to unwind); the kill is for one that does not.</summary>
