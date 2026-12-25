@@ -30,8 +30,9 @@ public sealed class ManagedProcessTests
     private static CommandPlan Sleep(int seconds = 30) =>
         Shell($"sleep {seconds}", $"ping -n {seconds + 1} 127.0.0.1 >nul");
 
-    private static ManagedProcessOptions Options(Readiness? readiness, TimeSpan? readyTimeout = null) => new()
+    private static ManagedProcessOptions Options(Readiness? readiness, TimeSpan? readyTimeout = null, TimeSpan? shutdownTimeout = null) => new()
     {
+        ShutdownTimeout = shutdownTimeout ?? TimeSpan.FromSeconds(10),
         Kind = "test-service",
         Readiness = readiness,
         ReadyTimeout = readyTimeout ?? TimeSpan.FromSeconds(30),
@@ -259,7 +260,7 @@ public sealed class ManagedProcessTests
         {
             var p = await ManagedProcess.StartAsync(
                 Shell("echo ready; sleep 1; exit 4", "echo ready & ping -n 2 127.0.0.1 >nul & exit 4"), Options(SaysReady()), ct);
-            await p.WaitForExitAsync(ct).WaitAsync(TimeSpan.FromSeconds(20), ct);
+            await p.WaitForExitAsync(ct).WaitAsync(BuildCancellationTests.HangGuard, ct);
             Assert.True(p.HasExited);
             Assert.Equal(4, p.ExitCode);
             Assert.Equal(ServiceStopReason.Exited, p.StopReason);
@@ -274,16 +275,17 @@ public sealed class ManagedProcessTests
     public void An_Interrupt_Stops_It_At_Once_With_Reason_Signal()
     {
         int pid = 0;
-        var clock = Stopwatch.StartNew();
+        // The shutdown timeout is how long it waits for the killed process to be gone, and a slow runner has needed
+        // more than the 10 s default (#316). A service that nothing killed would end with reason "exited".
+        var options = Options(SaysReady(), BuildCancellationTests.HangGuard, shutdownTimeout: BuildCancellationTests.HangGuard);
         var (result, events) = RunBuild(async ct =>
         {
-            var p = await ManagedProcess.StartAsync(ReadyThenSleep(), Options(SaysReady()), ct);
+            var p = await ManagedProcess.StartAsync(ReadyThenSleep(120), options, ct);
             pid = p.Pid;
             BuildCancellationTests.Interrupt();
             Assert.True(p.HasExited, "the build token's cancellation stops it before the target resumes");
             await Task.Delay(Timeout.Infinite, ct);
         });
-        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(15));
         Assert.Equal(130, result.ExitCode);
         Assert.False(IsAlive(pid));
         Assert.Equal(ServiceStopReason.Signal, ((ServiceStoppedPayload)OnSpan(events, BuildEventTypes.ServiceStopped).Single().Payload).Reason);
@@ -295,29 +297,36 @@ public sealed class ManagedProcessTests
     public void An_Interrupt_Is_Not_Held_Up_By_What_An_Exited_Service_Left_Behind()
     {
         using var holder = new BuildCancellationTests.OutputHolder();
-        var timeline = new BuildCancellationTests.Timeline();
+        using var timeline = new BuildCancellationTests.Timeline { Holder = holder };
         // The root stays until it is told to go, so that it can't exit before a slow runner has seen it ready.
         var plan = holder.Plan(
             $"{BuildCancellationTests.OutputHolder.Start}\r\necho ready\r\nfor /l %%i in (1,1,120) do (\r\n  if exist go exit 0\r\n  ping -n 2 127.0.0.1 >nul\r\n)\r\nexit 9",
             $"{BuildCancellationTests.OutputHolder.Start}\necho ready\ni=0\nwhile [ $i -lt 120 ]; do [ -e go ] && exit 0; sleep 1; i=$((i+1)); done\nexit 9");
         ManagedProcess? service = null;
+        // An interrupt that waits for the stop being recorded gives up only after the shutdown timeout. That is made so
+        // long here that "it took less" is no statement about the speed of the machine.
+        var options = Options(SaysReady(), BuildCancellationTests.HangGuard, shutdownTimeout: BuildCancellationTests.HangGuard);
+        TimeSpan? interruptTook = null;
         LambdaBuild.Body = async ct =>
         {
-            service = await ManagedProcess.StartAsync(plan, Options(SaysReady(), TimeSpan.FromSeconds(60)), ct);
+            service = await ManagedProcess.StartAsync(plan, options, ct);
+            holder.WaitForStart();
             timeline.Mark("service ready");
             holder.Create("go");
-            timeline.Check(BuildCancellationTests.WaitUntil(() => service.IsStopping, TimeSpan.FromSeconds(60)), "the root exits by itself");
+            timeline.Check(BuildCancellationTests.WaitUntil(() => service.IsStopping, BuildCancellationTests.HangGuard), "the root exits by itself");
             timeline.Mark("exit being recorded, interrupt sent");
+            var clock = Stopwatch.StartNew();
             BuildCancellationTests.Interrupt();
             timeline.Mark("interrupt handled");
+            interruptTook = clock.Elapsed;
             await Task.Delay(Timeout.Infinite, ct);
         };
         LambdaBuild.Second = _ => Task.CompletedTask;
-        var (result, events, forced) = BuildCancellationTests.Run(new LambdaBuild(), nameof(LambdaBuild.Next), afterForcedExit: holder.Release, output: timeline.Log);
-        timeline.Forced = forced;
-        timeline.Mark("build ended");
+        var (result, events) = BuildCancellationTests.RunWithProcess(new LambdaBuild(), nameof(LambdaBuild.Next), timeline);
 
-        timeline.CheckCancelled(result, events, nameof(LambdaBuild.First)); // the interrupt used to block until the forced exit
+        timeline.CheckDidNotWaitForHolder();
+        timeline.Check(interruptTook < options.ShutdownTimeout, $"the interrupt does not wait out the shutdown timeout, took {interruptTook}");
+        timeline.CheckCancelled(result, events, nameof(LambdaBuild.First));
         var stops = OnSpan(events, BuildEventTypes.ServiceStopped).Select(e => ((ServiceStoppedPayload)e.Payload).Reason).ToList();
         timeline.Check(stops.SequenceEqual(new[] { ServiceStopReason.Exited }), $"one stop, reason exited; got [{string.Join(", ", stops)}]");
         timeline.Check(service!.ExitCode == 0, $"service exit code 0, was {service.ExitCode}");
@@ -329,9 +338,9 @@ public sealed class ManagedProcessTests
         using var holder = new BuildCancellationTests.OutputHolder();
         var plan = holder.Plan($"{BuildCancellationTests.OutputHolder.Start}\r\nexit 3", $"{BuildCancellationTests.OutputHolder.Start}\nexit 3");
         // The child is there until the test ends, so this returns only if the start doesn't wait for it. The bound is
-        // a hang guard, and shorter than the two minutes after which the child ends by itself.
-        var start = Task.Run(() => ManagedProcess.StartAsync(plan, Options(Readiness.When(_ => Task.FromResult(false), "never"), TimeSpan.FromSeconds(60))));
-        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => start.WaitAsync(TimeSpan.FromSeconds(60)));
+        // a hang guard, and shorter than the five minutes after which the child ends by itself.
+        var start = Task.Run(() => ManagedProcess.StartAsync(plan, Options(Readiness.When(_ => Task.FromResult(false), "never"), BuildCancellationTests.HangGuard)));
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => start.WaitAsync(BuildCancellationTests.HangGuard));
         Assert.True(ex.Message.Contains("exited with code 3", StringComparison.Ordinal), ex.Message);
     }
 

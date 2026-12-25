@@ -122,14 +122,21 @@ internal sealed class BuildInterrupt : IDisposable
     /// <summary>Kill a child's process tree, and say so in the log if that failed: the child may still be running.</summary>
     internal void Kill(Process process)
     {
-        if (ChildProcesses.KillTree(process) is { } failure) Note(failure);
+        Trace?.Invoke(KillStarted, process);
+        var failure = ChildProcesses.KillTree(process);
+        Trace?.Invoke(failure is null ? KillReturned : KillFailed, process);
+        if (failure is not null) Note(failure);
     }
 
     /// <summary>
-    /// Test seam (#316): told when a child of the run has started, when it has exited, and when its output has ended
-    /// or was given up on, on the thread that is waiting for it. Null outside tests.
+    /// Test seam (#316): told when a child of the run has started, when it is killed, when it has exited, and when its
+    /// output has ended or was given up on, on the thread that does it or waits for it. Null outside tests.
     /// </summary>
-    internal Action<string>? Trace { get; set; }
+    internal Action<string, Process>? Trace { get; set; }
+
+    internal const string KillStarted = "kill started";
+    internal const string KillReturned = "kill returned";
+    internal const string KillFailed = "kill failed";
 
     /// <summary>Write one line to the interrupt's log.</summary>
     internal void Note(string message) => WriteLine($"tamp: {message}");
