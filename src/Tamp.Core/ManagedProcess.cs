@@ -97,6 +97,7 @@ public sealed class ManagedProcess : IAsyncDisposable, IDisposable
     // Completes with _finished, for WaitForExitAsync without parking a thread-pool thread.
     private readonly TaskCompletionSource _exited = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TextWriter _output;
+    private readonly RedactionTable? _secrets;
     private readonly BuildInterrupt? _interrupt;
     private CancellationTokenRegistration _onBuildCancelled;
     private IDisposable? _childTracking;
@@ -113,6 +114,8 @@ public sealed class ManagedProcess : IAsyncDisposable, IDisposable
         _output = options.Output ?? Console.Out;
         _interrupt = BuildInterrupt.Active;
         _events = BuildEvents.Capture();
+        _secrets = RedactionTable.Ambient;
+        _secrets?.RegisterAll(plan);
 
         var psi = new ProcessStartInfo
         {
@@ -456,7 +459,7 @@ public sealed class ManagedProcess : IAsyncDisposable, IDisposable
 
     private void OnLine(string line)
     {
-        if (_events is { } ev) line = ev.Redact(line);
+        if (_secrets is not null) line = _secrets.Redact(line);
         try { _options.Readiness?.OnOutputLine(line); }
         catch (Exception) { /* a faulty readiness hook must not break output */ }
         lock (_ioLock)

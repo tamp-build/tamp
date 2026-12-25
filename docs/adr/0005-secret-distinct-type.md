@@ -47,7 +47,7 @@ The framework binds the value at parameter-binding time (reads the environment v
 
 `Secret.ToString()` returns `<Secret:Name>` — never the value. This is the *first* defense against logging leaks: even `Console.WriteLine(secret)` doesn't expose the value.
 
-`RedactionTable` is the *second* defense: when a Secret is registered (which happens automatically when it appears in a `CommandPlan.Secrets` list), every subsequent string written through `RedactingTextWriter` is scrubbed for the value.
+`RedactionTable` is the *second* defense: when a Secret is registered (which happens automatically when a run binds a `[Secret]` member, and when a Secret appears in a `CommandPlan.Secrets` list), every subsequent string written through `RedactingTextWriter` is scrubbed for the value.
 
 ## Consequences
 

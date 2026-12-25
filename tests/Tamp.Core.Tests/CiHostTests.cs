@@ -166,6 +166,38 @@ public sealed class CiHostTests
         Assert.Contains("::add-mask::secret123", sw.ToString());
     }
 
+    [Fact]
+    public void GitHub_MaskValue_Escapes_What_The_Runner_Unescapes()
+    {
+        var sw = new StringWriter();
+        new GitHubActionsHost(Env(), sw).MaskValue("50%0A off");
+        Assert.Equal(["::add-mask::50%250A off"], Lines(sw));
+    }
+
+    [Theory]
+    [InlineData("\n")]
+    [InlineData("\r\n")]
+    [InlineData("\r")]
+    public void GitHub_MaskValue_Masks_Each_Line_Of_A_Multi_Line_Value(string lineBreak)
+    {
+        var sw = new StringWriter();
+        new GitHubActionsHost(Env(), sw).MaskValue(string.Join(lineBreak, "{", "  \"probe\": 1%", "", "last-line", "}", ""));
+        // "{" and "}" are not masked: that would hide every brace in the log. Nor are they printed.
+        Assert.Equal(["::add-mask::\"probe\": 1%25", "::add-mask::last-line"], Lines(sw));
+    }
+
+    [Theory]
+    [InlineData("ab")]
+    [InlineData("ab\n")]
+    public void GitHub_MaskValue_Masks_A_Short_Value_That_Is_The_Whole_Secret(string value)
+    {
+        var sw = new StringWriter();
+        new GitHubActionsHost(Env(), sw).MaskValue(value);
+        Assert.Equal(["::add-mask::ab"], Lines(sw));
+    }
+
+    private static string[] Lines(StringWriter sw) => sw.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
+
     // ---- Azure DevOps ----
 
     [Fact]
@@ -251,6 +283,33 @@ public sealed class CiHostTests
         var output = sw.ToString();
         Assert.Contains("##vso[task.setvariable variable=normal]value", output);
         Assert.Contains("##vso[task.setvariable variable=token;issecret=true]secret", output);
+    }
+
+    [Theory]
+    [InlineData("100%3B;done]", "100%AZP253B%3Bdone%5D")]
+    [InlineData("from-a-file\n", "from-a-file")] // it was the value before, too: the line break ended the command
+    public void Ado_SetSecretVariable_Escapes_The_Value(string value, string written)
+    {
+        var sw = new StringWriter();
+        new AzureDevOpsHost(Env(), sw).SetSecretVariable("token", value);
+        // Masked by itself first: an agent that may not set the variable does not mask its value either.
+        Assert.Equal([$"##vso[task.setsecret]{written}", $"##vso[task.setvariable variable=token;issecret=true]{written}"], Lines(sw));
+    }
+
+    [Fact]
+    public void Ado_SetSecretVariable_Masks_A_Multi_Line_Value_Before_It_Sets_It()
+    {
+        var sw = new StringWriter();
+        new AzureDevOpsHost(Env(), sw).SetSecretVariable("key", "first-line\r\nab\nthird]line");
+        Assert.Equal(
+        [
+            "##vso[task.setsecret]first-line",
+            "##vso[task.setsecret]third%5Dline",
+            "##vso[task.setsecret]first-line%0D%0Aab%0Athird%5Dline",
+            // The agent refuses the last command and quotes it as it was written, so that text is a secret as well.
+            "##vso[task.setsecret]first-line%AZP250D%AZP250Aab%AZP250Athird%AZP255Dline",
+            "##vso[task.setvariable variable=key;issecret=true]first-line%0D%0Aab%0Athird%5Dline",
+        ], Lines(sw));
     }
 
     [Fact]
@@ -418,5 +477,14 @@ public sealed class CiHostTests
         {
             Assert.Null(host);
         }
+    }
+
+    [Fact]
+    public void Ado_Masks_A_Value_With_Outer_Spaces_Also_Without_Them()
+    {
+        var sw = new StringWriter();
+        new AzureDevOpsHost(Env(), sw).SetSecretVariable("t", " spaced-value ");
+        Assert.Equal("##vso[task.setsecret]spaced-value", Lines(sw)[0]);
+        Assert.Equal("##vso[task.setsecret] spaced-value ", Lines(sw)[1]);
     }
 }

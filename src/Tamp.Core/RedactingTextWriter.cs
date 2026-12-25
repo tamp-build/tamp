@@ -12,7 +12,9 @@ namespace Tamp;
 /// <remarks>
 /// Redaction is applied per-line for stream APIs. Partial-line writes are
 /// buffered until a newline arrives so a secret that lands across two
-/// <see cref="Write(char)"/> calls still redacts correctly.
+/// <see cref="Write(char)"/> calls still redacts correctly. A secret of
+/// several lines is replaced as a whole when it arrives in one write, and
+/// line by line otherwise (see <see cref="RedactionTable"/>).
 /// A line ends the way the inner writer ends lines: <c>\n</c> becomes its
 /// <see cref="TextWriter.NewLine"/>, and so does <c>\r\n</c> when that is <c>\r\n</c>.
 /// </remarks>
@@ -20,6 +22,9 @@ public sealed class RedactingTextWriter : TextWriter
 {
     private readonly TextWriter _inner;
     private readonly RedactionTable _table;
+
+    /// <summary>What this writer looks for.</summary>
+    internal RedactionTable Table => _table;
     private readonly StringBuilder _lineBuffer = new();
 
     public RedactingTextWriter(TextWriter inner, RedactionTable table)
@@ -45,6 +50,11 @@ public sealed class RedactingTextWriter : TextWriter
     public override void Write(string? value)
     {
         if (value is null) return;
+        if (value.Contains('\n'))
+        {
+            value = _table.RedactMultiLine(_lineBuffer.Append(value).ToString());
+            _lineBuffer.Clear();
+        }
 
         var span = value.AsSpan();
         while (!span.IsEmpty)
@@ -61,11 +71,7 @@ public sealed class RedactingTextWriter : TextWriter
         }
     }
 
-    public override void WriteLine(string? value)
-    {
-        Write(value);
-        Write('\n');
-    }
+    public override void WriteLine(string? value) => Write(value + "\n");
 
     public override void WriteLine() => Write('\n');
 

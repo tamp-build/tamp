@@ -139,9 +139,10 @@ public sealed class Executor
         _sink = eventSink is null
             ? new CompositeBuildEventSink(new ReporterProjectionSink(Reporter))
             : new CompositeBuildEventSink(new ReporterProjectionSink(Reporter), eventSink);
-        _redactionTable = new RedactionTable();
+        _redactionTable = RedactionTable.Ambient ?? new RedactionTable(); // the one TampBuild.Execute has put the secrets in
         _redactedOutput = new RedactingTextWriter(Output, _redactionTable);
         _log = new Logger(_redactedOutput, verbosity);
+        if (Reporter is CompositeBuildReporter composite) composite.Redact = _redactionTable.Redact;
     }
 
     /// <summary>Mint a fresh 16-hex (8-byte) span id for the canonical event stream.</summary>
@@ -310,10 +311,18 @@ public sealed class Executor
     }
 
     /// <summary>The target's input hash when it declared one; observability-only (#17 migration primitive). Null / best-effort otherwise.</summary>
-    private static string? SafeInputsHash(TargetSpec spec)
+    private string? SafeInputsHash(TargetSpec spec)
     {
         if (spec.InputHashProducer is null) return null;
-        try { return spec.InputHashProducer(); } catch { return null; }
+        try
+        {
+            var text = spec.InputHashProducer();
+            // It can be any text, and it goes to the events and the cache file. A secret in it must not, but a new value
+            // must still make a difference.
+            return text is null || _redactionTable.Redact(text) == text ? text
+                : "sha256:" + Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(text))).ToLowerInvariant();
+        }
+        catch { return null; }
     }
 
     /// <summary>
@@ -426,8 +435,54 @@ public sealed class Executor
             WorkerId = _workerId,
             Seq = Interlocked.Increment(ref _seq),
             Ts = DateTimeOffset.UtcNow,
-            Payload = payload,
+            Payload = Redacted(payload),
         });
+
+    /// <summary>
+    /// The payload as every consumer gets it (event file, <c>--reporter=json</c>, reporters): texts that come from the
+    /// build script, a tool or an exception are redacted. Names, ids, statuses and Tamp's own paths are left alone, so
+    /// that a consumer can still match them.
+    /// </summary>
+    private BuildEventPayload Redacted(BuildEventPayload payload)
+    {
+        return payload switch
+        {
+            TargetFinishedPayload p => p with
+            {
+                Reason = Clean(p.Reason),
+                OutputTail = p.OutputTail?.Select(_redactionTable.Redact).ToArray(),
+                Outputs = p.Outputs?.Select(o => o with { Path = _redactionTable.Redact(o.Path) }).ToArray(),
+                Remedy = p.Remedy is null ? null : p.Remedy with { Hint = Clean(p.Remedy.Hint) },
+            },
+            ToolInvokedPayload p => p with
+            {
+                Tool = _redactionTable.Redact(p.Tool),
+                ArgvRedacted = p.ArgvRedacted.Select(_redactionTable.Redact).ToArray(),
+                Cwd = Clean(p.Cwd),
+            },
+            ToolExitedPayload p => p with { Tool = _redactionTable.Redact(p.Tool) },
+            DiagnosticEmittedPayload p => p with
+            {
+                Message = _redactionTable.Redact(p.Message),
+                FixHint = Clean(p.FixHint),
+                Location = Location(p.Location),
+            },
+            ConformanceEvaluatedPayload p => p with
+            {
+                AdrQuote = Clean(p.AdrQuote),
+                CodeEvidence = Clean(p.CodeEvidence),
+                ControlRefs = p.ControlRefs?.Select(_redactionTable.Redact).ToArray(),
+                Location = Location(p.Location),
+            },
+            ArtifactProducedPayload p => p with { Path = _redactionTable.Redact(p.Path), Hash = Clean(p.Hash), Kind = Clean(p.Kind) },
+            GateEvaluatedPayload p => p with { Reason = Clean(p.Reason) },
+            ServiceReadyPayload p => p with { StatePath = Clean(p.StatePath) },   // the rest is redacted where it is made
+            _ => payload,
+        };
+
+        string? Clean(string? text) => text is null ? null : _redactionTable.Redact(text);
+        DiagnosticLocation? Location(DiagnosticLocation? at) => at is null ? null : at with { File = _redactionTable.Redact(at.File) };
+    }
 
     /// <summary>
     /// Build-lifecycle reporter surface. Defaults to <see cref="NoopBuildReporter"/>;
@@ -474,6 +529,7 @@ public sealed class Executor
     /// <summary>Run / dry-run / plan one or more invoked targets.</summary>
     public ExecutionResult Run(params string[] rootTargetNames)
     {
+        using var redactionScope = _redactionTable.Activate();
         var order = Graph.ComputeExecutionOrder(rootTargetNames);
         var rootSet = new HashSet<string>(rootTargetNames, StringComparer.Ordinal);
 
@@ -1049,21 +1105,23 @@ public sealed class Executor
                 // #4: an exception under FailureMode.Continue is a failure that must not be masked
                 // as success. Record it and fail the build, but don't abort the remaining targets.
                 sw.Stop();
-                _log.WriteRaw($"==> {spec.Name} FAILED (threw {ex.GetType().Name}; FailureMode.Continue does not abort the build): {ex.Message}");
+                var message = _redactionTable.Redact(ex.Message);
+                _log.WriteRaw($"==> {spec.Name} FAILED (threw {ex.GetType().Name}; FailureMode.Continue does not abort the build): {message}");
                 capturingOutput.FlushPendingLine();
-                EmitTargetFailure(spec, targetSpanId, sw.Elapsed, $"{ex.GetType().Name}: {ex.Message}", isRequiresFailure: false, outputTail: RedactedTail(outputBuffer));
-                records.Add(TargetExecutionRecord.Failed(spec.Name, sw.Elapsed, ex.Message));
-                DiagnosticsProjection.AnnotateTargetTerminal(targetSpan, spec, new TargetTerminalTelemetry(sw.Elapsed, swStartTicks, allocAtStart, workingSetAtStart, gen0AtStart, gen1AtStart, gen2AtStart, cpuAtStart, commandsForThisTarget, TampDiagnostics.Tags.OutcomeFailure, $"{ex.GetType().Name}: {ex.Message}"));
+                EmitTargetFailure(spec, targetSpanId, sw.Elapsed, $"{ex.GetType().Name}: {message}", isRequiresFailure: false, outputTail: RedactedTail(outputBuffer));
+                records.Add(TargetExecutionRecord.Failed(spec.Name, sw.Elapsed, message));
+                DiagnosticsProjection.AnnotateTargetTerminal(targetSpan, spec, new TargetTerminalTelemetry(sw.Elapsed, swStartTicks, allocAtStart, workingSetAtStart, gen0AtStart, gen1AtStart, gen2AtStart, cpuAtStart, commandsForThisTarget, TampDiagnostics.Tags.OutcomeFailure, $"{ex.GetType().Name}: {message}"));
                 continueFailedAt ??= (spec.Name, 1);
             }
             catch (Exception ex)
             {
                 sw.Stop();
-                _log.WriteRaw($"==> {spec.Name} threw {ex.GetType().Name}: {ex.Message}");
+                var message = _redactionTable.Redact(ex.Message);
+                _log.WriteRaw($"==> {spec.Name} threw {ex.GetType().Name}: {message}");
                 capturingOutput.FlushPendingLine();
-                EmitTargetFailure(spec, targetSpanId, sw.Elapsed, $"{ex.GetType().Name}: {ex.Message}", isRequiresFailure: false, outputTail: RedactedTail(outputBuffer));
-                records.Add(TargetExecutionRecord.Failed(spec.Name, sw.Elapsed, ex.Message));
-                DiagnosticsProjection.AnnotateTargetTerminal(targetSpan, spec, new TargetTerminalTelemetry(sw.Elapsed, swStartTicks, allocAtStart, workingSetAtStart, gen0AtStart, gen1AtStart, gen2AtStart, cpuAtStart, commandsForThisTarget, TampDiagnostics.Tags.OutcomeFailure, $"{ex.GetType().Name}: {ex.Message}"));
+                EmitTargetFailure(spec, targetSpanId, sw.Elapsed, $"{ex.GetType().Name}: {message}", isRequiresFailure: false, outputTail: RedactedTail(outputBuffer));
+                records.Add(TargetExecutionRecord.Failed(spec.Name, sw.Elapsed, message));
+                DiagnosticsProjection.AnnotateTargetTerminal(targetSpan, spec, new TargetTerminalTelemetry(sw.Elapsed, swStartTicks, allocAtStart, workingSetAtStart, gen0AtStart, gen1AtStart, gen2AtStart, cpuAtStart, commandsForThisTarget, TampDiagnostics.Tags.OutcomeFailure, $"{ex.GetType().Name}: {message}"));
                 if (!buildFailedAt.HasValue)
                 {
                     buildFailedAt = (spec.Name, 1);
@@ -1194,13 +1252,13 @@ public sealed class Executor
     }
 
     /// <summary>Returns the failure reason (for human display) when an OnlyWhen condition rejects a target; null otherwise.</summary>
-    private static string? CheckSkippedByCondition(TargetSpec spec)
+    private string? CheckSkippedByCondition(TargetSpec spec)
     {
         foreach (var c in spec.OnlyWhenConditions)
         {
             bool result;
             try { result = c.Predicate(); }
-            catch (Exception ex) { return $"{c.ExpressionText} threw {ex.GetType().Name}: {ex.Message}"; }
+            catch (Exception ex) { return _redactionTable.Redact($"{c.ExpressionText} threw {ex.GetType().Name}: {ex.Message}"); }
             if (!result) return c.ExpressionText;
         }
         return null;

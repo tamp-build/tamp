@@ -77,8 +77,8 @@ public static class ProcessRunner
 
     /// <summary>Spawn the process described by <paramref name="plan"/> and wait for exit.</summary>
     /// <param name="plan">The plan to execute.</param>
-    /// <param name="stdout">Stdout sink; defaults to <see cref="Console.Out"/>.</param>
-    /// <param name="stderr">Stderr sink; defaults to <see cref="Console.Error"/>.</param>
+    /// <param name="stdout">Stdout sink; defaults to <see cref="Console.Out"/>, with the secrets of the build redacted.</param>
+    /// <param name="stderr">Stderr sink; defaults to <see cref="Console.Error"/>, with the secrets of the build redacted.</param>
     /// <param name="sourceTargetName">
     /// Optional name of the Tamp target dispatching this plan. Surfaced as the
     /// <c>tamp.cmd.source_target</c> tag on the diagnostics span so consumers
@@ -94,6 +94,10 @@ public static class ProcessRunner
 
         var stdoutSink = stdout ?? Console.Out;
         var stderrSink = stderr ?? Console.Error;
+        // A sink of the caller's gets the output as it is. Resolved here: the lines arrive on other threads.
+        var secrets = RedactionTable.Ambient;
+        secrets?.RegisterAll(plan);
+        string Redact(string line) => secrets?.Redact(line) ?? line;
 
         var psi = new ProcessStartInfo
         {
@@ -136,12 +140,12 @@ public static class ProcessRunner
             line =>
             {
                 System.Threading.Interlocked.Add(ref stdoutBytes, System.Text.Encoding.UTF8.GetByteCount(line) + System.Environment.NewLine.Length);
-                stdoutSink.WriteLine(line);
+                stdoutSink.WriteLine(stdout is null ? Redact(line) : line);
             },
             line =>
             {
                 System.Threading.Interlocked.Add(ref stderrBytes, System.Text.Encoding.UTF8.GetByteCount(line) + System.Environment.NewLine.Length);
-                stderrSink.WriteLine(line);
+                stderrSink.WriteLine(stderr is null ? Redact(line) : line);
             });
         // #66: announce on the canonical event stream (tool.invoked + secret.access.requested,
         // sharing one command span parented to the current target). No-op when no build scope is
@@ -318,19 +322,23 @@ public static class ProcessRunner
         if (plan is null) throw new ArgumentNullException(nameof(plan));
         if (writer is null) throw new ArgumentNullException(nameof(writer));
 
+        // One table for all: see Combine.
+        var secrets = RedactionTable.Combine(RedactionTable.Ambient, (writer as RedactingTextWriter)?.Table);
+        secrets.RegisterAll(plan);
+
         var moduleSuffix = string.IsNullOrEmpty(sourceModule) ? string.Empty : $" ({sourceModule})";
-        writer.WriteLine($"{targetName}{moduleSuffix}");
+        Line($"{targetName}{moduleSuffix}");
 
         var args = plan.Arguments.Count == 0 ? string.Empty : " " + string.Join(' ', plan.Arguments.Select(QuoteIfNeeded));
-        writer.WriteLine($"  $ {plan.Executable}{args}");
+        Line($"  $ {plan.Executable}{args}");
 
         if (plan.WorkingDirectory is not null)
-            writer.WriteLine($"  cwd: {plan.WorkingDirectory}");
+            Line($"  cwd: {plan.WorkingDirectory}");
 
         if (plan.Environment.Count > 0)
         {
             var pairs = string.Join(", ", plan.Environment.Select(kv => $"{kv.Key}={kv.Value}"));
-            writer.WriteLine($"  env: {pairs}");
+            Line($"  env: {pairs}");
         }
 
         if (plan.Secrets.Count > 0)
@@ -349,6 +357,10 @@ public static class ProcessRunner
         }
 
         writer.WriteLine();
+
+        // Not through a RedactingTextWriter: that would split the text, and the writer behind it could not find a secret
+        // of several lines any more.
+        void Line(string text) => writer.WriteLine(secrets.Redact(text));
     }
 
     private static string QuoteIfNeeded(string arg)
