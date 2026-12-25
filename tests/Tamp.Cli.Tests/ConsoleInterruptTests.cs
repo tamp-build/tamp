@@ -55,14 +55,15 @@ public sealed class ConsoleInterruptTests
         Assert.Equal(Limit, _clock.Elapsed);
     }
 
+    /// <summary>One that has pressed Ctrl+C has only its own end left, and is let go. Any other could still do it, on a console that is not the build's any more.</summary>
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void Nobody_Waits_For_The_Sender_When_The_Process_Has_Ended(bool pressing)
+    [InlineData(true, "asked")]
+    [InlineData(false, "asked", "killed", "asked")]
+    public void Nobody_Waits_For_The_Sender_When_The_Process_Has_Ended(bool pressing, params string[] steps)
     {
         Assert.Equal(pressing, WaitFor(TimeSpan.MaxValue, TimeSpan.FromSeconds(3), pressing));
 
-        Assert.Equal(["killed", "asked"], _steps);
+        Assert.Equal(steps, _steps);
         Assert.Equal(TimeSpan.FromSeconds(3), _clock.Elapsed);
     }
 
