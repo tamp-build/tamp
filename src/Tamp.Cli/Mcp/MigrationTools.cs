@@ -167,7 +167,7 @@ internal sealed class MigrationTools
             Located(d.File), d.Line, d.Column, d.EndLine, d.EndColumn, d.Id, d.Message,
             d.FlaggedBy is { } by ? new FlaggedByItem(by.Via, by.RuleId, Located(by.File)!, by.Line) : null)).ToList();
         var generated = v.GeneratedSources > 0;
-        var start = v.Start is { } s ? new StartItem(s.Outcome, s.ExitCode, s.ExceptionType, Shortened(s.Message), Shortened(s.Reason)) : null;
+        var start = v.Start is { } s ? new StartItem(s.Outcome, s.RunWith, s.ExitCode, s.ExceptionType, Shortened(s.Message), Shortened(s.Reason), Shortened(s.NotChecked)) : null;
 
         return new CompileDiagnosticsResult
         {
@@ -300,6 +300,7 @@ internal sealed class MigrationTools
                 "unknown" => "It can't be told whether this result is of the build as it is now. Run compile_diagnostics again.",
                 _ when v.Status is VerifyStatus.DoesNotStart => Short($"The build compiles, but it does not start: {v.Start?.Why}"),
                 _ when v.Status is VerifyStatus.StartNotVerified => Short($"The build compiles, but it is not known whether it starts: {v.Start?.Why}"),
+                _ when v.Start?.NotChecked is { } open => Short($"The build compiles and lists its targets. Not all was checked: {open}"),
                 _ => v.ExitCode == MigrateExitCodes.NotVerified
                     ? "That run could not verify the build (the build did not compile at all, or the error list is partial): the unflagged count is not a result."
                     : null,
@@ -421,10 +422,12 @@ internal sealed class MigrationTools
 
     private sealed record StartItem(
         string Outcome,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? RunWith,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? ExitCode,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ExceptionType,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Message,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Reason);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Reason,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? NotChecked);
 
     // FlaggedBy is written when it is null too: null is the answer "no marker accounts for this error".
     private sealed record DiagnosticItem(string? File, int Line, int Column, int EndLine, int EndColumn, string Id, string Message, FlaggedByItem? FlaggedBy);

@@ -38,6 +38,12 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
   - The field is a `Secret` now, and its marker says how to make the type from it (`int.Parse(Pin.Reveal())`). Each use has a marker of its own (`injection.secret-use`), because some uses still compile and then get `<Secret:Pin>` in place of the value.
   - For a `[Secret]` property, which is left as written, the marker no longer says that it is a `Secret`. It says that the build doesn't start until the property is changed.
 
+- **`tamp migrate nuke --verify` no longer passes a build that stops before its first target because of its `[Solution]`** ([#381](https://github.com/tamp-build/tamp/issues/381)). With several solutions below the root and none in it, with none at all, or with a path that isn't there, it said "compiles and starts" and exited with `0`.
+
+  - Such a build now exits with `7` (`does-not-start`), and the report has Tamp's message. Give the attribute the path: `[Solution("src/App.sln")]`.
+  - The check ran the build with `--list`, which passes over injected members that can't be filled in. It now runs it with `--plan` as well, which runs no target either.
+  - A build with another injected member that can't be filled in, such as a `[FromPath]` tool that isn't on this machine, still exits with `0`. The summary, the report and `compile_diagnostics` (`start.notChecked`) now name the member.
+
 - **`tamp migrate nuke` says where a secret's value no longer arrives** ([#375](https://github.com/tamp-build/tamp/issues/375)). In both cases `--verify` exits with `0`, as before:
 
   - A `string` secret used in text or as an `object`, such as `$"{Token}"` or `Token.Equals("x")`, compiles and gets `<Secret:Token>` instead of the value. Each statement with such a use now has a marker (`injection.secret-use`). Write `.Reveal()` where the value is needed.

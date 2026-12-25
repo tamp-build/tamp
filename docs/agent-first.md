@@ -346,8 +346,9 @@ Neither tool changes a source file.
 
 Both run code from the repository. `compile_diagnostics` builds the build project, which executes the repository's
 MSBuild targets, analyzers and source generators. If the build compiles and is
-[shown to be a Tamp build](#which-builds-are-started), it is then run with `--list` and nothing else. That runs no target,
-but it does run **the build class's constructor and field initializers, which are the repository's own code**. The build
+[shown to be a Tamp build](#which-builds-are-started), it is then run with `--list`, and if that works with
+`--plan --format json`. Neither runs a target, but both run **the build class's constructor and field initializers, which
+are the repository's own code**, and fill in its injected members, which for a `[NuGetPackage]` installs the tool. The build
 gets your environment and no standard input. `migration_status` restores, builds and runs the migrated build
 project to list its targets.
 
@@ -375,12 +376,12 @@ the `Tamp.Migrate` tool (.NET 10 SDK). Arguments: `unflaggedOnly` (default `fals
 
 | `status` | Meaning |
 |---|---|
-| `clean` | it compiles, and it starts: `--list` ran to its end. No target was run |
+| `clean` | it compiles, and it starts: `--list` ran to its end. No target was run. If `start` has `notChecked`, an injected member could not be filled in on this machine, or that is not known |
 | `flagged` | every error has a marker that accounts for it |
 | `unflagged` | at least one error has none |
 | `incomplete` | the compiler stopped early and the list is partial: **not a pass** |
 | `not-compiled` | the build never reached the compiler, ran out of time, or its output could not be read to the end, so nothing was counted: **not a pass** |
-| `does-not-start` | it compiles, and with `--list` it failed: every run of it fails. `start` has the exception |
+| `does-not-start` | it compiles, and with `--list` it failed, so every run of it fails; or it lists its targets and Tamp can't load its `[Solution]`, so every run of a target fails. `start` has the exception |
 | `start-not-verified` | it compiles, and it is not known whether it starts, because it was not started, ran past the time limit, or its output could not be read to the end: **not a pass** |
 | `not-run` | the check itself could not be made: the tool could not be fetched, crashed, ran out of time or its output was cut off, or `tamp-migration.json` is damaged. It says nothing about the build |
 
@@ -389,12 +390,17 @@ first. `via` is `marker`, `declaration` or `build-project`. These fields appear 
 for `incomplete`, `not-compiled`, `start-not-verified` and `not-run`), `start` (for a build that compiles), `buildErrors` (for `not-compiled`), and `generatedSources` with `generatedSourcesIncluded`
 for a build that uses source generators (`false` means the counts are an upper bound).
 
-`start` says what came of running the build with `--list`:
+`start` says what came of running the build with `--list` and `--plan`:
 
 ```json
 "start": { "outcome": "failed", "exitCode": 134, "exceptionType": "System.ArgumentException",
   "message": "Target 'Pack': DependsOn() expects a simple target reference like 'Restore', got '((ITest)this).Test'. …" }
 ```
+
+`--list` passes over an injected member that can't be filled in, so that a build can be listed on a machine without its tools.
+`--plan` stops at it, as every target does. For a `[Solution]` (none found, several below the root and none in it, or a path
+that isn't there) the outcome is `failed` with `"runWith": "--plan"`: that is a matter of the repository's files. For any other
+member, such as a `[FromPath]` tool, it is `started`, and `notChecked` names the member and says what is not known.
 
 `outcome` is `started`, `failed` or `not-verified`; `reason` says why it is `not-verified`, or that a build that failed
 named no exception. Of an exception a wrapper is skipped (`TargetInvocationException`, `TypeInitializationException`,

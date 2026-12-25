@@ -663,6 +663,22 @@ public sealed class McpMigrationToolsTests : IDisposable
         Assert.Equal("The build compiles, but it does not start: System.ArgumentException: Target 'Pack': no", last.GetProperty("note").GetString());
     }
 
+    /// <summary>#381: a member that this machine can't fill in. It is clean, and both tools say what is open.</summary>
+    [Fact]
+    public void What_The_Start_Did_Not_Check_Is_Returned()
+    {
+        var build = Corpus("exact");
+        var verify = VerifyReport.Compiled("build/_build.csproj", []).With(new BuildStart { Outcome = StartOutcome.Started, NotChecked = "`Docker` is not here." });
+
+        var result = Parse(Tools(build, new FakeMigrate(this, verify)).CompileDiagnostics());
+
+        Assert.Equal("clean", result.GetProperty("status").GetString());
+        Assert.Equal("""{"outcome":"started","notChecked":"`Docker` is not here."}""", result.GetProperty("start").GetRawText());
+
+        WriteReport(VerifyJson(OfThisBuild(verify)));
+        Assert.Equal("The build compiles and lists its targets. Not all was checked: `Docker` is not here.", VerifyStatusOf(build).GetProperty("note").GetString());
+    }
+
     [Fact]
     public void A_Build_That_Was_Not_Started_Is_Not_Verified()
     {

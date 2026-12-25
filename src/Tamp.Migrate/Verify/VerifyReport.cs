@@ -11,7 +11,7 @@ namespace Tamp.Migrate.Verify;
 /// <summary>The outcomes of a verify run. The exit code follows from it (<see cref="MigrateExitCodes"/>).</summary>
 internal static class VerifyStatus
 {
-    /// <summary>The build compiles, and it starts: <c>--list</c> ran to its end.</summary>
+    /// <summary>The build compiles, and it starts: <c>--list</c> ran to its end. What that left open is in <see cref="BuildStart.NotChecked"/>.</summary>
     public const string Clean = "clean";
 
     /// <summary>There are compiler errors, the list is the whole list, and a marker accounts for every one of them.</summary>
@@ -29,7 +29,7 @@ internal static class VerifyStatus
     /// <summary>The build never reached the compiler (no project, no dotnet, a failed restore, a timeout), or what it printed could not be read to the end: nothing was counted.</summary>
     public const string NotCompiled = "not-compiled";
 
-    /// <summary>The build compiles, and every run of it fails before a target runs: <c>--list</c> did.</summary>
+    /// <summary>The build compiles, and every run of it fails before a target runs: <c>--list</c> did, or <c>--plan</c> at its <c>[Solution]</c>.</summary>
     public const string DoesNotStart = "does-not-start";
 
     /// <summary>The build compiles, and it is not known whether it starts: it was not started, stopped at the time limit, or its output could not be read to the end. Not a pass.</summary>
@@ -49,11 +49,24 @@ internal static class StartOutcome
     public const string NotVerified = "not-verified";
 }
 
-/// <summary>What came of running a build that compiles with <c>--list</c>, which builds its target graph and runs no target.</summary>
+/// <summary>
+/// What came of running a build that compiles with <c>--list</c>, which builds its target graph and runs no target, and then with
+/// <c>--plan</c>, which also fills in its injected members and runs none either.
+/// </summary>
 internal sealed record BuildStart
 {
     /// <summary>One of <see cref="StartOutcome"/>.</summary>
     public required string Outcome { get; init; }
+
+    /// <summary>With <see cref="StartOutcome.Failed"/>: <c>--plan</c> when it listed its targets and failed with that. Null: <c>--list</c>.</summary>
+    public string? RunWith { get; init; }
+
+    /// <summary>With <see cref="StartOutcome.Started"/>: what is not known, in this tool's words. Null when all injected members were filled in.</summary>
+    public string? NotChecked { get; init; }
+
+    /// <summary>It stopped at a member that is not the solution, and the ones after it were not tried.</summary>
+    [JsonIgnore]
+    public bool HidesOthers { get; init; }
 
     /// <summary>With <see cref="StartOutcome.Failed"/>: what it exited with.</summary>
     public int? ExitCode { get; init; }
@@ -274,6 +287,8 @@ internal sealed record VerifyReport
                     ? new BuildStart
                     {
                         Outcome = Text(s, "outcome") ?? StartOutcome.NotVerified,
+                        RunWith = Text(s, "runWith"),
+                        NotChecked = Text(s, "notChecked"),
                         ExitCode = s.TryGetProperty("exitCode", out _) ? Number(s, "exitCode") : null,
                         ExceptionType = Text(s, "exceptionType"),
                         Message = Text(s, "message"),

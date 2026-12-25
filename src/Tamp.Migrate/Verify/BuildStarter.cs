@@ -7,9 +7,11 @@ using Tamp.Cli.Mcp;
 namespace Tamp.Migrate.Verify;
 
 /// <summary>
-/// Starts a migrated build that compiles, with <c>--list</c> and nothing else (tamp-build/tamp#281): Tamp constructs the build
+/// Starts a migrated build that compiles, with <c>--list</c> (tamp-build/tamp#281): Tamp constructs the build
 /// and its target graph, prints the targets and runs none. That does run the build class's constructor and field
-/// initializers, which are the repository's own code. A build that can't be shown to be Tamp's is not started
+/// initializers, which are the repository's own code. If that works, it is started once more, with <c>--plan --format json</c>
+/// (#381): it does the same, prints an order and runs none either. But <c>--list</c> passes over an injected member that can't be
+/// filled in (<c>[Solution]</c>, <c>[FromPath]</c>), and this stops at it, as every run of a target does. A build that can't be shown to be Tamp's is not started
 /// (<see cref="BuildGuard"/>, the check <c>tamp mcp</c> makes): NUKE ignores <c>--list</c> and runs its default target.
 /// </summary>
 /// <param name="run">Runs <c>dotnet</c>: executable, arguments, working directory, time limit.</param>
@@ -26,6 +28,9 @@ internal sealed class BuildStarter(Func<string, IReadOnlyList<string>, string, T
     /// <param name="framework">Only to find out what a project with <c>TargetFrameworks</c> needs: <c>tamp</c> passes none.</param>
     internal static IReadOnlyList<string> Arguments(string project, string? framework = null) =>
         ["run", "--no-build", "--no-launch-profile", "--project", project, .. framework is null ? [] : new[] { "--framework", framework }, "--", "--list"];
+
+    /// <summary>The second start. JSON, because Tamp then returns before it makes anything that could run a target.</summary>
+    internal static IReadOnlyList<string> PlanArguments(string project) => [.. Arguments(project).SkipLast(1), "--plan", "--format", "json"];
 
     /// <param name="root">The repository root (absolute): where it is started, as <c>tamp</c> does.</param>
     /// <param name="project">The build project (absolute).</param>
@@ -58,6 +63,7 @@ internal sealed class BuildStarter(Func<string, IReadOnlyList<string>, string, T
                     $"With `--framework {frameworks[0]}` it starts, and without it does not: {BuildGuard.Several(frameworks)}.");
 
             var start = List(null);
+            if (start.Outcome == StartOutcome.Started) return Plan();
             // A list of one: an SDK before 10.0.200 refuses it all the same, and says so in words of its own.
             if (frameworks.Count == 0 || start is not { Outcome: StartOutcome.Failed, ExceptionType: null }) return start;
             return List(frameworks[0]) is { Outcome: not StartOutcome.Started } same ? same : CannotStart(start.ExitCode,
@@ -76,6 +82,15 @@ internal sealed class BuildStarter(Func<string, IReadOnlyList<string>, string, T
                 ? BuildStart.NotVerified($"Run with --list, the build did not end within the time limit and was stopped. Its constructor or a field initializer may be waiting for something. {RaiseIt}")
                 : ran.OutputIncomplete ? BuildStart.NotVerified($"Run with --list, the build {ran.CutOff}.")
                 : Read(ran.ExitCode, ran.StandardError, root, Environment.GetEnvironmentVariables());
+        }
+
+        BuildStart Plan()
+        {
+            var ran = run(dotnet, PlanArguments(project), root, timeout - clock.Elapsed);
+            return ran.TimedOut
+                ? BuildStart.NotVerified($"Run with --list, the build lists its targets. Run with --plan, which fills in its injected members too, it did not end within the time limit and was stopped. {RaiseIt}")
+                : ran.OutputIncomplete ? BuildStart.NotVerified($"Run with --plan, the build {ran.CutOff}.")
+                : ReadPlan(ran.ExitCode, ran.StandardError, root, Environment.GetEnvironmentVariables());
         }
 
         static BuildStart? Unfinished(DotnetBuildCompiler.Finished run, string what) =>
@@ -119,6 +134,48 @@ internal sealed class BuildStarter(Func<string, IReadOnlyList<string>, string, T
         };
     }
 
+    // Tamp's own text (ParameterBinder), and the lines that [Solution] adds to it: the files it found, and what to do.
+    private static readonly Regex NotFilled = new(
+        @"^tamp: (?<message>Failed to inject value into '(?<member>\w+)' via \[(?<attribute>\w+)\]: [^\r\n]*(?:\r?\n(?:  |Set Path explicitly)[^\r\n]*)*)",
+        RegexOptions.Multiline | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(5));
+
+    /// <summary>
+    /// What a finished <c>--plan</c> says of a build that lists its targets. A <c>[Solution]</c> that can't be filled in is a
+    /// matter of the repository's files: no target runs, here or elsewhere. Any other member can depend on the machine (a tool
+    /// that isn't installed), so that is said, and the build counts as started, as it did before.
+    /// </summary>
+    internal static BuildStart ReadPlan(int exitCode, string stderr, string root, IDictionary environment)
+    {
+        var started = new BuildStart { Outcome = StartOutcome.Started };
+        // 2 is Tamp's own "nothing to do": no default target. It says so after it has filled in the members.
+        if (exitCode is 0 or 2) return started;
+        if (exitCode == 1 && NotFilled.Matches(stderr).LastOrDefault() is { } said)
+        {
+            var (member, attribute) = (said.Groups["member"].Value, said.Groups["attribute"].Value);
+            if (attribute == nameof(SolutionAttribute))
+                return new BuildStart
+                {
+                    Outcome = StartOutcome.Failed,
+                    RunWith = "--plan",
+                    ExitCode = exitCode,
+                    ExceptionType = typeof(InvalidOperationException).FullName,
+                    Message = Safe(OneLine(said.Groups["message"].Value), root, environment),
+                };
+            // Its message can hold what a tool printed.
+            return started with
+            {
+                HidesOthers = true,
+                NotChecked = $"`{member}` ([{(attribute.EndsWith("Attribute", StringComparison.Ordinal) ? attribute[..^"Attribute".Length] : attribute)}]) could not be filled in on this machine, "
+                    + "and until it can, no target runs here. Whether the injected members after it can be was not checked. Run the build with --plan to read why.",
+            };
+        }
+        return started with { NotChecked = $"Run with --plan, which runs no target either, it exited with code {exitCode.ToString(CultureInfo.InvariantCulture)}, so it was not checked whether its injected members can be filled in. Run the build with --plan to read why." };
+    }
+
+    // "under <root>:\n  a.sln\n  b.sln\nSet Path ..." -> "under <root>: a.sln; b.sln; Set Path ..."
+    internal static string OneLine(string message) =>
+        string.Join("; ", message.ReplaceLineEndings("\n").Split('\n').Select(l => l.Trim())).Replace(":; ", ": ", StringComparison.Ordinal);
+
     private static (string? Type, string? Message) Exception(int exitCode, string stderr)
     {
         // The last report: what comes before it the build printed itself.
@@ -135,9 +192,11 @@ internal sealed class BuildStarter(Func<string, IReadOnlyList<string>, string, T
     }
 
     // Paths relative to the repository, no values of environment variables, no credentials in an address, and not too long.
-    private static string Safe(string message, string root, IDictionary environment)
+    internal static string Safe(string message, string root, IDictionary environment)
     {
-        var text = message.Replace(Path.TrimEndingDirectorySeparator(root) + Path.DirectorySeparatorChar, "", StringComparison.OrdinalIgnoreCase);
+        var top = Path.TrimEndingDirectorySeparator(root);
+        var text = message.Replace(top + Path.DirectorySeparatorChar, "", StringComparison.OrdinalIgnoreCase);
+        text = Regex.Replace(text, Regex.Escape(top) + @"(?=[\s:,;'""]|\.?(?:\s|$))", "the repository root", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(5));
         var values = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (DictionaryEntry variable in environment)
             foreach (var value in Values(variable.Value as string ?? ""))
