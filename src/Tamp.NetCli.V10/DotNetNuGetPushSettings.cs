@@ -9,7 +9,9 @@ namespace Tamp.NetCli.V10;
 /// <remarks>
 /// <para>
 /// The API key is briefly visible to the OS process table while the
-/// child <c>dotnet</c> process runs — a standard OS-level limitation.
+/// child <c>dotnet</c> process runs. SDK 10.0.300 and later could read it
+/// from <c>NUGET_API_KEY</c> instead, but 10.0.1xx and 10.0.2xx ignore that
+/// variable and would push without a key. <c>Tamp.NetCli.V11</c> uses it.
 /// For CI publishes, prefer trusted publishing (OIDC-minted short-lived
 /// keys) over long-lived API keys; from a build script that runs in
 /// both contexts, the same wrapper handles both — just supply the key

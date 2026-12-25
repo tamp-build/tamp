@@ -19,4 +19,15 @@
     <ProjectReference Include="..\..\src\Tamp.DotNetCoverage.V18\Tamp.DotNetCoverage.V18.csproj" />
   </ItemGroup>
 
+  <!-- The real tool, for CollectRunTests. Only downloaded: a tool package cannot be referenced. -->
+  <ItemGroup>
+    <PackageDownload Include="dotnet-coverage" Version="[18.12.0]" />
+    <AssemblyMetadata Include="DotNetCoveragePackage" Value="$(NuGetPackageRoot)dotnet-coverage/18.12.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\Shared\ChildRun.cs" Link="ChildRun.cs" />
+    <Compile Include="..\Shared\TempDirectory.cs" Link="TempDirectory.cs" />
+  </ItemGroup>
+
 </Project>

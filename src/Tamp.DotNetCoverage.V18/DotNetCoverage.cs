@@ -29,6 +29,14 @@ public static class DotNetCoverage
     /// environment, and registered secrets are preserved; output flags
     /// for the coverage tool are layered on top.
     /// </summary>
+    /// <remarks>
+    /// The wrapped command follows a <c>--</c>, so it gets all of its arguments, also those that
+    /// <c>dotnet-coverage</c> knows itself (<c>--settings</c>, <c>--output</c>, <c>--nologo</c>). In the plan, a double
+    /// quote in one of them, and a backslash at its end, is escaped for <c>dotnet-coverage</c>.
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">
+    /// <paramref name="inner"/> has no arguments and a space in its executable, which <c>dotnet-coverage</c> cannot start.
+    /// </exception>
     public static CommandPlan Collect(Tool tool, CommandPlan inner, Action<DotNetCoverageCollectSettings>? configure = null)
     {
         if (tool is null) throw new ArgumentNullException(nameof(tool));
@@ -63,12 +71,17 @@ public static class DotNetCoverage
         if (s.DisableConsoleOutput) args.Add("--disable-console-output");
         if (s.NoLogo) args.Add("--nologo");
 
-        // The wrapped command + its args follow the coverage flags.
-        // dotnet-coverage's `collect` accepts `<command> <args>...` as
-        // the trailing positional, so we don't need to escape into a
-        // single quoted string — the args are passed individually.
+        // With no arguments, dotnet-coverage splits the command at its first space and starts what is before it.
+        if (inner.Arguments.Count == 0 && inner.Executable.Contains(' '))
+            throw new InvalidOperationException(
+                $"DotNetCoverage.Collect cannot run '{inner.Executable}' without arguments: dotnet-coverage would take the " +
+                "part before the first space for the program. Give the command an argument, or a path without a space.");
+
+        // Without the separator, dotnet-coverage takes every inner argument it knows itself, such as --settings,
+        // --output or --nologo, and the inner command never sees it (#258).
+        args.Add("--");
         args.Add(inner.Executable);
-        foreach (var a in inner.Arguments) args.Add(a);
+        foreach (var a in inner.Arguments) args.Add(EscapeInnerArgument(a));
 
         // Inner plan's environment + working directory + secrets propagate.
         // The collect wrapper layers its own env vars on top of the inner's.
@@ -81,9 +94,41 @@ public static class DotNetCoverage
             Arguments = args,
             Environment = env,
             WorkingDirectory = s.WorkingDirectory ?? inner.WorkingDirectory ?? tool.WorkingDirectory,
-            Secrets = inner.Secrets,
+            Secrets = WithEscapedForms(inner.Secrets),
             StandardInput = inner.StandardInput,
         };
+    }
+
+    /// <summary>
+    /// dotnet-coverage puts each inner argument between double quotes and joins them to one command line, without
+    /// escaping what is in them. So a quote, and a backslash before a quote or at the end, is escaped here (#263).
+    /// .NET splits that command line by the same rules on every OS.
+    /// </summary>
+    private static string EscapeInnerArgument(string argument)
+    {
+        var trailingBackslashes = argument.Length - argument.TrimEnd('\\').Length;
+        return EscapeQuotes(argument) + new string('\\', trailingBackslashes);
+    }
+
+    private static string EscapeQuotes(string value)
+    {
+        if (!value.Contains('"')) return value;
+        var escaped = new System.Text.StringBuilder(value.Length + 8);
+        var backslashes = 0;
+        foreach (var c in value)
+        {
+            if (c == '"') escaped.Append('\\', backslashes + 1);
+            backslashes = c == '\\' ? backslashes + 1 : 0;
+            escaped.Append(c);
+        }
+        return escaped.ToString();
+    }
+
+    /// <summary>Redaction looks for the literal value, so a secret that changes when it is escaped is registered in both forms.</summary>
+    private static IReadOnlyList<Secret> WithEscapedForms(IReadOnlyList<Secret> secrets)
+    {
+        var escaped = secrets.Where(s => s.Reveal().Contains('"')).Select(s => s.Derive(EscapeQuotes)).ToList();
+        return escaped.Count == 0 ? secrets : [.. secrets, .. escaped];
     }
 
     /// <summary>

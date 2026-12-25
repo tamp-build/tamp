@@ -8,8 +8,14 @@ namespace Tamp.NetCli.V11;
 /// </summary>
 /// <remarks>
 /// <para>
-/// The API key is briefly visible to the OS process table while the
-/// child <c>dotnet</c> process runs — a standard OS-level limitation.
+/// The keys are given to the child <c>dotnet</c> process in its environment
+/// (<c>NUGET_API_KEY</c>, <c>NUGET_SYMBOL_API_KEY</c>), not in its arguments,
+/// so they are not in the OS process table or in a process-creation audit log.
+/// Every .NET 11 SDK reads them there; of the .NET 10 SDKs, 10.0.1xx and 10.0.2xx do
+/// not. If a <c>global.json</c> selects one of those, use <c>Tamp.NetCli.V10</c>:
+/// it still passes <c>--api-key</c>.
+/// </para>
+/// <para>
 /// For CI publishes, prefer trusted publishing (OIDC-minted short-lived
 /// keys) over long-lived API keys; from a build script that runs in
 /// both contexts, the same wrapper handles both — just supply the key
@@ -79,9 +85,7 @@ public sealed class DotNetNuGetPushSettings : DotNetSettingsBase
         yield return PackagePath!;
 
         if (!string.IsNullOrEmpty(Source)) { yield return "--source"; yield return Source!; }
-        if (ApiKey is not null) { yield return "--api-key"; yield return ApiKey.Reveal(); }
         if (!string.IsNullOrEmpty(SymbolSource)) { yield return "--symbol-source"; yield return SymbolSource!; }
-        if (SymbolApiKey is not null) { yield return "--symbol-api-key"; yield return SymbolApiKey.Reveal(); }
         if (NoSymbols) yield return "--no-symbols";
         if (SkipDuplicate) yield return "--skip-duplicate";
         if (Timeout is { } t)
@@ -92,6 +96,12 @@ public sealed class DotNetNuGetPushSettings : DotNetSettingsBase
         if (DisableBuffering) yield return "--disable-buffering";
         if (NoServiceEndpoint) yield return "--no-service-endpoint";
         if (ForceEnglishOutput) yield return "--force-english-output";
+    }
+
+    private protected override void AddVerbEnvironment(Dictionary<string, string> environment)
+    {
+        if (ApiKey is not null) environment["NUGET_API_KEY"] = ApiKey.Reveal();
+        if (SymbolApiKey is not null) environment["NUGET_SYMBOL_API_KEY"] = SymbolApiKey.Reveal();
     }
 
     protected override IReadOnlyList<Secret> BuildSecrets()
