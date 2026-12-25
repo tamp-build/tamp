@@ -93,6 +93,8 @@ public sealed class OlderSdkTests(OlderSdkTests.Repository repository) : IClassF
                         var how = args is ["print", var given] ? given : "At the start";
                         string Get(string name) => Environment.GetEnvironmentVariable(name) ?? "";
                         Console.WriteLine($"{how}: sdks='{Get("MSBuildSDKsPath")}' extensions='{Get("MSBuildExtensionsPath")}' recorded='{Get("TAMP_USER_MSBUILD_VARIABLES")}'");
+                        // A service stays until it is stopped: one that has ended before it is ready has failed (#372).
+                        if (how == "ManagedProcess") Thread.Sleep(TimeSpan.FromMinutes(10));
                         return how == "At the start" ? Execute<Build>(args) : 0;
                     }
 
@@ -110,7 +112,7 @@ public sealed class OlderSdkTests(OlderSdkTests.Repository repository) : IClassF
                         ProcessRunner.Run(Print("Execute"));
                         Console.WriteLine(ProcessRunner.Capture(Print("Capture")).StdoutText);
                         await using (var managed = await ManagedProcess.StartAsync(Print("ManagedProcess"), new ManagedProcessOptions { Kind = "printer" }))
-                            await managed.WaitForExitAsync();
+                            while (managed.Tail.Count == 0 && !managed.HasExited) await Task.Delay(50); // what is in the tail has been printed
                         using (var started = Process.Start("dotnet", Print("Process.Start").Arguments))
                             started.WaitForExit();
                         ProcessRunner.Run(Print("Plan") with { Environment = new Dictionary<string, string> { ["MSBuildSDKsPath"] = "of the plan" } });

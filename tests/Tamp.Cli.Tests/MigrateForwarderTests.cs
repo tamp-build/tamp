@@ -212,10 +212,10 @@ public sealed class MigrateForwarderTests
     [Fact]
     public void A_Captured_Run_Past_Its_Time_Limit_Is_Stopped_And_Says_So()
     {
-        // No time at all: the process is stopped before it can finish, and the call still returns.
-        var (run, report) = ProcessReport.Of(() => MigrateForwarder.CaptureProcess(Dotnet, ["--info"], TimeSpan.Zero));
+        // No time at all, for something that cannot have ended by itself when the limit is looked at (#372).
+        var (run, report) = RunTenMinutes(deaf: false, TimeSpan.Zero);
 
-        Assert.True(run is { TimedOut: true, StartFailure: null }, report);
+        Assert.True(run is { TimedOut: true, Stopped: false }, report);
     }
 
     /// <summary>
@@ -264,20 +264,30 @@ public sealed class MigrateForwarderTests
 
     /// <summary>
     /// Runs <see cref="TenMinutes"/> and asks it to stop when its first line has been read. So it is running then, and has
-    /// got to where it takes no notice, however long the machine took to start it (#341). Returns when everything that had
-    /// its output is gone: what the run says of a kill is no proof of one. <paramref name="interrupt"/> stands in for the real one.
+    /// got to where it takes no notice, however long the machine took to start it (#341). <paramref name="interrupt"/> stands in
+    /// for the real one.
     /// </summary>
     private static (MigrateRun Run, string Report) StopOnceItRuns(bool deaf, TimeSpan grace, Func<System.Diagnostics.Process, TimeSpan, bool>? interrupt = null)
     {
-        var (program, arguments) = TenMinutes(deaf);
         using var cancel = new CancellationTokenSource();
         var heard = 0;
+        return RunTenMinutes(deaf, TimeSpan.FromMinutes(5), () => { if (Interlocked.Exchange(ref heard, 1) == 0) cancel.Cancel(); },
+            new StopRequest(cancel.Token, grace), interrupt);
+    }
+
+    /// <summary>
+    /// Runs <see cref="TenMinutes"/>. Returns when everything that had its output is gone: what the run says of a kill is no
+    /// proof of one.
+    /// </summary>
+    private static (MigrateRun Run, string Report) RunTenMinutes(bool deaf, TimeSpan limit, Action? onText = null, StopRequest stop = default,
+        Func<System.Diagnostics.Process, TimeSpan, bool>? interrupt = null)
+    {
+        var (program, arguments) = TenMinutes(deaf);
         var open = new CountdownEvent(2); // not disposed of: if the test fails, a stream may still end later
         var watch = new HangWatch();
 
-        var (run, report) = ProcessReport.Of(() => MigrateForwarder.CaptureProcess(program, arguments, TimeSpan.FromMinutes(5), ProcessOutput.AfterTheEnd,
-            stream => new Followed(stream, () => { if (Interlocked.Exchange(ref heard, 1) == 0) cancel.Cancel(); }, () => open.Signal()),
-            new StopRequest(cancel.Token, grace), interrupt));
+        var (run, report) = ProcessReport.Of(() => MigrateForwarder.CaptureProcess(program, arguments, limit, ProcessOutput.AfterTheEnd,
+            stream => new Followed(stream, onText ?? (() => { }), () => open.Signal()), stop, interrupt));
 
         Assert.True(run.StartFailure is null, report);
         if (!open.Wait(HangWatch.Guard)) Assert.Fail($"It is still running: {report}{Environment.NewLine}{watch.Report(Environment.ProcessId)}");
