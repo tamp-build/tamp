@@ -84,7 +84,7 @@ public sealed class NukeMigrator
         ("base_type", "rename" or "keep", _) => true,
         ("base_type", "handler", "configuration-class" or "component-bodies" or "component-contracts") => true,
         ("attribute", null or "keep" or "rename", _) => true,
-        ("attribute", "handler", "secret-field" or "from-path" or "parameter-name" or "parameter-unbound" or "generated-projects") => true,
+        ("attribute", "handler", "secret-field" or "from-path" or "parameter-name" or "parameter-unbound" or "parameter-type" or "generated-projects") => true,
         ("invocation", null or "keep" or "rename" or "template", _) => true,
         ("invocation", "handler", "executes-order" or "produces-outside-root") => true,
         ("generic_invocation", null, _) => true,
