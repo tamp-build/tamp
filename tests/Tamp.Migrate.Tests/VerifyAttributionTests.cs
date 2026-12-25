@@ -688,6 +688,8 @@ public sealed class VerifyAttributionTests
     [InlineData("injection.parameter-name")]
     [InlineData("injection.parameter-unbound")]
     [InlineData("injection.parameter-type")]
+    [InlineData("injection.parameters-file")]
+    [InlineData("injection.solution-file")]
     [InlineData("target_dsl.executes-order")]
     [InlineData("target_dsl.produces-outside-root")]
     public void A_Marker_About_The_Run_Claims_No_Error(string rule)

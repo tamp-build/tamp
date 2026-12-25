@@ -14,13 +14,14 @@ internal sealed partial class FileMigration
     // Who makes a value of the type from text. Unknown: a type whose source isn't read (another project's, a package's).
     private enum ReadBy { Tamp, OnlyNuke, Neither, Unknown }
 
-    private void ParameterType(AttributeSyntax a, MemberDeclarationSyntax? member, MappingRule rule)
+    // True when it is one, marked now or before.
+    private bool ParameterType(AttributeSyntax a, MemberDeclarationSyntax? member, MappingRule rule)
     {
-        if (_migrated && !IsMarked(a, rule.Id)) return;
-        if (member switch { FieldDeclarationSyntax f => f.Declaration.Type, PropertyDeclarationSyntax p => p.Type, _ => null } is not { } written) return;
+        if (_migrated && !IsMarked(a, rule.Id)) return false;
+        if (member switch { FieldDeclarationSyntax f => f.Declaration.Type, PropertyDeclarationSyntax p => p.Type, _ => null } is not { } written) return false;
         var type = written is NullableTypeSyntax nullable ? nullable.ElementType : written;
         var element = type is ArrayTypeSyntax { RankSpecifiers: [{ Rank: 1 }] } array ? array.ElementType : null;
-        if (element is null ? Reads(type, rule) != ReadBy.OnlyNuke : Reads(element, rule) == ReadBy.Neither) return;
+        if (element is null ? Reads(type, rule) != ReadBy.OnlyNuke : Reads(element, rule) == ReadBy.Neither) return false;
 
         foreach (var name in DeclaredNames(member))
         {
@@ -35,6 +36,7 @@ internal sealed partial class FileMigration
                         + (Typed.GetTypeInfo(type).Type is { DeclaringSyntaxReferences.IsEmpty: false } ? " If its values are a fixed set of names, make it an enum instead: Tamp reads those." : ""));
             Mark(a, rule.Id, Outcome.Assisted, $"{name}: {rule.Marker!.Replace("{type}", type.ToString(), StringComparison.Ordinal)} Take the text, [Parameter{names}] readonly string {text}, and {how}");
         }
+        return true;
     }
 
     // `--feeds a b` was a list of two; Tamp takes one value.

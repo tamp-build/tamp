@@ -119,6 +119,19 @@ public sealed class BuildScaffolderTests
         Assert.Contains(".nuke/parameters.json", warning, StringComparison.Ordinal);
     }
 
+    // #377: its files can still hold values that nobody moved.
+    [Fact]
+    public void A_Finished_Builds_Warning_Names_The_Values_In_NUKEs_Files()
+    {
+        var repo = new Dictionary<string, string> { ["build/_build.csproj"] = FinishedCsproj, [".nuke/parameters.json"] = "{ \"$schema\": \"x\", \"Feed\": \"a-value\", \"Also\": 1 }", ["tamp.sh"] = "x", ["tamp.cmd"] = "x", ["dotnet-tools.json"] = "{}", [".config/dotnet-tools.json"] = "{}" };
+        var (first, _) = Run(repo, FinishedBuild);
+        foreach (var g in first.Generated) repo[g.Path] = g.Text;
+
+        var (result, _) = Run(repo, FinishedBuild);
+        Assert.Empty(result.Report.Markers);
+        Assert.EndsWith("then delete them (and all of .nuke/). First make sure that no value is still needed of those in .nuke/parameters.json (Also, Feed): Tamp doesn't read them.", Assert.Single(result.Warnings), StringComparison.Ordinal);
+    }
+
     [Fact]
     public void A_Build_With_A_Marker_Left_Still_Lists_The_Leftover_Scripts()
     {

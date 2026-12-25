@@ -49,6 +49,7 @@ public sealed class MappingTests
         ["own_attribute"] = ["names", "members"],
         ["tool_call"] = [],
         ["secret_use"] = [],
+        ["parameters_key"] = [],
         ["package_name"] = ["names", "members"],
         ["package_logger"] = ["names"],
         ["ambiguous_type"] = ["names"],
