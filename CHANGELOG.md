@@ -586,6 +586,11 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
 
 - **`tamp-beacon` is retired** ([ADR 0028](docs/adr/0028-retire-tamp-beacon.md)). The README, wiki, security-chain notes and four source comments no longer point at it. Nothing in Tamp ever depended on beacon at runtime: ADR-0018 telemetry is plain OpenTelemetry and goes to whatever OTLP endpoint `OTEL_EXPORTER_OTLP_ENDPOINT` names. Build status and build statistics are moving into `tamp-findings`.
 
+- **`tamp migrate nuke` says when `RootDirectory` is another folder in Tamp** ([#382](https://github.com/tamp-build/tamp/issues/382)). NUKE's root is the folder with `.nuke`. Tamp's is the nearest folder above the build with `.git`, `.tamp` or a solution. They differ for a build in a subfolder of a repository, and where a solution is in the build's folder or between that and `.nuke`. Every path from `RootDirectory` was then another one, and `--verify` exited with `0`.
+
+  - The build class now has one marker (`boilerplate.root-directory`) with both folders and what to do. It doesn't change the exit code of `--verify`.
+  - **If you migrated a build with an earlier version**, print `RootDirectory` and compare it with the folder that has `.nuke`. A second run doesn't add the marker.
+
 - **Documentation that contradicted the code is corrected** ([#241](https://github.com/tamp-build/tamp/issues/241), [#254](https://github.com/tamp-build/tamp/issues/254), [#262](https://github.com/tamp-build/tamp/issues/262)). If you followed the old text, check these:
 
   - **README build script:** `Test` and `Pack` did not pass the configuration, so the build failed on CI and with `--configuration Release`. Add `.SetConfiguration(Configuration)` to both.

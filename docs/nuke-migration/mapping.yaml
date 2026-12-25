@@ -54,6 +54,7 @@
 #                                                NUKE's packages: `--verify` gives an error on one to the file's marker
 #               parameters_key {}                a name in `.nuke/parameters.json` or a profile's file that no member of the source has.
 #                                                `keys` has what to say of NUKE's own settings, `marker` is for any other
+#               root_directory {}                the build as a whole, when Tamp's RootDirectory is another folder than NUKE's
 #               build_member {names}             a member the build class has from NukeBuild, by its bare name (or on `this`,
 #                                                `base`, a build class) in a build class or an interface; a call only when
 #                                                its arguments are lambdas. Not one the build declares
@@ -736,6 +737,15 @@ rules:
       Root: "NUKE didn't take this one from a file, so nothing is lost."
       Profile: "NUKE didn't take this one from a file, so nothing is lost."
     note: "In the report only, against the file. `keys` are NUKE's own settings, run with 9.0.4. No value is shown: one can be a secret."
+  - id: boilerplate.root-directory
+    category: boilerplate
+    tier: assisted
+    nuke: "RootDirectory, the folder with .nuke"
+    tamp: "RootDirectory, the nearest folder above the build with .git, .tamp or a solution"
+    match: { kind: root_directory }
+    marker: "RootDirectory is another folder in Tamp."
+    note: "Once, on the build class, when the two folders differ; the marker goes on with both of them and what to do. Two layouts do that: a build in a subfolder of a repository (.git is further up), and a solution in the build's folder or between that and .nuke. Run with NUKE 9.0.4. Not known to the tool: --root and NUKE_ROOT, which go before .nuke in NUKE and which Tamp doesn't have. A build without a .nuke needs one of them, and gets no marker."
+    verify: [Tamp.TampBuild.RootDirectory]
   - id: boilerplate.configuration-class
     category: boilerplate
     tier: assisted

@@ -113,7 +113,7 @@ public sealed partial class MigratorTests
     private static MigrationResult WithParameterFiles(string member, params (string Path, string Text)[] files)
     {
         var all = files.ToDictionary(f => f.Path, f => f.Text);
-        return new NukeMigrator(Mapping).Migrate([new SourceFile("build/Build.cs", NukeHeader + member + "}\n")], all.Keys, all.GetValueOrDefault);
+        return new NukeMigrator(Mapping) { RootMarks = [".nuke", ".git"] }.Migrate([new SourceFile("build/Build.cs", NukeHeader + member + "}\n")], all.Keys, all.GetValueOrDefault);
     }
 
     private static string FieldMarker(MigrationResult result) => Assert.Single(result.Report.Sites, s => s.RuleId == "injection.secret").Marker!;

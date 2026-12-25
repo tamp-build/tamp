@@ -93,7 +93,7 @@ internal sealed class ErrorAttributor
 
     // Markers about what happens when the build runs (what a parameter is called, the order of a target's bodies).
     // The code under one compiles as it stands, so no compiler error is ever its doing.
-    private static readonly HashSet<string> AboutNoCode = new(StringComparer.Ordinal) { "injection.parameter-name", "injection.parameter-unbound", "injection.parameter-type", "injection.parameters-file", "injection.solution-file", "target_dsl.executes-order", "target_dsl.produces-outside-root", "logging.serilog-logger" };
+    private static readonly HashSet<string> AboutNoCode = new(StringComparer.Ordinal) { "injection.parameter-name", "injection.parameter-unbound", "injection.parameter-type", "injection.parameters-file", "injection.solution-file", "boilerplate.root-directory", "target_dsl.executes-order", "target_dsl.produces-outside-root", "logging.serilog-logger" };
 
     private readonly Dictionary<string, FileModel> _files = new(StringComparer.Ordinal);
     private readonly Dictionary<(string Type, string Member), FlaggedBy> _declarations = [];
