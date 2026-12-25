@@ -224,6 +224,9 @@ public sealed partial class MigratorTests
         { "target_dsl.inherit", "    Target B => _ => _.Inherit<IFoo>();\n" },
         { "target_dsl.partition-use", "    object Mine(object[] all) => Partition.GetCurrent(all);\n" },
         { "components.nuke-build", "    interface IX : INukeBuild { }\n" },
+        { "boilerplate.build-members", "    int Code() => (int)ExitCode;\n" },
+        { "boilerplate.try-get-value", "    interface IX\n    {\n        string Feed => TryGetValue(() => Feed);\n    }\n" },
+        { "injection.nuget-package", "    [NuGetPackage(\"x\", \"x.exe\")] readonly Tool X;\n" },
     };
 
     [Theory]
@@ -259,7 +262,7 @@ public sealed partial class MigratorTests
         var marked = Mapping.Rules
             .Where(r => r.Tier != Tier.Auto && r.MatchKind is not ("using" or "file" or "component_member")
                 && r.Handler is not ("configuration-class" or "component-bodies" or "component-contracts" or "secret-field" or "parameter-name" or "parameter-unbound" or "executes-order" or "produces-outside-root")
-                && r.Id is not ("components.unshipped" or "boilerplate.for-each")) // markers that say more than the rule's text, or depend on more than the name: MigratorTests.Advice and .Bodies
+                && r.Id is not ("components.unshipped" or "boilerplate.for-each" or "boilerplate.unmapped-name" or "boilerplate.unmapped-tool" or "boilerplate.inactive-code" or "boilerplate.outside-file")) // markers that say more than the rule's text, or depend on more than the name: MigratorTests.Advice and .Bodies, ComponentsTests.Unmapped, LinkedFileTests
             .Select(r => r.Id);
         Assert.Empty(marked.Except(covered));
     }

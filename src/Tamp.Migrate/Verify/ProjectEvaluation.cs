@@ -65,7 +65,7 @@ internal sealed record ProjectEvaluation
                     .Select(i => Verifier.Relative(root, i.GetProperty("FullPath").GetString()!)!).ToList(),
                 Imports = ImportProperties.Select(p => properties.GetProperty(p).GetString()).Append(project + ".user")
                     .Where(p => !string.IsNullOrEmpty(p)).Select(p => Path.GetFullPath(p!, directory)).Where(File.Exists)
-                    .Select(p => (Verifier.Shown(Verifier.Relative(root, p))!, File.ReadAllText(p))).ToList(),
+                    .Select(p => (Verifier.Shown(Verifier.Relative(root, p))!, TextFile.Read(p))).ToList(),
             };
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException or ArgumentException or NullReferenceException or IOException or UnauthorizedAccessException)

@@ -53,6 +53,9 @@ public sealed record MappingRule(
     /// <summary><c>match.arguments</c>: an attribute matches only when it sets one of these properties. Empty = any.</summary>
     public IReadOnlyList<string> Arguments { get; init; } = [];
 
+    /// <summary><c>match.positional_over</c>: beside <see cref="Arguments"/>, an attribute with more positional arguments than this matches.</summary>
+    public int? PositionalOver { get; init; }
+
     /// <summary><c>match.on: definition</c>: a call matches only on a target's definition (the <c>_</c> of a target and what is chained on it).</summary>
     public bool OnDefinition { get; init; }
 
@@ -100,6 +103,13 @@ public sealed record ToolFamily(
 /// <summary>A <c>gaps:</c> entry: NUKE surface with no Tamp equivalent (or one reached differently).</summary>
 public sealed record MappingGap(string Id, IReadOnlyList<string> NukeClasses, string Text);
 
+/// <summary>One <c>nuke_names.&lt;namespace&gt;</c> entry: what the namespace has that no row covers.</summary>
+/// <param name="CiHost">Its CI host class, which <c>injection.ci-host</c> speaks for.</param>
+/// <param name="Types">Its types; a generic one as <c>Name`1</c>.</param>
+/// <param name="Attributes">Its attributes, without <c>Attribute</c>.</param>
+/// <param name="Classes">The static members of its classes, by class.</param>
+public sealed record NukeNames(string? CiHost, IReadOnlySet<string> Types, IReadOnlySet<string> Attributes, IReadOnlyDictionary<string, IReadOnlySet<string>> Classes);
+
 /// <summary>
 /// One <c>packages.&lt;id&gt;</c> entry: a package NUKE builds download, and the .NET tool that provides the same program.
 /// </summary>
@@ -126,6 +136,15 @@ public sealed class MigrationMapping
 
     /// <summary>The namespaces NUKE's packages declare, mapped or not. <c>Nuke.Anything</c> can as well be the user's own.</summary>
     public IReadOnlySet<string> NukeNamespaces { get; init; } = new HashSet<string>();
+
+    /// <summary>The names of NUKE's that no row covers, by namespace.</summary>
+    public IReadOnlyDictionary<string, NukeNames> NukeNames { get; init; } = new Dictionary<string, NukeNames>();
+
+    /// <summary>The majors of NUKE that have a name, by its full name, for the names that not all of them have.</summary>
+    public IReadOnlyDictionary<string, IReadOnlySet<int>> NukeNameMajors { get; init; } = new Dictionary<string, IReadOnlySet<int>>();
+
+    /// <summary>What to say about some of them, by class or type name.</summary>
+    public IReadOnlyDictionary<string, string> NukeNameHints { get; init; } = new Dictionary<string, string>();
 
     internal bool IsNukeNamespace(string name) => NukeNamespaces.Contains(name) || Namespaces.ContainsKey(name) || Tools.Any(t => t.NukeNamespace == name);
 
@@ -170,6 +189,16 @@ public sealed class MigrationMapping
                 ? Map(ns).ToDictionary(kv => (string)kv.Key, kv => (string)kv.Value, StringComparer.Ordinal)
                 : new Dictionary<string, string>(),
             NukeNamespaces = Strings(root, "nuke_namespaces").ToHashSet(StringComparer.Ordinal),
+            NukeNames = root.TryGetValue("nuke_names", out var names)
+                ? Map(names).ToDictionary(kv => (string)kv.Key, kv => ParseNames(Map(kv.Value)), StringComparer.Ordinal)
+                : new Dictionary<string, NukeNames>(),
+            NukeNameMajors = root.TryGetValue("nuke_name_majors", out var majors)
+                ? Map(majors).SelectMany(kv => ((List<object>)kv.Value).Select(n => ((string)n, (IReadOnlySet<int>)((string)kv.Key).Split(',').Select(int.Parse).ToHashSet())))
+                    .ToDictionary(n => n.Item1, n => n.Item2, StringComparer.Ordinal)
+                : new Dictionary<string, IReadOnlySet<int>>(),
+            NukeNameHints = root.TryGetValue("nuke_name_hints", out var hints)
+                ? Map(hints).ToDictionary(kv => (string)kv.Key, kv => (string)kv.Value, StringComparer.Ordinal)
+                : new Dictionary<string, string>(),
             Packages = root.TryGetValue("packages", out var packages)
                 ? Map(packages).Select(kv => Map(kv.Value) is var p
                     ? new PackagedTool((string)kv.Key, Str(p, "tool") ?? (string)kv.Key, Str(p, "command") ?? throw new InvalidDataException($"packages.{kv.Key}: needs a command."))
@@ -178,6 +207,13 @@ public sealed class MigrationMapping
             Components = root.TryGetValue("components", out var components) ? ComponentMapping.Parse(Map(components)) : ComponentMapping.Empty,
         };
     }
+
+    private static NukeNames ParseNames(Dictionary<object, object> n) => new(Str(n, "ci_host"), Set(n, "types"), Set(n, "attributes"),
+        n.TryGetValue("classes", out var classes)
+            ? Map(classes).Keys.Cast<string>().ToDictionary(c => c, c => Set(Map(classes), c), StringComparer.Ordinal)
+            : new Dictionary<string, IReadOnlySet<string>>());
+
+    private static IReadOnlySet<string> Set(Dictionary<object, object> d, string key) => Strings(d, key).ToHashSet(StringComparer.Ordinal);
 
     private static MappingRule ParseRule(Dictionary<object, object> r)
     {
@@ -200,6 +236,7 @@ public sealed class MigrationMapping
         {
             BuildNames = Strings(match, "build_names"),
             Arguments = Strings(match, "arguments"),
+            PositionalOver = Str(match, "positional_over") is { } over ? int.Parse(over, System.Globalization.CultureInfo.InvariantCulture) : null,
             OnDefinition = Str(match, "on") switch
             {
                 null => false,
