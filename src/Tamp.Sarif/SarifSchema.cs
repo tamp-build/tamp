@@ -583,7 +583,8 @@ public sealed record SarifArtifactLocation : SarifObject
 
     /// <summary>
     /// The file, or an empty string when the location does not name one and points at the run's <c>artifacts</c> with an
-    /// <c>index</c> instead (§3.4.5).
+    /// <c>index</c> instead (§3.4.5). The index is in <see cref="SarifObject.AdditionalProperties"/>;
+    /// <see cref="SarifDedup.Distinct(SarifLog)"/> and <see cref="SarifDiagnostics.Map"/> look it up.
     /// </summary>
     [JsonIgnore]
     public string Uri
