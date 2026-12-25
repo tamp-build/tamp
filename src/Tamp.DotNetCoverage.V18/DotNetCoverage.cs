@@ -39,7 +39,8 @@ public static class DotNetCoverage
     /// </para>
     /// </remarks>
     /// <exception cref="InvalidOperationException">
-    /// <paramref name="inner"/> has no arguments and a space in its executable, which <c>dotnet-coverage</c> cannot start.
+    /// <paramref name="inner"/> has a space in its executable, and either no arguments or a single one that is the same text
+    /// as the executable. <c>dotnet-coverage</c> cannot start that.
     /// </exception>
     public static CommandPlan Collect(Tool tool, CommandPlan inner, Action<DotNetCoverageCollectSettings>? configure = null)
     {
@@ -75,17 +76,25 @@ public static class DotNetCoverage
         if (s.DisableConsoleOutput) args.Add("--disable-console-output");
         if (s.NoLogo) args.Add("--nologo");
 
-        // With no arguments, dotnet-coverage splits the command at its first space and starts what is before it.
-        if (inner.Arguments.Count == 0 && inner.Executable.Contains(' '))
+        // With no arguments, dotnet-coverage splits the command at its first space and starts what is before it. It does the
+        // same with a single argument that is the same text as the command, and loses that argument (#332).
+        var repeatsExecutable = inner.Arguments.Count == 1 && inner.Arguments[0] == inner.Executable && EscapeInnerArgument(inner.Executable) == inner.Executable;
+        if ((inner.Arguments.Count == 0 || repeatsExecutable) && inner.Executable.Contains(' '))
             throw new InvalidOperationException(
-                $"DotNetCoverage.Collect cannot run '{inner.Executable}' without arguments: dotnet-coverage would take the " +
-                "part before the first space for the program. Give the command an argument, or a path without a space.");
+                $"DotNetCoverage.Collect cannot run '{inner.Executable}' {(repeatsExecutable ? "with its own path as the only argument" : "without arguments")}: " +
+                "dotnet-coverage would take the part before the first space for the program. " +
+                $"Give the command {(repeatsExecutable ? "another" : "an")} argument, or a path without a space.");
 
         // Without the separator, dotnet-coverage takes every inner argument it knows itself, such as --settings,
         // --output or --nologo, and the inner command never sees it (#258).
         args.Add("--");
-        args.Add(inner.Executable);
-        foreach (var a in inner.Arguments) args.Add(EscapeInnerArgument(a));
+        if (repeatsExecutable)
+            args.Add($"{inner.Executable} \"{inner.Arguments[0]}\""); // the command line that dotnet-coverage splits
+        else
+        {
+            args.Add(inner.Executable);
+            foreach (var a in inner.Arguments) args.Add(EscapeInnerArgument(a));
+        }
 
         // Inner plan's environment + working directory + secrets propagate.
         // The collect wrapper layers its own env vars on top of the inner's.

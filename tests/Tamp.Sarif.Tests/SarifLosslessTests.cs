@@ -71,4 +71,21 @@ public sealed class SarifLosslessTests
                 AddToEveryObject(value);
         obj["x-unknown"] = 1;
     }
+
+    /// <summary>#332: a location that points at the run's artifacts with an index got an added <c>"uri": ""</c>.</summary>
+    [Theory]
+    [InlineData("""{ "index": 0 }""", "")]
+    [InlineData("""{ "uri": "", "index": 0 }""", "")]
+    [InlineData("""{ "uri": "src/a.cs", "index": 0 }""", "src/a.cs")]
+    public void A_Location_Gets_No_Uri_It_Did_Not_Have(string location, string uri)
+    {
+        var input = $$"""
+            { "$schema": "s", "version": "2.1.0", "runs": [ { "tool": { "driver": { "name": "t" } }, "artifacts": [ { "location": { "uri": "src/a.cs" } } ],
+              "results": [ { "message": { "text": "m" }, "locations": [ { "physicalLocation": { "artifactLocation": {{location}} } } ] } ] } ] }
+            """;
+        var log = SarifReader.Parse(input);
+
+        Assert.Equal(uri, log.Runs[0].Results![0].Locations![0].PhysicalLocation!.ArtifactLocation!.Uri);
+        JsonAssert.Equivalent(input, SarifWriter.Serialize(log));
+    }
 }

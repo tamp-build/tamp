@@ -14,6 +14,7 @@ internal static class Program
 {
     private const int ExitNoBuildProject = 2;
     private const int ExitDispatchFailed = 3;
+    private const int InterruptedExitCode = 130; // 128 + SIGINT
 
     public static int Main(string[] args)
     {
@@ -84,23 +85,27 @@ internal static class Program
             Console.Error.WriteLine($"tamp: {Mcp.BuildProjectInvoker.DotnetNotFound}");
             return ExitDispatchFailed;
         }
-        var psi = new ProcessStartInfo
+        ProcessStartInfo Dotnet(IEnumerable<string> arguments)
         {
-            FileName = dotnet,
-            UseShellExecute = false,
-            RedirectStandardOutput = false,
-            RedirectStandardError = false,
-        };
-        psi.ArgumentList.Add("run");
-        psi.ArgumentList.Add("--project");
-        psi.ArgumentList.Add(buildProject);
-        psi.ArgumentList.Add("--");
-        foreach (var a in args) psi.ArgumentList.Add(a);
-        SdkVariables.Record(psi.Environment);
+            var psi = new ProcessStartInfo(dotnet, arguments) { UseShellExecute = false };
+            SdkVariables.Record(psi.Environment);
+            return psi;
+        }
 
         try
         {
-            if (ForegroundProcess.Run(psi) is not { } build)
+            // `dotnet run` prints the warnings of the compile on stdout, before the build's JSON (#332). So compile first,
+            // with that output on stderr. Not with `dotnet build`: it prints a summary when there is nothing to say, too.
+            var json = PrintsJson(args);
+            var ended = json
+                ? ForegroundProcess.Run(Dotnet(["msbuild", buildProject, "-restore", "-nologo", "-nodeReuse:false", "-tl:off", "-verbosity:quiet"]), Console.Error)
+                : null;
+            if (!json || ended is { ExitCode: 0, Interrupted: false })
+                ended = ForegroundProcess.Run(Dotnet(["run", .. json ? ["--no-build"] : Array.Empty<string>(), "--project", buildProject, "--", .. args]));
+            else if (ended is { ExitCode: 0 })
+                ended = new(InterruptedExitCode, Interrupted: true); // the compile had just ended, and there was no build
+
+            if (ended is not { } build)
             {
                 Console.Error.WriteLine("tamp: failed to start dotnet.");
                 return ExitDispatchFailed;
@@ -120,6 +125,22 @@ internal static class Program
             Console.Error.WriteLine($"tamp: dispatch failed — {ex.Message}");
             return ExitDispatchFailed;
         }
+    }
+
+    /// <summary>
+    /// Whether the build is asked for JSON on standard output: <c>--format json</c> or <c>--reporter json</c>, also with
+    /// <c>=</c>, read as <c>TampBuild.ParseInvocation</c> reads them.
+    /// </summary>
+    internal static bool PrintsJson(IReadOnlyList<string> args)
+    {
+        for (var i = 0; i < args.Count; i++)
+            foreach (var option in new[] { "--format", "--reporter" })
+            {
+                var value = args[i] == option && i + 1 < args.Count ? args[i + 1]
+                    : args[i].StartsWith(option + "=", StringComparison.Ordinal) ? args[i][(option.Length + 1)..] : "";
+                if (value.Trim().Equals("json", StringComparison.OrdinalIgnoreCase)) return true;
+            }
+        return false;
     }
 
     /// <summary>The command of the package this was built for (CliFlavor in the project file): <c>tamp</c> or <c>dotnet-tamp</c>.</summary>

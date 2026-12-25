@@ -126,6 +126,16 @@ public sealed class DotNetCoverageTests
         Assert.Equal(@"C:\Program Files\x\x.exe", DotNetCoverage.Collect(FakeTool(), FakeInner(@"C:\Program Files\x\x.exe", "one")).Arguments[^2]);
     }
 
+    /// <summary>#332: dotnet-coverage takes a command of twice the same text for one without arguments.</summary>
+    [Fact]
+    public void Collect_Refuses_An_Executable_With_A_Space_That_Is_Its_Own_Only_Argument()
+    {
+        const string executable = @"C:\Program Files\x\x.exe";
+        var refused = Assert.Throws<InvalidOperationException>(() => DotNetCoverage.Collect(FakeTool(), FakeInner(executable, executable)));
+        Assert.Contains($"'{executable}' with its own path as the only argument", refused.Message);
+        Assert.Equal([executable, executable, "two"], DotNetCoverage.Collect(FakeTool(), FakeInner(executable, executable, "two")).Arguments.TakeLast(3));
+    }
+
     [Fact]
     public void Collect_Also_Redacts_A_Secret_In_Its_Escaped_Form()
     {

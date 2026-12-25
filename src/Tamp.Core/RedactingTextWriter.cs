@@ -13,6 +13,8 @@ namespace Tamp;
 /// Redaction is applied per-line for stream APIs. Partial-line writes are
 /// buffered until a newline arrives so a secret that lands across two
 /// <see cref="Write(char)"/> calls still redacts correctly.
+/// A line ends the way the inner writer ends lines: <c>\n</c> becomes its
+/// <see cref="TextWriter.NewLine"/>, and so does <c>\r\n</c> when that is <c>\r\n</c>.
 /// </remarks>
 public sealed class RedactingTextWriter : TextWriter
 {
@@ -84,6 +86,9 @@ public sealed class RedactingTextWriter : TextWriter
         var line = _lineBuffer.ToString();
         _lineBuffer.Clear();
         var redacted = _table.Redact(line);
+        // The '\r' of a "\r\n" is still at the end here, and the inner writer adds its own (#332). Only after redacting:
+        // a secret could end with it.
+        if (appendNewline && redacted.EndsWith('\r') && _inner.NewLine == "\r\n") redacted = redacted[..^1];
         if (appendNewline) _inner.WriteLine(redacted);
         else _inner.Write(redacted);
     }

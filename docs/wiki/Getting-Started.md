@@ -143,10 +143,9 @@ DotNet.Build(s => s.SetProject(Solution.Path).SetConfiguration(Configuration).Se
 DotNet.Build(new DotNetBuildSettings { Project = Solution.Path, Configuration = Configuration, NoRestore = true })
 ```
 
-Four more flags are **parsed but not yet implemented**, and `tamp init --help` labels them as such:
-`--template-source <pkg>` and `--offline` and `--with-ci <vendor>` (slated 0.3.0 of the scaffold
-surface), `--interactive` (0.4.0). Passing one is an error: `tamp init`
-writes nothing and exits with code 80.
+Four more flags are **reserved but not implemented yet**, and `tamp init --help` labels them as such:
+`--template-source <pkg>`, `--offline`, `--with-ci <vendor>` and `--interactive`. Passing one is an error:
+`tamp init` writes nothing and exits with code 80.
 
 Which solution the build uses:
 

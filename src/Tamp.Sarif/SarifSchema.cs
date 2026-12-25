@@ -579,13 +579,31 @@ public sealed record SarifPhysicalLocation : SarifObject
 /// <summary>SARIF 2.1.0 artifactLocation (§3.4). Points at a file (URI-form).</summary>
 public sealed record SarifArtifactLocation : SarifObject
 {
-    private readonly string _uri = "";
+    private readonly string? _uri;
 
+    /// <summary>
+    /// The file, or an empty string when the location does not name one and points at the run's <c>artifacts</c> with an
+    /// <c>index</c> instead (§3.4.5).
+    /// </summary>
+    [JsonIgnore]
     public string Uri
     {
-        get => _uri;
-        init => _uri = value ?? "";
+        get => _uri ?? "";
+        init => _uri = value;
     }
+
+    /// <summary>
+    /// The uri exactly as it is in JSON, or null when there is none. Written in place of <see cref="Uri"/>, so that a
+    /// location without one does not get an empty one (#332). Prefer <see cref="Uri"/> in code.
+    /// </summary>
+    [JsonInclude]
+    [JsonPropertyName("uri")]
+    public string? UriRaw
+    {
+        get => _uri;
+        init => _uri = value;
+    }
+
     public string? UriBaseId { get; init; }
 }
 

@@ -68,4 +68,42 @@ public class SarifMergeTests
     {
         Assert.Throws<ArgumentNullException>(() => SarifMerge.Combine(null!));
     }
+
+    private static SarifLog WithProperties(string? bag) =>
+        SarifReader.Parse($$"""{ "version": "2.1.0", "runs": []{{(bag is null ? "" : $", \"properties\": {bag}")}} }""");
+
+    /// <summary>#332: the property bag of a log itself was lost in a merge.</summary>
+    [Fact]
+    public void Combine_Keeps_The_Property_Bags_Of_The_Logs()
+    {
+        var merged = SarifMerge.Combine([
+            WithProperties(null),
+            WithProperties("""{ "tags": ["a", "b"], "scanId": 1, "only": { "first": true } }"""),
+            WithProperties("""{ "tags": ["b", "c"], "scanId": 2, "other": null }"""),
+        ]);
+
+        var bag = System.Text.Json.Nodes.JsonNode.Parse(SarifWriter.Serialize(merged))!["properties"]!.ToJsonString();
+        JsonAssert.Equivalent("""{ "tags": ["a", "b", "c"], "scanId": 1, "only": { "first": true }, "other": null }""", bag);
+    }
+
+    [Theory]
+    [InlineData("""{ "tags": "text" }""")]
+    [InlineData("""{ "tags": ["a"], "scanId": 1 }""")]
+    [InlineData("{}")]
+    public void Combine_Of_A_Log_With_One_Without_Properties_Keeps_The_Bag_As_It_Is(string bag)
+    {
+        var merged = System.Text.Json.Nodes.JsonNode.Parse(SarifWriter.Serialize(SarifMerge.CombineDistinct([WithProperties(bag), WithProperties(null)])))!;
+        JsonAssert.Equivalent(bag, merged["properties"]!.ToJsonString());
+    }
+
+    [Fact]
+    public void Combine_Of_Logs_Without_Properties_Adds_None() =>
+        Assert.DoesNotContain("properties", SarifWriter.Serialize(SarifMerge.Combine([WithProperties(null), WithProperties("7")])));
+
+    [Fact]
+    public void Combine_Keeps_The_First_Tags_When_One_Of_Them_Is_No_List()
+    {
+        var merged = SarifMerge.Combine([WithProperties("""{ "tags": "text" }"""), WithProperties("""{ "tags": ["a"] }""")]);
+        Assert.Equal("text", merged.AdditionalProperties!["properties"].GetProperty("tags").GetString());
+    }
 }

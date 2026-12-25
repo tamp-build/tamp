@@ -38,6 +38,19 @@ public sealed class CollectRunTests : IClassFixture<CollectRunTests.ArgumentPrin
         Assert.False(File.Exists(dir.File("inner-out")), run.Report);
     }
 
+    /// <summary>#332: dotnet-coverage started the command without its argument.</summary>
+    [Fact]
+    public void An_Argument_That_Is_The_Same_As_The_Executable_Arrives()
+    {
+        using var dir = new TempDirectory();
+        var inner = new CommandPlan { Executable = _printer.Program, Arguments = [_printer.Program], WorkingDirectory = dir.Path };
+
+        var run = Run(DotNetCoverage.Collect(Tool, inner, s => s.SetOutput(dir.File("outer.coverage"))));
+
+        Assert.True(run.ExitCode == 0, run.Report);
+        Assert.True(ArgumentPrinter.Received(run.Stdout).SequenceEqual([_printer.Program]), run.Report);
+    }
+
     private CommandPlan Inner(TempDirectory dir, params string[] arguments) =>
         new() { Executable = "dotnet", Arguments = [_printer.Assembly, .. arguments], WorkingDirectory = dir.Path };
 
@@ -71,6 +84,9 @@ public sealed class CollectRunTests : IClassFixture<CollectRunTests.ArgumentPrin
         }
 
         public string Assembly { get; }
+
+        /// <summary>The same as a program of its own.</summary>
+        public string Program => Path.ChangeExtension(Assembly, OperatingSystem.IsWindows() ? ".exe" : null);
 
         public static string[] Received(string stdout) =>
             [.. stdout.Split('\n').Select(l => l.TrimEnd('\r')).Where(l => l.StartsWith("ARG:", StringComparison.Ordinal)).Select(l => l[4..])];

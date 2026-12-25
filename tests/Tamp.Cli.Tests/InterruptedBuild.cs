@@ -103,13 +103,15 @@ public sealed class InterruptedBuild : IDisposable
     private static extern bool SetConsoleCtrlHandler(nint handler, bool add);
 
     /// <summary><c>tamp Cleanup</c>.</summary>
-    internal Run Start(params (string Name, string Value)[] environment) => new(StartInfo("dotnet", Tamp, environment));
+    internal Run Start(params (string Name, string Value)[] environment) => Start([], environment);
 
-    /// <summary><c>tamp Cleanup</c>, once its <c>dotnet run</c> is compiling, which then takes a while.</summary>
-    internal Run StartAndWaitForTheCompile()
+    private Run Start(string[] options, params (string Name, string Value)[] environment) => new(StartInfo("dotnet", [.. Tamp, .. options], environment));
+
+    /// <summary><c>tamp Cleanup</c> with <paramref name="options"/>, once its <c>dotnet</c> is compiling, which then takes a while.</summary>
+    internal Run StartAndWaitForTheCompile(params string[] options)
     {
         var compiling = Path.Combine(_root, $"compiling-{Guid.NewGuid():N}");
-        var tamp = Start(("SLOW_COMPILE", compiling));
+        var tamp = Start(options, ("SLOW_COMPILE", compiling));
         tamp.WaitUntil(() => File.Exists(compiling), "start the compile");
         return tamp;
     }

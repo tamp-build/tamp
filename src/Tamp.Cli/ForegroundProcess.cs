@@ -18,17 +18,27 @@ internal static class ForegroundProcess
     /// <param name="Interrupted">A signal arrived while it ran, so its exit code says nothing about what it was doing.</param>
     internal readonly record struct Outcome(int ExitCode, bool Interrupted);
 
+    // What an interrupted child leaves behind can hold its output open for long, and nobody waits for the rest of it.
+    private static readonly TimeSpan AfterASignal = TimeSpan.FromSeconds(2);
+
     /// <summary>Start the child, wait until it has ended, and pass on the signals it did not get itself. Null when it could not be started.</summary>
-    internal static Outcome? Run(ProcessStartInfo startInfo)
+    /// <param name="startInfo">What to start.</param>
+    /// <param name="stdoutTo">Gets what the child printed on standard output, once it has ended; null leaves it on this process's own.</param>
+    internal static Outcome? Run(ProcessStartInfo startInfo, TextWriter? stdoutTo = null)
     {
+        startInfo.RedirectStandardOutput = stdoutTo is not null;
         var signals = new ChildSignals();
         try
         {
             using var child = Process.Start(startInfo);
             if (child is null) return null;
             signals.Attach(child);
+            var output = stdoutTo is null ? null : new ProcessOutput(child.StandardOutput, TextReader.Null);
             child.WaitForExit();
             signals.Detach();
+            output?.WaitForEnd(signals.Received ? AfterASignal : ProcessOutput.AfterTheEnd);
+            // Nothing at all when there is nothing to say: some callers take any text on stderr for a failure (#238).
+            if (output is not null && !string.IsNullOrWhiteSpace(output.Stdout)) stdoutTo!.Write(output.Stdout);
             return new Outcome(signals.ExitCode(child.ExitCode), signals.Received);
         }
         finally { signals.Dispose(); }

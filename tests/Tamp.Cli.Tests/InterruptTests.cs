@@ -94,9 +94,16 @@ public sealed class InterruptTests(InterruptedBuild repository) : IClassFixture<
     [UnixFact]
     public void SIGINT_During_The_Compile_Does_Not_Start_The_Build() => AssertStoppedBeforeTheBuild(SigInt);
 
-    private void AssertStoppedBeforeTheBuild(int signal)
+    /// <summary>#332: for JSON, the compile is a command of its own.</summary>
+    [UnixFact]
+    public void SIGTERM_During_The_Compile_For_Json_Is_Not_A_Success() => AssertStoppedBeforeTheBuild(SigTerm, "--reporter", "json");
+
+    [UnixFact]
+    public void SIGINT_During_The_Compile_For_Json_Does_Not_Start_The_Build() => AssertStoppedBeforeTheBuild(SigInt, "--reporter", "json");
+
+    private void AssertStoppedBeforeTheBuild(int signal, params string[] options)
     {
-        using var tamp = repository.StartAndWaitForTheCompile();
+        using var tamp = repository.StartAndWaitForTheCompile(options);
         tamp.Signal(signal);
         var code = tamp.WaitForEnd();
         Assert.True(code == 128 + signal, $"Exit code {code}, not {128 + signal}: {tamp.Report}");

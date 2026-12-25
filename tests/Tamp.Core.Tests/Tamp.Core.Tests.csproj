@@ -31,6 +31,12 @@
   <!-- A test's own temporary directory, one copy (#285). -->
   <ItemGroup>
     <Compile Include="..\Shared\TempDirectory.cs" Link="TempDirectory.cs" />
+    <Compile Include="..\Shared\ChildRun.cs" Link="ChildRun.cs" />
+  </ItemGroup>
+
+  <!-- FindingsIngestReceiptTests builds and runs a copy of the tool. -->
+  <ItemGroup>
+    <AssemblyMetadata Include="FindingsIngestDirectory" Value="$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\..\tools\findings-ingest'))" />
   </ItemGroup>
 
 </Project>
