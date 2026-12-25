@@ -301,6 +301,88 @@ public sealed class FailedScanEvidenceTests : IDisposable
         AssertPushFailed(build, build.Run(), "defectdojo", "failed");
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(0)] // the generator says it worked, but there is no file
+    public void Without_An_Sbom_The_Other_Reports_Are_Still_Sent(int exitCode)
+    {
+        var build = new ChainBuild(_root, _server, dependencyTrack: true);
+        build.Tools["Sbom"] = (() => { }, exitCode);
+
+        var result = build.Run();
+
+        Assert.NotEqual(0, result.ExitCode);
+        Assert.Equal("incomplete", build.Publication("dependency-track"));
+        Assert.False((bool)build.Receipt()["reliable"]!);
+        Assert.Contains("SAST, Trivy", build.PublicationDetail("defectdojo"), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_Project_Id_That_Is_Not_One_Does_Not_Keep_The_Reports_From_DefectDojo()
+    {
+        var build = new ChainBuild(_root, _server, dependencyTrack: true);
+        build.Inject("SecurityDtProjectUuid", "not-a-uuid");
+
+        AssertPushFailed(build, build.Run(), "dependency-track", "failed");
+        Assert.Equal("completed", build.Publication("defectdojo"));
+    }
+
+    // ---- what is sent is what the scanner wrote (#252) ------------------------------------------------
+
+    [Fact]
+    public void DefectDojo_Gets_The_Cve_And_Trivy_Files_As_They_Are()
+    {
+        // Members Tamp does not model, an explicit null, and a layout of its own.
+        static string Raw(string tool) => $$$"""
+            {"version":"2.1.0",   "runs":[{"tool":{"driver":{"name":"{{{tool}}}","rules":[{"id":"R1","help":{"text":"Fix it: é"}}]}},
+              "invocations":[{"executionSuccessful":true,"endTimeUtc":"2026-01-02T03:04:05Z"}], "language":null, "results":[{"ruleId":"R1","message":{"text":"m"}}]}]}
+            """;
+        var build = new ChainBuild(_root, _server);
+        build.Tools["SecurityScanCveSbom"] = (() => File.WriteAllText(build.CveFile.Value, Raw("osv")), 1);
+        build.Tools["SecurityScanTrivy"] = (() => File.WriteAllText(build.TrivyFile.Value, Raw("trivy")), 0);
+
+        build.Run();
+
+        Assert.Contains(Raw("osv"), _server.Uploads.Single(u => u.Contains("SCA (osv-scanner)", StringComparison.Ordinal)), StringComparison.Ordinal);
+        Assert.Contains(Raw("trivy"), _server.Uploads.Single(u => u.Contains("Secrets+Misconfig (Trivy)", StringComparison.Ordinal)), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void The_Merged_Sast_Report_Keeps_What_Tamp_Does_Not_Model()
+    {
+        var build = new ChainBuild(_root, _server);
+        build.Tools["SecurityScanOpenGrep"] = (() => File.WriteAllText(build.OpenGrepFile.Value, """
+            {"version":"2.1.0","runs":[{"tool":{"driver":{"name":"opengrep","rules":[{"id":"R1","help":{"text":"Use SHA256"}}]}},"results":[{"ruleId":"R1","message":{"text":"m"}}]}]}
+            """), 0);
+
+        build.Run();
+
+        Assert.Contains("Use SHA256", _server.Uploads.Single(u => u.Contains("SAST (OpenGrep + Roslyn)", StringComparison.Ordinal)), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Dependency_Track_Gets_Every_Member_Of_The_Sbom_And_No_State_That_Was_Not_In_It()
+    {
+        const string sbom = """
+            { "bomFormat": "CycloneDX", "specVersion": "1.6", "metadata": { "tools": { "components": [ { "type": "application", "name": "gen" } ] } },
+              "components": [ { "type": "library", "name": "pkg", "cpe": "cpe:2.3:a:x:y:1:*:*:*:*:*:*:*", "supplier": { "name": "Acme" } } ],
+              "vulnerabilities": [ { "id": "CVE-1", "analysis": { "detail": "under review" } } ] }
+            """;
+        string? sent = null;
+        var answer = DependencyTrack();
+        _server.Respond = (path, body, authorization) =>
+        {
+            if (path.EndsWith("/v1/bom", StringComparison.Ordinal)) sent = Encoding.UTF8.GetString(Convert.FromBase64String((string)JsonNode.Parse(body)!["bom"]!));
+            return answer(path, body, authorization);
+        };
+        var build = new ChainBuild(_root, _server, dependencyTrack: true);
+        build.Tools["Sbom"] = (() => File.WriteAllText(build.SbomFile.Value, sbom), 0);
+
+        build.Run();
+
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse(sbom), JsonNode.Parse(sent!)), sent);
+    }
+
     [Fact]
     public void An_Adopters_Own_Push_That_Throws_Without_Recording_Anything_Is_Still_Seen()
     {

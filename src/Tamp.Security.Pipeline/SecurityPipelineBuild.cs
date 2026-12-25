@@ -230,7 +230,7 @@ public abstract class SecurityPipelineBuild : TampBuild
     }
 
     protected virtual Target SecurityScanRoslyn => _ => _
-        .Description("Semantic SAST via SonarAnalyzer + Roslynator + NetAnalyzers, captured to per-(project,TFM) SARIFs via MSBuild /p:ErrorLog. Requires Directory.Build.props in the adopter repo to conditionally include the analyzer PackageReferences when IncludeSecurityAnalyzers=true (see Tamp's own Directory.Build.props for the canonical wiring).")
+        .Description("Semantic SAST via SonarAnalyzer + Roslynator + NetAnalyzers, captured to per-(project,TFM) SARIFs via MSBuild /p:ErrorLog. Requires the adopter repo to include the analyzer PackageReferences and set ErrorLog when IncludeSecurityAnalyzers=true (see Tamp's own Directory.Build.props and Directory.Build.targets for the canonical wiring).")
         .DependsOn(SbomDependencies)
         // #151 collect stage: assured so one scanner's failure cannot suppress the others'
         // evidence, nor the publish stage downstream. The target still reports failed and the
@@ -425,6 +425,8 @@ public abstract class SecurityPipelineBuild : TampBuild
             Console.WriteLine($"[security] Uploading SBOM to Dependency-Track at {SecurityDtUrl} (project {SecurityDtProjectUuid})…");
             var dtSettings = new DependencyTrackSettings { BaseUrl = new Uri(SecurityDtUrl), ApiKey = SecurityDtApiKey };
             using var dt = new DependencyTrackClient(dtSettings);
+            // The client takes a parsed BOM only and writes it out again. Tamp.Sbom keeps what it does not model, so
+            // no member is lost (#252), but the text is not byte for byte that of the file.
             var bom = SbomReader.LoadFromFile(SecuritySbomFile);
             var upload = await dt.UploadBomAsync(Guid.Parse(SecurityDtProjectUuid), bom);
             uploadToken = upload.Token;
@@ -517,8 +519,9 @@ public abstract class SecurityPipelineBuild : TampBuild
             Task Reimport(string label, Func<Task<DefectDojoScanResult>> send) =>
                 ReimportAsync(label, send, SecurityDdToken, sent, failed);
 
+            // The file as it is on disk, not a SarifLog written out again: DefectDojo gets what the scanner wrote (#252).
             Task ReimportSarif(string label, AbsolutePath file, DefectDojoImportOptions options) =>
-                Reimport(label, () => dd.ReimportSarifAsync(engagementId, SarifReader.LoadFromFile(file), options));
+                Reimport(label, async () => await dd.ReimportScanAsync(DefectDojoScanType.Sarif, engagementId, await File.ReadAllTextAsync(file), options));
 
             // Reads the scan and says whether it has a result; an expected one without is noted.
             bool HasResult(SecurityScanSource source)

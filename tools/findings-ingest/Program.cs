@@ -272,7 +272,7 @@ async Task<int> IngestAsync()
         var (code, resp) = await PostFileRawAsync("/ingest/coverage/raw", covPath, "application/xml", extra: "&toolVersion=5.5.1");
         if (code is 200 or 201) { Console.WriteLine($"COVERAGE → {Trunc(resp)}"); postedCoverage = true; }
         else { await Console.Error.WriteLineAsync($"COVERAGE ✗ {code} {Trunc(resp)}"); errors++; }
-        receipts.Add(Receipt(ScannerKind.Coverlet, "reportgenerator", "5.5.1", 0));
+        receipts.AddIfAccepted(code, Receipt(ScannerKind.Coverlet, "reportgenerator", "5.5.1", 0));
     }
     else await Console.Error.WriteLineAsync("COVERAGE ⚠ no cobertura found");
 
@@ -495,7 +495,7 @@ async Task<int> QualityAsync()
             var (fc, fr) = await PostStringAsync("/ingest/findings", QualityEmit.FindingsBody(env, "SonarQube", sonarFindings), "application/json");
             if (fc is 200 or 201) Console.WriteLine($"QUAL-SQ  → {sonarFindings.Count} findings (projectKey={projectKey}) → {Trunc(fr)}");
             else { await Console.Error.WriteLineAsync($"QUAL-SQ  ✗ {fc} {Trunc(fr)}"); errors++; }
-            receipts.Add(new { scanner = "SonarQube", status = "Succeeded", startedAt = started, completedAt = DateTimeOffset.UtcNow, findingsCount = sonarFindings.Count, toolName = "SonarCloud", toolVersion = "cloud", notes = $"server={sonarUrl}; projectKey={projectKey}; branch={sonarBranch}; findings={sonarFindings.Count}" });
+            receipts.AddIfAccepted(fc, new { scanner = "SonarQube", status = "Succeeded", startedAt = started, completedAt = DateTimeOffset.UtcNow, findingsCount = sonarFindings.Count, toolName = "SonarCloud", toolVersion = "cloud", notes = $"server={sonarUrl}; projectKey={projectKey}; branch={sonarBranch}; findings={sonarFindings.Count}" });
 
             var gate = snap.ToGateVerdict();
             var (gc, gr) = await PostStringAsync("/ingest/quality-gate", QualityEmit.QualityGateBody(env, gate), "application/json");
@@ -527,7 +527,7 @@ async Task<int> QualityAsync()
             var (rc, rr) = await PostStringAsync("/ingest/findings", QualityEmit.FindingsBody(env, "Roslyn", roslynFindings), "application/json");
             if (rc is 200 or 201) Console.WriteLine($"QUAL-ROS → {roslynFindings.Count} findings ({roslynDir}) → {Trunc(rr)}");
             else { await Console.Error.WriteLineAsync($"QUAL-ROS ✗ {rc} {Trunc(rr)}"); errors++; }
-            receipts.Add(new { scanner = "Roslyn", status = "Succeeded", startedAt = started, completedAt = DateTimeOffset.UtcNow, findingsCount = roslynFindings.Count, toolName = "SonarAnalyzer.CSharp", toolVersion = "roslyn", notes = $"local in-CI Roslyn analysis; profile=SonarWay; findings={roslynFindings.Count}" });
+            receipts.AddIfAccepted(rc, new { scanner = "Roslyn", status = "Succeeded", startedAt = started, completedAt = DateTimeOffset.UtcNow, findingsCount = roslynFindings.Count, toolName = "SonarAnalyzer.CSharp", toolVersion = "roslyn", notes = $"local in-CI Roslyn analysis; profile=SonarWay; findings={roslynFindings.Count}" });
             coverageContribs.Add(new CoverageContribution("roslyn", EnumerateCsFiles(repoRoot)));
         }
         catch (Exception ex) { await Console.Error.WriteLineAsync($"QUAL-ROS ✗ {Trunc(ex.Message)}"); errors++; }

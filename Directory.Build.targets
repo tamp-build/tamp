@@ -1,0 +1,18 @@
+<Project>
+
+  <!--
+    TAM-248: where the Roslyn leg of the security chain writes its SARIF, one file per project and
+    target framework. See the analyzer pack in Directory.Build.props.
+
+    In .targets, not .props (#255): props are read before the project file, where IsTestProject is not
+    set yet, nor TargetFramework in a project that has only one. Test projects were scanned too.
+
+    Not /p:ErrorLog=… on the command line: the value would be a literal there, and every project would
+    overwrite the same file.
+  -->
+  <PropertyGroup Condition="'$(IncludeSecurityAnalyzers)' == 'true' AND '$(IsTestProject)' != 'true'">
+    <ErrorLog>$(MSBuildThisFileDirectory)artifacts/security/roslyn/$(MSBuildProjectName)-$(TargetFramework).sarif,version=2.1</ErrorLog>
+    <ReportAnalyzer>true</ReportAnalyzer>
+  </PropertyGroup>
+
+</Project>
