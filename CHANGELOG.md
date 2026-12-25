@@ -14,6 +14,14 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
 
   **If you merge the SARIF of a scanner that writes locations this way**, expect more findings after upgrading, in `sast.sarif` and in what is sent to DefectDojo. They were there before and were not counted. OpenGrep and Roslyn, the two that `SecurityScan` merges by default, write the `uri` and are not affected.
 
+- **Merging SARIF keeps findings in different directories, archives and logical locations apart** ([#350](https://github.com/tamp-build/tamp/issues/350)). `SarifMerge.CombineDistinct` and `SarifDedup.Distinct` took these for one finding if rule, line and column were the same, and dropped all but one:
+
+  - **The same relative path below two roots.** Trivy run in `api/` and in `web/` writes `Dockerfile` for both, and says in `originalUriBaseIds` where each one is. They are now two files where the runs show that they are in different places, or where one tool uses two `uriBaseId`s. Scanners that give no base, or only its name as OpenGrep and Semgrep do, still match the others.
+  - **Logical locations given by `index` only**, into the run's `logicalLocations`. The name is now looked up.
+  - **The same path in two archives**, where the location has the `index` of the nested artifact.
+
+  **If you merge such reports**, expect more findings after upgrading. They were there before and were not counted. `sast.sarif` with OpenGrep and Roslyn, the default of `SecurityScan`, does not change. **If you merge reports of one repository from checkouts at different paths** (two CI machines, or a container and its host), a finding in both is now counted twice when the scanner writes `originalUriBaseIds`. Remove that member from the runs before merging to match them again.
+
 - **Azure DevOps: `UploadArtifact` publishes an artifact, and long messages arrive whole** ([#247](https://github.com/tamp-build/tamp/issues/247)).
 
   - `AzureDevOpsHost.UploadArtifact(path)` only attached the file to the log of the task. It now publishes a build artifact named after the file or directory; the new `UploadArtifact(path, artifactName)` lets you choose the name. **If you call it**, new artifacts appear on your runs, and the files are no longer in the log download. In a classic release, Azure Pipelines refuses the command.

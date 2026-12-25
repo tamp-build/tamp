@@ -76,6 +76,13 @@ public static class SarifDedup
     /// component or version term of its own, and relies on the producer having put component
     /// identity in <c>logicalLocations.fullyQualifiedName</c>.
     /// <para>
+    /// <strong>Files.</strong> A relative uri is the same file as an equal one from another run, unless
+    /// their <c>uriBaseId</c>s are known to be different places: <c>originalUriBaseIds</c> of the runs
+    /// gives them different uris, or one tool uses two ids. A scanner that gives no base, or only the
+    /// name of one, matches the others. To match results of two checkouts of one repository that are at
+    /// different paths, remove <c>originalUriBaseIds</c> from the runs first.
+    /// </para>
+    /// <para>
     /// <strong>Attribution.</strong> Duplicates are collapsed across runs, so when two tools both
     /// report one finding the merged log keeps it on whichever run came first in input order and the
     /// other tool's run shows nothing for it. The corroboration is <em>not</em> lost: the surviving
@@ -104,9 +111,12 @@ public static class SarifDedup
     /// <param name="log">The log to collapse.</param>
     /// <param name="keySelector">
     /// Identity for a result. Two results with equal keys are duplicates; the first one that is not
-    /// suppressed wins, or the first one if all are. A result whose first location names its file only
-    /// by <c>index</c> is passed as a copy that has the uri of that artifact of its run, or a
-    /// placeholder that is unique to the run and index when the artifact has none. Compose
+    /// suppressed wins, or the first one if all are. A result does not know its run, so what the run
+    /// says about the first location is filled in, in a copy: the uri or the logical name that an
+    /// <c>index</c> stands for, or a placeholder that is unique to the run and index when there is none.
+    /// A file in an archive has the uri <c>archive!path</c>. When results with equal keys and the same
+    /// relative uri belong to bases (<c>uriBaseId</c>) known to be different places, the selector is
+    /// called again for them, with the absolute uri if the run gives one. Compose
     /// onto <see cref="DefaultKey"/> rather than replacing it when the goal is "the default, plus
     /// component identity":
     /// <code>
@@ -132,19 +142,16 @@ public static class SarifDedup
         // chosen: the second tool to report a finding appears later in the input than the first.
         var owner = new Dictionary<string, (int Run, int Index)>(StringComparer.Ordinal);
         var reportingTools = new Dictionary<string, List<string>>(StringComparer.Ordinal);
-        var keys = new List<string[]>(log.Runs.Count);
+        var keys = new SarifResultKeys(keySelector).Of(log);
 
         for (var runIndex = 0; runIndex < log.Runs.Count; runIndex++)
         {
             var results = log.Runs[runIndex].Results;
-            var runKeys = new string[results?.Count ?? 0];
-            keys.Add(runKeys);
             if (results is null) continue;
 
-            var uris = new SarifArtifactUris(log.Runs[runIndex]);
             for (var index = 0; index < results.Count; index++)
             {
-                var key = runKeys[index] = keySelector(WithFileNamed(results[index], uris, runIndex));
+                var key = keys[runIndex][index];
                 if (!owner.TryAdd(key, (runIndex, index))
                     && !results[index].IsSuppressed
                     && log.Runs[owner[key].Run].Results![owner[key].Index].IsSuppressed)
@@ -193,23 +200,6 @@ public static class SarifDedup
         }
 
         return log with { Runs = rewrittenRuns };
-    }
-
-    /// <summary>
-    /// <paramref name="result"/> as the key selector gets it: a first location that names its file only by its position in
-    /// the run's <c>artifacts</c> has the uri from there. A selector sees no run, so it could not look it up (#343).
-    /// </summary>
-    private static SarifResult WithFileNamed(SarifResult result, SarifArtifactUris uris, int runIndex)
-    {
-        if (result.Locations is not { Count: > 0 } locations
-            || locations[0]?.PhysicalLocation is not { ArtifactLocation: { Uri.Length: 0 } file } physical
-            || SarifArtifactUris.IndexOf(file) is not { } index)
-            return result;
-
-        // Without a uri the index still tells the files of one run apart. The same index in another run is another file.
-        var uri = uris.Of(file) ?? $"(run {runIndex}, artifact {index})";
-        var named = locations[0] with { PhysicalLocation = physical with { ArtifactLocation = file with { Uri = uri } } };
-        return result with { Locations = [named, .. locations.Skip(1)] };
     }
 
     /// <summary>
@@ -265,7 +255,7 @@ public static class SarifDedup
     }
 
     /// <summary>The run's tool name, with a stable placeholder when it has none.</summary>
-    private static string ToolName(SarifRun run)
+    internal static string ToolName(SarifRun run)
         => string.IsNullOrEmpty(run.Tool.Driver.Name) ? "(unnamed tool)" : run.Tool.Driver.Name;
 
     /// <summary>
@@ -277,8 +267,9 @@ public static class SarifDedup
     /// Public so a caller can compose onto it instead of reimplementing it — see
     /// <see cref="Distinct(SarifLog, Func{SarifResult, string})"/>. The exact string is an
     /// implementation detail: compare keys to each other, never parse one or persist one.
-    /// A result does not know its run, so for a location that names its file only by <c>index</c> the
-    /// key has that number; <see cref="Distinct(SarifLog)"/> looks up the uri first.
+    /// A result does not know its run, so for a file or a logical location that is named only by
+    /// <c>index</c> the key has that number, and the base of a relative uri is not in it;
+    /// <see cref="Distinct(SarifLog)"/> looks them up first.
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="result"/> is null.</exception>
     public static string DefaultKey(SarifResult result)
@@ -299,10 +290,15 @@ public static class SarifDedup
         // Logical-location identity for findings with no file to point at, and the one slot in this
         // key able to carry component identity for a package finding. A constant "(no-logical)" when
         // absent, so findings that only carry a physical location keep the exact key they had.
-        var logical = firstLocation?.LogicalLocations is { Count: > 0 } logicals
-            ? logicals[0].FullyQualifiedName ?? logicals[0].Name ?? "(no-logical)"
-            : "(no-logical)";
+        var logical = firstLocation?.LogicalLocations is { Count: > 0 } logicals ? LogicalKey(logicals[0]) : NoLogical;
 
         return $"{ruleId}|{uri}|{line}:{col}|{logical}";
     }
+
+    private const string NoLogical = "(no-logical)";
+
+    private static string LogicalKey(SarifLogicalLocation location) =>
+        string.IsNullOrEmpty(location.FullyQualifiedName) && string.IsNullOrEmpty(location.Name) && location.Index is >= 0 and var index
+            ? $"(logical location {index})"
+            : location.FullyQualifiedName ?? location.Name ?? NoLogical;
 }
