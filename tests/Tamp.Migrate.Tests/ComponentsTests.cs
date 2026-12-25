@@ -744,7 +744,7 @@ public sealed partial class ComponentsTests
         return Assembly.Load(image.ToArray());
     }
 
-    private static string RepositoryRoot()
+    internal static string RepositoryRoot()
     {
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
             if (File.Exists(Path.Combine(dir.FullName, "Tamp.slnx")) || Directory.Exists(Path.Combine(dir.FullName, ".git")))

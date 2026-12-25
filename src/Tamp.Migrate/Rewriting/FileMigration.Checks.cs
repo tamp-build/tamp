@@ -115,9 +115,10 @@ internal sealed partial class FileMigration
 
     private bool InBuildClass(SyntaxNode node) => node.Ancestors().OfType<ClassDeclarationSyntax>().Any(c => _build.IsBuildClass(c.Identifier.Text));
 
-    // Names a value or a type: not a label for one, as in `X: value`, `X = value` of an attribute or an initializer.
+    // Names a value or a type: not a label for one, as in `X: value`, `X = value` of an attribute or an initializer, nor a label
+    // of the code (`goto X;`).
     private static bool IsReference(SimpleNameSyntax id) =>
-        !(id.Parent is NameColonSyntax or NameEqualsSyntax || (id.Parent is AssignmentExpressionSyntax { Parent: InitializerExpressionSyntax } set && set.Left == id));
+        !(id.Parent is NameColonSyntax or NameEqualsSyntax || id.Parent.IsKind(SyntaxKind.GotoStatement) || (id.Parent is AssignmentExpressionSyntax { Parent: InitializerExpressionSyntax } set && set.Left == id));
 
     // Tamp's types in code the rewrite writes: by the bare name where the file will have `using Tamp;`, else in full.
     private string InScope(string code) => (_tampInScope ??= TampInScope())

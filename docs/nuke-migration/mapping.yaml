@@ -187,6 +187,7 @@ handlers:
   produces-outside-root: "`Produces(RootDirectory.Parent / ...)`, `Produces(RootDirectory / \"..\" / ...)` and `Produces(Path.GetTempPath() ...)` get a marker: Tamp records outputs under the repository root only. A path the call itself doesn't show to be outside is left alone; Tamp warns about it when the target runs."
   parameters-file: "A `[Parameter]` or `[Solution]` that `.nuke/parameters.json` or a profile's file has a value for gets a marker with the files and where the value goes. A plain `[Solution]` gets the path itself instead, where it is sure. That is the only value that is read from the files, otherwise only the names."
   parameter-name: "A `[Parameter]` whose command-line switch or environment variable Tamp derives differently than NUKE gets a marker with both names and the `Name` / `EnvironmentVariable` that keep NUKE's. One with the same names stays injection.parameter, applied. NUKE keeps known words whole (NuGet, GitHub, MSBuild, ...: `NuGetSource` -> `--nuget-source`); Tamp splits them (`--nu-get-source`)."
+  parameter-switch: "A `[Parameter]` whose switch in Tamp is one of Tamp's own (`keys`) gets a marker that says what that switch does and to give the parameter another `Name`. The markers for the name, the type and NUKE's parameters files don't advise that switch then."
   component-target: "`.DependsOn<I>(x => x.Target)`, `.DependsOn(((I)this).Target)`, `.DependsOn((this as I).Target)`, `.DependsOn(From<I>().Target)` and `.DependsOn(i.Target)` with `i` declared as I in the same file -> `.DependsOn(nameof(I.Target))`, likewise Before / After / Triggers / TriggeredBy. Any other single argument is marked unless it is the name of a target the build declares (a local, parameter or field that holds one is not): Tamp reads the name off the argument as written. A call with several non-generic targets stays as written: Tamp finds those by their delegates, as NUKE does. In the generic form a single named argument loses its name, and a comment inside the lambda is kept. Applied when `I` is declared in the build or is an interface of `components.interfaces` that has the target (inherited ones included); for any other `I` the rewrite is made and marked. The bare `.Before<I>()`, arguments that aren't `x => x.Target`, several named arguments, a preprocessor directive among the arguments, and an `I` of components.unshipped are marked and left as written."
 
 namespaces:
@@ -744,7 +745,7 @@ rules:
     tamp: "RootDirectory, the nearest folder above the build with .git, .tamp or a solution"
     match: { kind: root_directory }
     marker: "RootDirectory is another folder in Tamp."
-    note: "Once, on the build class, when the two folders differ; the marker goes on with both of them and what to do. Two layouts do that: a build in a subfolder of a repository (.git is further up), and a solution in the build's folder or between that and .nuke. Run with NUKE 9.0.4. Not known to the tool: --root and NUKE_ROOT, which go before .nuke in NUKE and which Tamp doesn't have. A build without a .nuke needs one of them, and gets no marker."
+    note: "Once, on the build class, when the two folders differ; the marker goes on with both of them and what to do. Two layouts do that: a build in a subfolder of a repository (.git is further up), and a solution in the build's folder or between that and .nuke. Run with NUKE 9.0.4. --root and NUKE_ROOT go before .nuke in NUKE, and Tamp has neither: where build.sh, build.cmd, build.ps1 or a CI file (.github/workflows, or one in the root such as azure-pipelines.yml) has one, the marker is there also when the folders are the same, and quotes what is given, as written. The report has a line for each. Not seen: any other file, ROOT, -root and a value from another variable. A build without a .nuke needs one of them, and gets no marker."
     verify: [Tamp.TampBuild.RootDirectory]
   - id: boilerplate.configuration-class
     category: boilerplate
@@ -988,7 +989,7 @@ rules:
     match: { kind: attribute, names: [Parameter] }
     rewrite: { kind: handler, name: parameters-file }
     marker: "NUKE took a value for it from {files} when no switch or variable gave one. Tamp doesn't read that, so it has its default in code."
-    note: "Only on a parameter that a file has a value for. The marker goes on with the switch and the variable that Tamp reads. It names the file and never the value, which can be a secret. A [Secret] has this in its own marker (injection.secret)."
+    note: "Only on a parameter that a file has a value for. The marker goes on with the switch and the variable that Tamp reads. It names the file and never the value, which can be a secret. null in a profile's file hides the value of a file read before it, and the marker names that profile. A [Secret] has this in its own marker (injection.secret)."
     verify: [Tamp.ParameterAttribute, Tamp.ParameterBinder.Bind]
   - id: injection.solution-file
     category: injection
@@ -1010,6 +1011,41 @@ rules:
     marker: "If they change, update every CI file, script and document that passes the value (the migration doesn't read them). NUKE also took other spellings (any case, with or without dashes or underscores); Tamp takes exactly these."
     note: "Only on a parameter whose names differ; the others are injection.parameter. The marker is about the names, so --verify ties no compiler error to it."
     verify: [Tamp.ParameterAttribute.Name, Tamp.ParameterAttribute.EnvironmentVariable]
+  - id: injection.parameter-switch
+    category: injection
+    tier: assisted
+    nuke: "[Parameter] readonly string List; (--list x)"
+    tamp: "[Parameter(Name = \"list-value\")] readonly string List; (--list-value x; --list is Tamp's own)"
+    match: { kind: attribute, names: [Parameter] }
+    rewrite: { kind: handler, name: parameter-switch }
+    marker: "--{switch} is a switch of Tamp's own: it {does}. The parameter only gets the text beside that, also when just Tamp's switch was meant. Give it another name, [Parameter(Name = \"{free}\")], and pass --{free} in what starts the build. The environment variable {variable} works as it is."
+    keys:
+      dry-run: "shows what would run, and runs nothing"
+      plan: "shows the order of the targets, and runs nothing"
+      list: "lists the targets, and runs nothing"
+      list-tree: "shows the targets as a tree, and runs nothing"
+      all: "adds the targets that aren't listed to --list, and a value after it is taken for the name of a target to run"
+      verbosity: "sets how much Tamp prints, and stops the build on any word but quiet, minimal, normal, verbose and diagnostic"
+      quiet: "sets how much Tamp prints, and a value after it is taken for the name of a target to run"
+      verbose: "sets how much Tamp prints, and a value after it is taken for the name of a target to run"
+      diagnostic: "sets how much Tamp prints, and a value after it is taken for the name of a target to run"
+      skip: "leaves out the target of that name, and stops the build when there is none"
+      skip-deps: "runs a target without those it depends on, and a value after it is taken for the name of a target to run"
+      cache-advice: "says what needn't have run, and a value after it is taken for the name of a target to run"
+      capture-logs: "writes the output of the targets to .tamp/logs, and a value after it is taken for the name of a target to run"
+      allow-side-effects: "goes with --enforce, and a value after it is taken for the name of a target to run"
+      help: "shows the help, and runs nothing"
+      events: "writes what the build does to the file of that name"
+      shutdown-timeout: "sets the seconds that a cancelled build gets to clean up, and stops the build on anything but a number"
+      rule: "limits the diagnostics to the rule of that name"
+      from: "runs the target of that name and those that depend on it, and stops the build when there is none"
+      downstream: "is --from: it runs the target of that name and those that depend on it, and stops the build when there is none"
+      enforce: "denies work with side effects, and stops the build on any word but agent and off"
+      format: "sets the format of --list and --plan, and stops the build on any word but text and json"
+      reporter: "sets how Tamp prints, and stops the build on any word but text and json"
+      verify-redaction: "tests that secrets are left out of the logs, and runs nothing"
+    note: "`keys` are the switches of TampBuild.ParseInvocation, and what each does; a test compares them. Each was run with a string, a bool and an array. NUKE 9.0.4 stops on a parameter member with the name of one of its own (Help, Plan, Verbosity, Host, Continue, NoLogo, Partition), and takes the others: List, Skip, From, Format, Events, ... The build compiles and starts, unless the type is one that --list has no text for, so --verify ties no compiler error to it."
+    verify: [Tamp.ParameterAttribute.Name, Tamp.ParameterBinder.Bind]
   - id: injection.attribute-arguments
     category: injection
     tier: manual

@@ -67,5 +67,5 @@ internal sealed record RootFolders(string? Nuke, string? Tamp, IReadOnlyList<str
         return NukesIsMarked ? text : $"{text} If nothing else marks NUKE's folder then, also {create}";
     }
 
-    private static string Name(string folder) => folder.Length == 0 ? "the folder that was migrated" : folder.StartsWith("..", StringComparison.Ordinal) ? $"{folder} (seen from the folder that was migrated)" : folder;
+    internal static string Name(string folder) => folder.Length == 0 ? "the folder that was migrated" : folder.StartsWith("..", StringComparison.Ordinal) ? $"{folder} (seen from the folder that was migrated)" : folder;
 }

@@ -226,6 +226,7 @@ internal sealed partial class FileMigration
         // Beside whatever else is said about the parameter: the type stays a problem when that is settled.
         if (Rules("attribute").FirstOrDefault(r => r.Handler == "parameter-type" && r.Names.Contains(name)) is { } typing) needsText = ParameterType(a, member, typing);
         if (filed is not null && ExtendedName(a) is null) ParametersFile(a, member, filed, needsText);
+        if (name == "Parameter") TampsSwitch(a, member, needsText);
 
         if (Rules("attribute").FirstOrDefault(r => r.Handler == "parameter-unbound" && r.Names.Contains(name)) is { } binding && ParameterUnbound(a, member, binding) is { } unbound)
         {
@@ -246,7 +247,7 @@ internal sealed partial class FileMigration
             if (arguments.Count > 0 && rule.Tier == Tier.Auto) continue;
             switch (rule.RewriteKind, rule.Handler)
             {
-                case ("handler", "parameter-name" or "parameter-unbound" or "parameter-type" or "parameters-file"):
+                case ("handler", "parameter-name" or "parameter-switch" or "parameter-unbound" or "parameter-type" or "parameters-file"):
                     break;
                 case ("keep", _):
                     Resolve(a, rule); // auto: applied; assisted (valid as written, but check): marker
@@ -405,7 +406,7 @@ internal sealed partial class FileMigration
         if (id.Parent is MemberAccessExpressionSyntax { Parent: InvocationExpressionSyntax } ima && ima.Name == id) return;
         if (id.Parent is QualifiedNameSyntax qualified && qualified.Left != id) return;
         if (id.FirstAncestorOrSelf<UsingDirectiveSyntax>() is not null) return;
-        if (id.Parent is AttributeSyntax) return;
+        if (id.Parent is AttributeSyntax || id.Parent.IsKind(SyntaxKind.GotoStatement)) return; // `goto X;` names a label
         if (id.Parent is SimpleBaseTypeSyntax && Rules("base_type").Any(r => r.Names.Contains(id.Identifier.Text))) return;
         if (id.Parent is TypeConstraintSyntax && Rules("type_constraint").Any(r => r.Names.Contains(id.Identifier.Text))) return;
         // `[Partition(2)] readonly Partition P;`: the attribute's rule already speaks for the declaration.
@@ -952,13 +953,14 @@ internal sealed partial class FileMigration
             }
             if (!names.Differ) continue;
             var ask = new List<string>();
-            if (names.NukeSwitch != names.TampSwitch) ask.Add($"Name = \"{names.NukeSwitch}\"");
+            var tamps = names.NukeSwitch != names.TampSwitch && SwitchOfTamp(names.NukeSwitch) is not null; // no Name gets it back
+            if (names.NukeSwitch != names.TampSwitch && !tamps) ask.Add($"Name = \"{names.NukeSwitch}\"");
             if (names.NukeVariable != names.TampVariable) ask.Add($"EnvironmentVariable = \"{names.NukeVariable}\"");
-            lines.Add((names.NukeSwitch == names.TampSwitch ? "" : $"NUKE's --{names.NukeSwitch} is --{names.TampSwitch} in Tamp. ")
+            lines.Add((names.NukeSwitch == names.TampSwitch ? "" : $"NUKE's --{names.NukeSwitch} is --{names.TampSwitch} in Tamp{(tamps ? $", where --{names.NukeSwitch} is a switch of its own" : "")}. ")
                 + (names.NukeVariable == names.TampVariable ? "" : $"NUKE's environment variable {names.NukeVariable} is {names.TampVariable} in Tamp. ")
-                + $"To keep NUKE's, write [Parameter(..., {string.Join(", ", ask)})].");
+                + (ask.Count == 0 ? "" : $"To keep NUKE's{(tamps ? " variable" : "")}, write [Parameter(..., {string.Join(", ", ask)})]."));
         }
-        return lines.Count == 0 ? null : $"{string.Join(" ", lines)} {rule.Marker}";
+        return lines.Count == 0 ? null : $"{string.Join(" ", lines.Select(l => l.TrimEnd()))} {rule.Marker}";
     }
 
     // What a secret's marker says about its name. Always something: the switch is gone whatever it was called.
