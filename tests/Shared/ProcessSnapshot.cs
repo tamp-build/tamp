@@ -22,7 +22,7 @@ internal sealed class ProcessSnapshot
 
     public One? Find(int pid) => _all.GetValueOrDefault(pid);
 
-    public static ProcessSnapshot Take() => new(Table().Select(p =>
+    public static ProcessSnapshot Take() => new ProcessSnapshot(Table().Select(p =>
     {
         var (started, used) = Times(p.Pid);
         return new One(p.Pid, p.Parent, p.Name, started, used);
