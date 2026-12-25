@@ -152,6 +152,7 @@ internal sealed partial class FileMigration
         ExtendedAttributes();
         ToolCalls();
         SecretUses();
+        ParameterKeys();
         PackageNames();
         AmbiguousTypes();
         UnmappedNames();
@@ -206,6 +207,8 @@ internal sealed partial class FileMigration
         var member = a.FirstAncestorOrSelf<MemberDeclarationSyntax>();
         var siblings = member?.AttributeLists.SelectMany(l => l.Attributes).Select(Syntax.AttributeName).ToList() ?? [];
 
+        var filed = Rules("attribute").FirstOrDefault(r => r.Handler == "parameters-file" && r.Names.Contains(NukesName(a)));
+        if (filed is not null && ExtendedName(a) is not null) ParametersFile(a, member, filed, needsText: false);
         if (IsBoundWithoutNuke(a)) return; // the build's own `[CI]`
 
         // A [Parameter] next to [Secret] is consumed by the secret-field handler.
@@ -219,8 +222,10 @@ internal sealed partial class FileMigration
             else Resolve(a, rule, rewritten: false);
         }
 
+        var needsText = false;
         // Beside whatever else is said about the parameter: the type stays a problem when that is settled.
-        if (Rules("attribute").FirstOrDefault(r => r.Handler == "parameter-type" && r.Names.Contains(name)) is { } typing) ParameterType(a, member, typing);
+        if (Rules("attribute").FirstOrDefault(r => r.Handler == "parameter-type" && r.Names.Contains(name)) is { } typing) needsText = ParameterType(a, member, typing);
+        if (filed is not null && ExtendedName(a) is null) ParametersFile(a, member, filed, needsText);
 
         if (Rules("attribute").FirstOrDefault(r => r.Handler == "parameter-unbound" && r.Names.Contains(name)) is { } binding && ParameterUnbound(a, member, binding) is { } unbound)
         {
@@ -241,7 +246,7 @@ internal sealed partial class FileMigration
             if (arguments.Count > 0 && rule.Tier == Tier.Auto) continue;
             switch (rule.RewriteKind, rule.Handler)
             {
-                case ("handler", "parameter-name" or "parameter-unbound" or "parameter-type"):
+                case ("handler", "parameter-name" or "parameter-unbound" or "parameter-type" or "parameters-file"):
                     break;
                 case ("keep", _):
                     Resolve(a, rule); // auto: applied; assisted (valid as written, but check): marker

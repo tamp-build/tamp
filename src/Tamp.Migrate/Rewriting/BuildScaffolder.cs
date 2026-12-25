@@ -25,7 +25,8 @@ public sealed record GeneratedFile(string Path, string Text, bool Created, bool 
 /// </summary>
 internal sealed class BuildScaffolder(
     MigrationMapping mapping, MigrationOptions options, IReadOnlyList<string> repositoryFiles, Func<string, string?> readFile,
-    Func<string, bool>? linkedOut = null, IReadOnlyList<OutsideFile>? outside = null)
+    Func<string, bool>? linkedOut = null, IReadOnlyList<OutsideFile>? outside = null,
+    IReadOnlyList<(string Key, List<string> Files)>? parameterKeys = null, IReadOnlyList<(string Path, HashSet<string> Names)>? parametersFiles = null)
 {
     private static readonly string[] SupportedFrameworks = ["net10.0", "net11.0"];
 
@@ -86,17 +87,35 @@ internal sealed class BuildScaffolder(
                     {
                         // Nothing is left to migrate: the scripts are an errand, not markers to resolve.
                         Warnings.Add($"NUKE's own files are still here: {string.Join(", ", matched)}. The migrated build doesn't use them. "
-                            + "Port any custom steps, check that CI no longer calls them, then delete them (and all of .nuke/).");
+                            + "Port any custom steps, check that CI no longer calls them, then delete them (and all of .nuke/)."
+                            + (Valued() is { Count: > 0 } kept ? $" First make sure that no value is still needed of those in {string.Join(" and ", kept.Select(f => $"{f.Path} ({string.Join(", ", f.Names.Order(StringComparer.Ordinal))})"))}: Tamp doesn't read them." : ""));
                         break;
                     }
+                    var values = Valued() is { Count: > 0 } files ? $" First move the values in {string.Join(" and ", files.Select(f => f.Path))} that the build needs: Tamp doesn't read them." : "";
                     foreach (var f in matched)
-                        Sites.Add(new MigrationSite(f, 0, rule.Id, Outcome.Assisted, rule.Marker));
+                        Sites.Add(new MigrationSite(f, 0, rule.Id, Outcome.Assisted, rule.Marker + values));
+                    ParameterKeys();
                     break;
                 default:
                     foreach (var f in matched)
                         Sites.Add(new MigrationSite(f, 0, rule.Id, Outcome.Manual, rule.Marker));
                     break;
             }
+        }
+    }
+
+    // NUKE's parameters files that have a value for anything.
+    private List<(string Path, HashSet<string> Names)> Valued() => (parametersFiles ?? []).Where(f => f.Names.Count > 0).ToList();
+
+    // What such a file has a value for and no member of the source is for: NUKE's own settings, and a component's from a package.
+    private void ParameterKeys()
+    {
+        if (mapping.Rules.FirstOrDefault(r => r.MatchKind == "parameters_key") is not { } rule) return;
+        foreach (var (key, files) in parameterKeys ?? [])
+        {
+            var names = ParameterNames.Of(key, null);
+            var said = rule.Keys.GetValueOrDefault(key) ?? rule.Marker!.Replace("{switch}", names.TampSwitch, StringComparison.Ordinal).Replace("{variable}", names.TampVariable, StringComparison.Ordinal);
+            Sites.Add(new MigrationSite(files[0], 0, rule.Id, Outcome.Manual, $"{key} (in {string.Join(" and ", files)}): {said}"));
         }
     }
 

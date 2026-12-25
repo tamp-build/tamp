@@ -84,7 +84,7 @@ public sealed class NukeMigrator
         ("base_type", "rename" or "keep", _) => true,
         ("base_type", "handler", "configuration-class" or "component-bodies" or "component-contracts") => true,
         ("attribute", null or "keep" or "rename", _) => true,
-        ("attribute", "handler", "secret-field" or "from-path" or "parameter-name" or "parameter-unbound" or "parameter-type" or "generated-projects") => true,
+        ("attribute", "handler", "secret-field" or "from-path" or "parameter-name" or "parameter-unbound" or "parameter-type" or "parameters-file" or "generated-projects") => true,
         ("invocation", null or "keep" or "rename" or "template", _) => true,
         ("invocation", "handler", "executes-order" or "produces-outside-root") => true,
         ("generic_invocation", null, _) => true,
@@ -101,6 +101,7 @@ public sealed class NukeMigrator
         ("entrypoint", "handler", "entrypoint-default") => true,
         ("field_invocation", null or "template", _) => true,
         ("file", null or "handler", _) => true,
+        ("parameters_key", null, _) => r.Keys.Count > 0,
         ("own_attribute", "handler", "own-attribute") => r.MarkerAtUse is not null,
         ("own_attribute" or "secret_use", null, _) => r.MarkerAtUse is not null,
         ("package_name" or "package_logger", null, _) => r.Package is not null,
@@ -127,7 +128,10 @@ public sealed class NukeMigrator
             build = BuildIndex.Create(_mapping, trees, ProjectUsings.Read(usingsFiles), outside, NukeMajor(projects), references);
             build.WrittenOut = written.Classes;
         }
-        build.ParametersFiles = ParametersFiles(repositoryFiles, readFile).Select(f => (f.Path, ParametersIn(f.Text))).ToList();
+        var parametersFiles = ParametersFiles(repositoryFiles, readFile);
+        build.ParametersFiles = parametersFiles.Select(f => (f.Path, ParametersIn(f.Text))).ToList();
+        build.Solution = SolutionFile.Read(parametersFiles, path => readFile?.Invoke(path) is not null,
+            SolutionFile.IsTampsRoot(repositoryFiles ?? [], _options.BuildDirectory));
         var outsideSites = outside.ToDictionary(t => t, _ => new List<MigrationSite>());
         var migrations = trees.Select((t, i) => new FileMigration(_mapping, _options, files[i].Path, t, build, outsideSites.GetValueOrDefault(t) ?? sites)).ToList();
 
@@ -165,7 +169,7 @@ public sealed class NukeMigrator
         var generated = new List<GeneratedFile>();
         if (repositoryFiles is not null)
         {
-            var scaffolder = new BuildScaffolder(_mapping, _options, repositoryFiles.Select(f => f.Replace('\\', '/')).ToList(), readFile ?? (_ => null), LinkedOut, left);
+            var scaffolder = new BuildScaffolder(_mapping, _options, repositoryFiles.Select(f => f.Replace('\\', '/')).ToList(), readFile ?? (_ => null), LinkedOut, left, UnclaimedKeys(build), StillToMove(build));
             // Finished in code: a migrated build with no marker left, whether found again or carried over.
             var usings = new ProjectUsings(_mapping, _options, build, build.BodiesNeeded ? migrations[0].BodiesNamespace : null,
                 serilog: !build.Migrated && !references.Has("Serilog"));
@@ -232,16 +236,21 @@ public sealed class NukeMigrator
         (repositoryFiles ?? []).Select(f => f.Replace('\\', '/')).Where(f => f.StartsWith(".nuke/parameters.", StringComparison.Ordinal) && f.EndsWith(".json", StringComparison.Ordinal))
             .Order(StringComparer.Ordinal).Select(f => (Path: f, Text: readFile?.Invoke(f))).Where(f => f.Text is not null).Select(f => (f.Path, f.Text!)).ToList();
 
+    // The names in NUKE's parameters files that no member of the source has, each with the files that have it.
+    private static List<(string Key, List<string> Files)> UnclaimedKeys(BuildIndex build) =>
+        build.ParametersFiles.SelectMany(f => f.Names.Select(n => (Name: n, f.Path))).Where(k => !build.ParameterKeys.Contains(k.Name))
+            .GroupBy(k => k.Name, StringComparer.Ordinal).OrderBy(g => g.Key, StringComparer.Ordinal).Select(g => (g.Key, g.Select(k => k.Path).ToList())).ToList();
+
+    // The files without the solution, when the source names it itself.
+    private static List<(string Path, HashSet<string> Names)> StillToMove(BuildIndex build) => build.Solution is { Written: true, Left: false }
+        ? build.ParametersFiles.Select(f => (f.Path, f.Names.Where(n => n != SolutionFile.Key).ToHashSet(StringComparer.Ordinal))).ToList() : build.ParametersFiles.ToList();
+
     // The names that such a file has a value for. What the values are is nobody's business here: a secret's is among them.
     private static HashSet<string> ParametersIn(string text)
     {
-        try
-        {
-            using var document = System.Text.Json.JsonDocument.Parse(text, new System.Text.Json.JsonDocumentOptions { AllowTrailingCommas = true, CommentHandling = System.Text.Json.JsonCommentHandling.Skip });
-            return document.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object ? []
-                : document.RootElement.EnumerateObject().Where(p => p.Value.ValueKind != System.Text.Json.JsonValueKind.Null).Select(p => p.Name).ToHashSet(StringComparer.Ordinal);
-        }
-        catch (System.Text.Json.JsonException) { return []; }
+        using var document = ParametersJson.Parse(text);
+        return document is null ? [] : document.RootElement.EnumerateObject()
+            .Where(p => p.Value.ValueKind != System.Text.Json.JsonValueKind.Null && !p.Name.StartsWith('$')).Select(p => p.Name).ToHashSet(StringComparer.Ordinal);
     }
 
     // The build project, and what MSBuild adds to it from its directory up to the root.
@@ -506,6 +515,12 @@ internal sealed class BuildIndex
 
     /// <summary>NUKE's <c>.nuke/parameters.json</c> and those of its profiles, each with the names it has a value for.</summary>
     public IReadOnlyList<(string Path, HashSet<string> Names)> ParametersFiles { get; set; } = [];
+
+    /// <summary>The solution that they name.</summary>
+    public SolutionFile Solution { get; set; } = new(null, null);
+
+    /// <summary>The names in <see cref="ParametersFiles"/> that a member of the source is for.</summary>
+    public HashSet<string> ParameterKeys { get; } = new(StringComparer.Ordinal);
 
     /// <summary>The names of the fields with a <c>[Secret]</c>.</summary>
     public IReadOnlySet<string> SecretFields => _secretFields ??= Declarations.SyntaxTrees.SelectMany(t => t.GetRoot().DescendantNodes().OfType<FieldDeclarationSyntax>())

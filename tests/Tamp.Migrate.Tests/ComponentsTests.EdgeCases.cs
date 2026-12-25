@@ -238,8 +238,7 @@ public sealed partial class ComponentsTests
         Assert.DoesNotContain("IHazSolution.Solution =>", output, StringComparison.Ordinal);
         Assert.Contains(
             "    // TAMP-MIGRATE(components.haz-members): " + HazText + " Generated to reproduce NUKE's default: the injected solution."
-            + " Shared declares a member named Solution too, but it is private there, so this can't forward to it; NUKE's components read the interface's default, as this does."
-            + " If .nuke/parameters.json names the solution, pass that path: [Solution(\"<path>\")].\n"
+            + " Shared declares a member named Solution too, but it is private there, so this can't forward to it; NUKE's components read the interface's default, as this does.\n"
             + "    [Solution] public Solution Solution { get; private set; } = null!;\n", output, StringComparison.Ordinal);
         Assert.Contains("Shared declares a member named ArtifactsDirectory too, but it is private there", output, StringComparison.Ordinal);
         Assert.Contains("    public AbsolutePath ArtifactsDirectory => RootDirectory / \"artifacts\";\n", output, StringComparison.Ordinal);

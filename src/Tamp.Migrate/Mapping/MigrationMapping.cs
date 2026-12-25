@@ -74,6 +74,9 @@ public sealed record MappingRule(
     /// <summary><c>marker_at_use</c>: for a class of the build's own, what to say where it is used; <see cref="Marker"/> is for the class.</summary>
     public string? MarkerAtUse { get; init; }
 
+    /// <summary><c>keys</c>: for the rule about the names in NUKE's parameters files, what to say of each of NUKE's own; <see cref="Marker"/> is for any other.</summary>
+    public IReadOnlyDictionary<string, string> Keys { get; init; } = new Dictionary<string, string>();
+
     /// <summary><c>match.positional_over</c>: beside <see cref="Arguments"/>, an attribute with more positional arguments than this matches.</summary>
     public int? PositionalOver { get; init; }
 
@@ -276,6 +279,7 @@ public sealed class MigrationMapping
             Extensions = Strings(match, "extensions"),
             ConvertsTo = Str(match, "converts_to"),
             MarkerAtUse = Str(r, "marker_at_use"),
+            Keys = r.TryGetValue("keys", out var keys) ? Map(keys).ToDictionary(kv => (string)kv.Key, kv => (string)kv.Value, StringComparer.Ordinal) : new Dictionary<string, string>(),
             PositionalOver = Str(match, "positional_over") is { } over ? int.Parse(over, System.Globalization.CultureInfo.InvariantCulture) : null,
             OnDefinition = Str(match, "on") switch
             {

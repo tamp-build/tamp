@@ -116,7 +116,7 @@ Leave the marker in place, say what is missing, and carry on with the others.
 - **CI.** Generation attributes (`[GitHubActions]` and similar) and any workflow that calls NUKE's scripts. Propose the edit: the script name, the .NET 10 SDK, and secrets as environment variables.
 - **`[Partition]`, if the build really is partitioned**: a `[Partition]` attribute, or `--partition` in CI. If neither exists, NUKE ran one partition with everything in it, and `Partition.GetCurrent(x)` is just `x`.
 - **A release path you cannot reproduce exactly**: signing, versioning, what is pushed and where.
-- **Deleting NUKE's leftovers** (`build.sh`, `build.cmd`, `build.ps1`, `.nuke/`). They are in the report (on a finished build, in a warning), not in a marker in the source. CI may still call them.
+- **Deleting NUKE's leftovers** (`build.sh`, `build.cmd`, `build.ps1`, `.nuke/`). They are in the report (on a finished build, in a warning), not in a marker in the source. CI may still call them. `.nuke/parameters.json` and the files of its profiles can hold values that Tamp doesn't read: move those first (`injection.parameters-file`, `boilerplate.parameters-file`).
 
 For other behaviour with no exact equivalent, choose the closest, say so in a comment at the code, and put it in your report. Two that come up often: Tamp does not expose which targets were invoked, so work that was conditional on `InvokedTargets` becomes unconditional or a parameter (prefer unconditional when it is cheap and harmless, so that the old command still gives the old result); and Tamp checks `Requires` when it reaches the target, where NUKE checks before anything runs.
 

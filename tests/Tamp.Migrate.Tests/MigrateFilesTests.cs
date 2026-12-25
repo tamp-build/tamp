@@ -68,6 +68,25 @@ public sealed class MigrateFilesTests : IDisposable
         Assert.False(File.Exists(In("tamp-migration.md")));
     }
 
+    // ------------------------------------------------------------------ [Solution]
+
+    // A solution between the build and the root makes that folder Tamp's root directory (#377).
+    [Fact]
+    public void The_Solutions_Path_Is_Not_Written_In_Below_Another_Root()
+    {
+        const string source = "using Nuke.Common;\nusing Nuke.Common.ProjectModel;\n\nclass Build : NukeBuild\n{\n    public static int Main() => Execute<Build>();\n    [Solution] readonly Solution Solution;\n}\n";
+        foreach (var folder in new[] { "tools/build", "other/build", ".nuke" }) Directory.CreateDirectory(In(folder));
+        foreach (var name in new[] { "tools/build/Build.cs", "other/build/Build.cs" }) Write(name, Encoding.UTF8.GetBytes(source));
+        foreach (var name in new[] { "App.sln", "tools/Tools.sln" }) Write(name, []);
+        Write(".nuke/parameters.json", "{ \"Solution\": \"App.sln\" }"u8.ToArray());
+
+        foreach (var (directory, attribute) in new[] { ("tools/build", "[Solution]"), ("other/build", "[Solution(\"App.sln\")]") })
+        {
+            var (run, report) = Tool(["nuke", "--allow-dirty", "--build-dir", directory]);
+            Assert.True(run.ExitCode == 0 && Encoding.UTF8.GetString(Bytes($"{directory}/Build.cs")).Contains($"    {attribute} readonly Solution Solution;", StringComparison.Ordinal), report.ToString());
+        }
+    }
+
     // ------------------------------------------------------------------ RollForward
 
     private const string Rolls = "    <!-- Run on a newer .NET where .NET 10 is not installed. -->\n    <RollForward>Major</RollForward>\n";

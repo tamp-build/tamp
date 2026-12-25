@@ -52,6 +52,8 @@
 #               field_invocation {attributes}    a delegate call on a field carrying one of these attributes
 #               file       {globs, names?}       a repository file (relative to the repo root). names = types that came with
 #                                                NUKE's packages: `--verify` gives an error on one to the file's marker
+#               parameters_key {}                a name in `.nuke/parameters.json` or a profile's file that no member of the source has.
+#                                                `keys` has what to say of NUKE's own settings, `marker` is for any other
 #               build_member {names}             a member the build class has from NukeBuild, by its bare name (or on `this`,
 #                                                `base`, a build class) in a build class or an interface; a call only when
 #                                                its arguments are lambdas. Not one the build declares
@@ -182,6 +184,7 @@ handlers:
   parameter-unbound: "A `[Parameter]` that Tamp doesn't bind gets a marker instead of a name: a member of an interface, a static one, a property without a setter, and what is private in a base class. ParameterBinder takes the instance fields (readonly and private ones too) and the properties with a setter that reflection finds on the build class."
   executes-order: "A target with several `Executes` whose bodies Tamp runs in another order than they are written gets one marker. Tamp runs plain code first, then async code, then the commands bodies return; NUKE runs them as written. Bodies added by a method of the build that takes a definition and returns one count where it is called. A body that is a tool call (`() => DotNetBuild(...)`) returns a command; one that is a block with tool calls as statements is code. Bodies in branches that exclude each other are not compared."
   produces-outside-root: "`Produces(RootDirectory.Parent / ...)`, `Produces(RootDirectory / \"..\" / ...)` and `Produces(Path.GetTempPath() ...)` get a marker: Tamp records outputs under the repository root only. A path the call itself doesn't show to be outside is left alone; Tamp warns about it when the target runs."
+  parameters-file: "A `[Parameter]` or `[Solution]` that `.nuke/parameters.json` or a profile's file has a value for gets a marker with the files and where the value goes. A plain `[Solution]` gets the path itself instead, where it is sure. That is the only value that is read from the files, otherwise only the names."
   parameter-name: "A `[Parameter]` whose command-line switch or environment variable Tamp derives differently than NUKE gets a marker with both names and the `Name` / `EnvironmentVariable` that keep NUKE's. One with the same names stays injection.parameter, applied. NUKE keeps known words whole (NuGet, GitHub, MSBuild, ...: `NuGetSource` -> `--nuget-source`); Tamp splits them (`--nu-get-source`)."
   component-target: "`.DependsOn<I>(x => x.Target)`, `.DependsOn(((I)this).Target)`, `.DependsOn((this as I).Target)`, `.DependsOn(From<I>().Target)` and `.DependsOn(i.Target)` with `i` declared as I in the same file -> `.DependsOn(nameof(I.Target))`, likewise Before / After / Triggers / TriggeredBy. Any other single argument is marked unless it is the name of a target the build declares (a local, parameter or field that holds one is not): Tamp reads the name off the argument as written. A call with several non-generic targets stays as written: Tamp finds those by their delegates, as NUKE does. In the generic form a single named argument loses its name, and a comment inside the lambda is kept. Applied when `I` is declared in the build or is an interface of `components.interfaces` that has the target (inherited ones included); for any other `I` the rewrite is made and marked. The bare `.Before<I>()`, arguments that aren't `x => x.Target`, several named arguments, a preprocessor directive among the arguments, and an `I` of components.unshipped are marked and left as written."
 
@@ -712,6 +715,27 @@ rules:
     match: { kind: file, globs: [build.sh, build.cmd, build.ps1, ".nuke/**"] }
     rewrite: { kind: handler, name: scaffold-bootstrap }
     marker: "Port any custom steps from NUKE's bootstrap scripts, then delete them and .nuke/."
+  - id: boilerplate.parameters-file
+    category: boilerplate
+    tier: manual
+    nuke: "a value in .nuke/parameters.json, or in a profile's file, for one of NUKE's own settings or for a component from a package"
+    tamp: null
+    match: { kind: parameters_key }
+    marker: "No [Parameter] of this name was found in the source. If a component from a package has it, set it on the build's member for that: in code (not if it is a secret), or with --{switch} or the environment variable {variable}. If nothing has it, it had no effect."
+    keys:
+      Target: "What NUKE runs when no target is named. The NUKE target graph in this report has it. Tamp runs the target with .Default()."
+      Skip: "NUKE left these targets out of every run. Pass --skip <target> for each, or --skip-deps where the list is empty."
+      Verbosity: "Pass --verbosity <level> in what starts the build."
+      Plan: "Pass --plan, which prints the order of the targets."
+      Help: "Pass --help."
+      Solution: "The solution, for a component such as IHazSolution. Write its path on the build's member: [Solution(\"<path>\")]."
+      NoLogo: "Dropped: Tamp prints no logo."
+      Continue: "Dropped: Tamp has no way to go on with a run that failed."
+      Partition: "Dropped: Tamp has no partitions."
+      Host: "NUKE didn't take this one from a file, so nothing is lost."
+      Root: "NUKE didn't take this one from a file, so nothing is lost."
+      Profile: "NUKE didn't take this one from a file, so nothing is lost."
+    note: "In the report only, against the file. `keys` are NUKE's own settings, run with 9.0.4. No value is shown: one can be a secret."
   - id: boilerplate.configuration-class
     category: boilerplate
     tier: assisted
@@ -946,6 +970,26 @@ rules:
     marker: "NUKE made a value of type {type} from text, and Tamp doesn't. The build works until a value is given, on the command line or in the environment, and then stops: \"No conversion from string to ..\"."
     note: "Left as written. NUKE converts with the type's TypeConverter, so also a class of the build's own that has one, and an array of anything it converts. `types` are .NET's (and AbsolutePath); a test compares them with ParameterBinder and with TypeDescriptor, for every type of .NET. Not marked: a type that NUKE couldn't convert either (List<T>, FileInfo, a class without a converter), and one whose source the tool doesn't read. It compiles, so --verify ties no compiler error to the marker."
     verify: [Tamp.ParameterAttribute, Tamp.ParameterBinder.Bind, Tamp.AbsolutePath.Create]
+  - id: injection.parameters-file
+    category: injection
+    tier: assisted
+    nuke: "[Parameter] readonly string Feed; with a value for Feed in .nuke/parameters.json or .nuke/parameters.<profile>.json"
+    tamp: "[Parameter] readonly string Feed = \"<the value>\"; or --feed / FEED in what starts the build"
+    match: { kind: attribute, names: [Parameter] }
+    rewrite: { kind: handler, name: parameters-file }
+    marker: "NUKE took a value for it from {files} when no switch or variable gave one. Tamp doesn't read that, so it has its default in code."
+    note: "Only on a parameter that a file has a value for. The marker goes on with the switch and the variable that Tamp reads. It names the file and never the value, which can be a secret. A [Secret] has this in its own marker (injection.secret)."
+    verify: [Tamp.ParameterAttribute, Tamp.ParameterBinder.Bind]
+  - id: injection.solution-file
+    category: injection
+    tier: assisted
+    nuke: "[Solution] readonly Solution Solution; with a path for Solution in .nuke/parameters.json"
+    tamp: "[Solution(\"<path>\")] readonly Solution Solution;"
+    match: { kind: attribute, names: [Solution] }
+    rewrite: { kind: handler, name: parameters-file }
+    marker: "NUKE took the solution from {files}. Tamp doesn't read that: it takes the first one in the root directory, or else the only one below it. If that is another one, write [Solution(\"<path>\")], with the path from the root directory."
+    note: "A plain [Solution] gets the path written in, with no marker, when the default file alone names a .sln or .slnx file under the root directory, the file is there, and Tamp's root directory is NUKE's. Otherwise the marker says why not. The member that components.haz-members generates for IHazSolution follows the same rule. Not on [Solution(\"<path>\")], which NUKE took before the file. `Solution` is the only value the tool reads from these files, because NUKE defines it as a path."
+    verify: [Tamp.SolutionAttribute]
   - id: injection.parameter-name
     category: injection
     tier: assisted
@@ -1641,7 +1685,6 @@ components:
           type: Solution
           declaration: "[Solution] public Solution Solution { get; private set; } = null!;"
           was: "the injected solution"
-          note: "If .nuke/parameters.json names the solution, pass that path: [Solution(\"<path>\")]."
     IHazConfiguration:
       to: IHazConfiguration
       members: [Configuration]
