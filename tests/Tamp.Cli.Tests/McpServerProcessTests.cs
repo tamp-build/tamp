@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Tamp.Tests;
 using Xunit;
 
 namespace Tamp.Cli.Tests;
@@ -11,8 +12,9 @@ public sealed class McpServerProcessTests : IDisposable
 {
     private const int SigInt = 2, SigTerm = 15;
 
-    // A build that is left to itself runs for 40 seconds. One that is stopped needs two for its cleanup target.
-    private static readonly TimeSpan Soon = TimeSpan.FromSeconds(25);
+    // A build that is left to itself runs for ten minutes, and with this a server that waits out the build's grace period
+    // takes as long. The tests wait for three (HangWatch.Guard), so an end that they see is one that was asked for.
+    private static readonly (string, string) LongGrace = ("TAMP_SHUTDOWN_TIMEOUT", "600");
 
     private readonly McpRepository _repository = new();
 
@@ -148,17 +150,18 @@ public sealed class McpServerProcessTests : IDisposable
     [UnixFact]
     public void A_Child_That_Has_Had_The_Groups_Signal_Is_Not_Interrupted_Again()
     {
-        Assert.Equal(128 + SigTerm, InterruptAfter(_ => { }));
-        Assert.Equal(0, InterruptAfter(witness => Assert.Equal(0, SysKill(witness, SigInt))));
+        Assert.Equal(128 + SigTerm, InterruptAfter(_ => { }, "600"));
+        Assert.Equal(0, InterruptAfter(witness => Assert.Equal(0, SysKill(witness, SigInt)), "3"));
 
-        static int InterruptAfter(Action<int> signalled)
+        static int InterruptAfter(Action<int> signalled, string seconds)
         {
             using var signals = new ChildSignals(once: true);
-            using var child = System.Diagnostics.Process.Start("/bin/sleep", "3");
+            var watch = new HangWatch();
+            using var child = System.Diagnostics.Process.Start("/bin/sleep", seconds);
             signals.Attach(child);
             signalled(signals.WitnessId!.Value);
             signals.Interrupt();
-            Assert.True(child.WaitForExit(TimeSpan.FromMinutes(1)));
+            if (!child.WaitForExit(HangWatch.Guard)) Assert.Fail($"It did not end.{Environment.NewLine}{watch.Report(child.Id)}");
             signals.Detach();
             return child.ExitCode;
         }
@@ -171,7 +174,7 @@ public sealed class McpServerProcessTests : IDisposable
     [LinuxFact("setsid")]
     public void Ctrl_C_For_The_Whole_Group_Interrupts_The_Build_Once()
     {
-        using var server = _repository.ServeInOwnGroup();
+        using var server = _repository.ServeInOwnGroup(LongGrace);
         Run(server);
         server.SignalGroup(SigInt);
         server.Disconnect();
@@ -185,9 +188,9 @@ public sealed class McpServerProcessTests : IDisposable
         using var server = _repository.Serve(("TAMP_SHUTDOWN_TIMEOUT", "1"));
         Run(server, "Stubborn");
         server.Disconnect();
-        var took = server.WaitForEnd();
+        server.WaitForEnd();
         Assert.True(_repository.BuildIsGone(), $"The build is still running: {server.Report}");
-        Assert.True(took < Soon, $"The server took {took} to end: {server.Report}");
+        Assert.False(_repository.Left("ran-to-its-end"), $"The build was left to run: {server.Report}");
     }
 
     /// <summary>The client cancels the request, and the server is there for the next one.</summary>
@@ -211,7 +214,7 @@ public sealed class McpServerProcessTests : IDisposable
 
     private McpServerProcess Running()
     {
-        var server = _repository.Serve();
+        var server = _repository.Serve(LongGrace);
         Run(server);
         return server;
     }
@@ -226,10 +229,9 @@ public sealed class McpServerProcessTests : IDisposable
 
     private void AssertStoppedWithCleanup(McpServerProcess server)
     {
-        var took = server.WaitForEnd();
+        server.WaitForEnd();
         Assert.True(_repository.BuildIsGone(), $"The build is still running: {server.Report}");
         Assert.True(_repository.Left("cleaned-up"), $"The build did not clean up: {server.Report}");
         Assert.False(_repository.Left("ran-to-its-end"), $"The build was left to run: {server.Report}");
-        Assert.True(took < Soon, $"The server took {took} to end: {server.Report}");
     }
 }

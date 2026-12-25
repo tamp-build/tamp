@@ -67,7 +67,7 @@ public sealed class McpRepository : IDisposable
                 Target Hang => _ => _.Executes(async ct =>
                 {
                     Leave("running", Environment.ProcessId.ToString());
-                    await Task.Delay(TimeSpan.FromSeconds(40), ct);
+                    await Task.Delay(TimeSpan.FromMinutes(10), ct); // longer than a test waits: it is stopped, or the test fails
                     Leave("ran-to-its-end");
                 });
 
@@ -90,7 +90,7 @@ public sealed class McpRepository : IDisposable
                 Target Stubborn => _ => _.Executes(() =>
                 {
                     Leave("running", Environment.ProcessId.ToString());
-                    Thread.Sleep(TimeSpan.FromMinutes(3));
+                    Thread.Sleep(TimeSpan.FromMinutes(10));
                     Leave("ran-to-its-end");
                 });
             }
@@ -102,13 +102,13 @@ public sealed class McpRepository : IDisposable
     /// <summary>The process id the build left; -1 when there is none.</summary>
     public int BuildPid => Left("running") ? int.Parse(File.ReadAllText(_root.File("running")), System.Globalization.CultureInfo.InvariantCulture) : -1;
 
-    /// <summary>Whether the build's process is gone, after a moment for it to be.</summary>
+    /// <summary>Whether the build's process is gone, after some time for it to be. Left to itself, it runs for longer than that.</summary>
     public bool BuildIsGone()
     {
         try
         {
             using var build = Process.GetProcessById(BuildPid);
-            return build.WaitForExit(TimeSpan.FromSeconds(5));
+            return build.WaitForExit(HangWatch.Guard);
         }
         catch (ArgumentException) { return true; }
     }
@@ -123,7 +123,7 @@ public sealed class McpRepository : IDisposable
     internal McpServerProcess ServeInSubdirectory() => new(Directory.CreateDirectory(_root.File("src")).FullName, []);
 
     /// <summary>The server in a session, and so a process group, of its own; its pid is the group's id.</summary>
-    internal McpServerProcess ServeInOwnGroup() => new(_root.Path, [], "/usr/bin/setsid");
+    internal McpServerProcess ServeInOwnGroup(params (string Name, string Value)[] environment) => new(_root.Path, environment, "/usr/bin/setsid");
 
     public void Dispose() => _root.Dispose();
 }
@@ -131,10 +131,10 @@ public sealed class McpRepository : IDisposable
 /// <summary>The real <c>tamp mcp</c> in a process of its own, with a client's end of its pipes.</summary>
 internal sealed class McpServerProcess : IDisposable
 {
-    private static readonly TimeSpan Limit = TimeSpan.FromMinutes(3);
+    private static readonly TimeSpan Limit = HangWatch.Guard;
 
     private readonly Process _process;
-    private readonly Stopwatch _clock = Stopwatch.StartNew();
+    private readonly HangWatch _watch = new();
     private readonly BlockingCollection<JsonNode> _messages = [];
     private readonly StringBuilder _stdout = new(), _stderr = new();
     private readonly Thread[] _readers;
@@ -192,9 +192,12 @@ internal sealed class McpServerProcess : IDisposable
             string stdout, stderr;
             lock (_stdout) stdout = _stdout.ToString();
             lock (_stderr) stderr = _stderr.ToString();
-            return ProcessReport.Of(_process.HasExited ? _process.ExitCode : null, stdout, stderr, _clock.Elapsed);
+            return ProcessReport.Of(_process.HasExited ? _process.ExitCode : null, stdout, stderr, _watch.Elapsed);
         }
     }
+
+    /// <summary>The same with the processes that are running, for when it took too long.</summary>
+    private string HangReport => $"{Report}{Environment.NewLine}{_watch.Report(Pid)}";
 
     /// <summary>Send a tool call; its id.</summary>
     public int Call(string tool, params (string Name, string Value)[] arguments)
@@ -232,7 +235,7 @@ internal sealed class McpServerProcess : IDisposable
             }
             else if (_process.HasExited) break;
         }
-        Assert.Fail($"No answer to request {id}: {Report}");
+        Assert.Fail($"No answer to request {id}: {HangReport}");
         return null!;
     }
 
@@ -250,17 +253,14 @@ internal sealed class McpServerProcess : IDisposable
         while (!done())
         {
             if (before is { } call) Assert.False(_messages.Any(m => (int?)m["id"] == call), $"Answered and not {what}: {Report}");
-            Assert.True(waited.Elapsed < Limit, $"Not {what}: {Report}");
+            if (waited.Elapsed >= Limit) Assert.Fail($"Not {what}: {HangReport}");
             Thread.Sleep(20);
         }
     }
 
-    /// <summary>Wait for the server to end; how long that took.</summary>
-    public TimeSpan WaitForEnd()
+    public void WaitForEnd()
     {
-        var waited = Stopwatch.StartNew();
-        Assert.True(_process.WaitForExit(Limit), $"The server did not end: {Report}");
-        return waited.Elapsed;
+        if (!_process.WaitForExit(Limit)) Assert.Fail($"The server did not end: {HangReport}");
     }
 
     private int Request(string method, JsonObject parameters)

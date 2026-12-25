@@ -106,7 +106,7 @@ public sealed class BuildStartTests : IDisposable
             .Replace("<OutputType>", "<TreatWarningsAsErrors>true</TreatWarningsAsErrors>\n    <OutputType>", StringComparison.Ordinal));
         Write("repo/build/Build.cs", "class Build : NukeBuild\n{\n    public static int Main() => Execute<Build>(x => x.A);\n    AbsolutePath Out => RootDirectory / \"out\";\n    Target A => _ => _.Executes(() => { });\n}\n");
 
-        var exit = Program.Run(["nuke", "--root", _root, "--allow-dirty", "--tamp-version", "1.0.0", "--verify"], new DotnetBuildCompiler(Directory.CreateDirectory(Path.Combine(_temp, "scratch")).FullName));
+        var exit = Program.Run(["nuke", "--root", _root, "--allow-dirty", "--tamp-version", "1.0.0", "--verify"], new DotnetBuildCompiler(Directory.CreateDirectory(Path.Combine(_temp, "scratch")).FullName, RunReport.RunToItsEnd));
 
         var verify = VerifyReport.Read(File.ReadAllText(Path.Combine(_root, "tamp-migration.json")))!;
         Assert.True(verify.Status == VerifyStatus.Clean, Describe(verify));
@@ -138,7 +138,7 @@ public sealed class BuildStartTests : IDisposable
             .Replace("<OutputType>", "<TreatWarningsAsErrors>true</TreatWarningsAsErrors>\n    <OutputType>", StringComparison.Ordinal));
         Write("repo/build/Build.cs", "using Nuke.Common;\n\nclass Build : NukeBuild\n{\n    public static int Main() => Execute<Build>(x => x.A);\n    Target A => _ => _.Executes(() => { });\n}\n");
 
-        var exit = Program.Run(["nuke", "--root", _root, "--allow-dirty", "--tamp-version", "1.0.0", "--verify"], new DotnetBuildCompiler(Directory.CreateDirectory(Path.Combine(_temp, "scratch")).FullName));
+        var exit = Program.Run(["nuke", "--root", _root, "--allow-dirty", "--tamp-version", "1.0.0", "--verify"], new DotnetBuildCompiler(Directory.CreateDirectory(Path.Combine(_temp, "scratch")).FullName, RunReport.RunToItsEnd));
 
         var verify = VerifyReport.Read(File.ReadAllText(Path.Combine(_root, "tamp-migration.json")))!;
         Assert.True(verify.Status == VerifyStatus.Clean, Describe(verify));
@@ -155,7 +155,9 @@ public sealed class BuildStartTests : IDisposable
         var starter = new BuildStarter((dotnet, arguments, directory, limit) =>
         {
             calls.Add(arguments);
-            return DotnetBuildCompiler.Run(dotnet, arguments, directory, arguments[0] == "run" ? TimeSpan.FromSeconds(15) : limit);
+            return arguments[0] == "run"
+                ? DotnetBuildCompiler.Run(dotnet, arguments, directory, TimeSpan.FromSeconds(15))
+                : RunReport.RunToItsEnd(dotnet, arguments, directory, limit);
         });
 
         var start = starter.Start(_root, Path.Combine(_root, "build", "_build.csproj"), TimeSpan.FromMinutes(10));
@@ -216,7 +218,7 @@ public sealed class BuildStartTests : IDisposable
             Write("repo/build/_build.csproj", Project().Replace("</ItemGroup>", "<ProjectReference Include=\"../Nuke.Common/Nuke.Common.csproj\" /></ItemGroup>", StringComparison.Ordinal));
         }
 
-        var start = new BuildStarter(DotnetBuildCompiler.Run).Start(_root, Path.Combine(_root, "build", "_build.csproj"), TimeSpan.FromMinutes(10));
+        var start = new BuildStarter(RunReport.RunToItsEnd).Start(_root, Path.Combine(_root, "build", "_build.csproj"), TimeSpan.FromMinutes(10));
 
         Assert.Equal(StartOutcome.NotVerified, start.Outcome);
         Assert.Contains(reason, start.Reason, StringComparison.Ordinal);
@@ -224,7 +226,7 @@ public sealed class BuildStartTests : IDisposable
         Assert.Equal(MigrateExitCodes.NotVerified, VerifyReport.Compiled("build/_build.csproj", []).With(start).ExitCode);
     }
 
-    private int Verify() => Program.Run(["nuke", "--root", _root, "--dry-run", "--verify"], new DotnetBuildCompiler(Directory.CreateDirectory(Path.Combine(_temp, "scratch")).FullName));
+    private int Verify() => Program.Run(["nuke", "--root", _root, "--dry-run", "--verify"], new DotnetBuildCompiler(Directory.CreateDirectory(Path.Combine(_temp, "scratch")).FullName, RunReport.RunToItsEnd));
 
     private static string Describe(VerifyReport verify) =>
         string.Join("\n", verify.BuildErrors.Concat(verify.Diagnostics.Select(d => $"{d.Id}: {d.Message}")).Append($"{verify.Status}: {verify.Start?.Why}"));

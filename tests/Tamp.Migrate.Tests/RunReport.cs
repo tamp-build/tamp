@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Globalization;
 using Tamp.Migrate.Verify;
+using Tamp.Tests;
+using Xunit;
 
 namespace Tamp.Migrate.Tests;
 
@@ -18,7 +20,7 @@ internal sealed class RunReport
     public DotnetBuildCompiler.Finished Add(Func<DotnetBuildCompiler.Finished> run, string what)
     {
         var clock = Stopwatch.StartNew();
-        var finished = run();
+        var (finished, hang) = HangWatch.During(run);
         ThreadPool.GetMinThreads(out var min, out _);
         ThreadPool.GetMaxThreads(out var max, out _);
         _runs.Add(string.Create(CultureInfo.InvariantCulture, $"""
@@ -29,8 +31,20 @@ internal sealed class RunReport
             {finished.StandardOutput}
             --- stderr
             {finished.StandardError}
-            ---
+            {hang ?? "---"}
             """));
+        return finished;
+    }
+
+    /// <summary>
+    /// <see cref="DotnetBuildCompiler.Run(string, IReadOnlyList{string}, string, TimeSpan)"/> for a test that keeps no report:
+    /// a run that is stopped at its limit fails the test, with what was running (#341).
+    /// </summary>
+    public static DotnetBuildCompiler.Finished RunToItsEnd(string executable, IReadOnlyList<string> arguments, string directory, TimeSpan limit)
+    {
+        var report = new RunReport();
+        var finished = report.Run(executable, arguments, directory, limit);
+        if (finished.TimedOut) Assert.Fail($"It did not end: {report}");
         return finished;
     }
 

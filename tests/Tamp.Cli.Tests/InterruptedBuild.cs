@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
+using Tamp.Tests;
 using Xunit;
 
 namespace Tamp.Cli.Tests;
@@ -15,7 +16,7 @@ public sealed class InterruptedBuild : IDisposable
     /// <summary>The exit code of the build's own Ctrl+Break handler (Tamp has none), a while after the event.</summary>
     public const int OwnCodeForCtrlBreak = 79;
 
-    private static readonly TimeSpan Limit = TimeSpan.FromMinutes(3);
+    private static readonly TimeSpan Limit = HangWatch.Guard;
     private readonly string _root = Directory.CreateTempSubdirectory("tamp-interrupt-").FullName;
 
     public InterruptedBuild()
@@ -65,14 +66,14 @@ public sealed class InterruptedBuild : IDisposable
                 {
                     Console.Error.WriteLine("RUNNING."); // with --reporter json, a target has no standard output
                     if (Environment.GetEnvironmentVariable("RAISE") is { } control) GenerateConsoleCtrlEvent(uint.Parse(control), 0);
-                    await Task.Delay(TimeSpan.FromSeconds(40), ct);
+                    await Task.Delay(TimeSpan.FromMinutes(10), ct); // longer than a test waits: only an interrupt ends it
                 });
 
                 Target Cleanup => _ => _.DependsOn(nameof(Hang)).AssuredAfterFailure().Executes(async ct =>
                 {
                     Console.Error.WriteLine("CLEANUP STARTS.");
                     // Long enough that a process that does not wait for the build is gone well before the end of it.
-                    await Task.Delay(TimeSpan.FromSeconds(Environment.GetEnvironmentVariable("LONG_CLEANUP") is null ? 2 : 120), ct);
+                    await Task.Delay(TimeSpan.FromSeconds(Environment.GetEnvironmentVariable("LONG_CLEANUP") is null ? 2 : 600), ct);
                     Console.Error.WriteLine("CLEANUP DONE.");
                 });
 
@@ -157,7 +158,7 @@ public sealed class InterruptedBuild : IDisposable
     {
         private readonly Process _process;
         private readonly StringBuilder _output = new(); // both streams, a line at a time as they come
-        private readonly Stopwatch _clock = Stopwatch.StartNew();
+        private readonly HangWatch _watch = new();
         private readonly Thread[] _readers;
 
         public Run(ProcessStartInfo start)
@@ -173,7 +174,10 @@ public sealed class InterruptedBuild : IDisposable
         public string Output { get { lock (_output) return _output.ToString(); } }
 
         /// <summary>What a failed assertion prints.</summary>
-        public string Report => ProcessReport.Of(_process.HasExited ? _process.ExitCode : null, Output, "(with stdout)", _clock.Elapsed);
+        public string Report => ProcessReport.Of(_process.HasExited ? _process.ExitCode : null, Output, "(with stdout)", _watch.Elapsed);
+
+        /// <summary>The same with the processes that are running, for when it took too long.</summary>
+        private string HangReport => $"{Report}{Environment.NewLine}{_watch.Report(Pid)}";
 
         private Thread Read(StreamReader from)
         {
@@ -200,7 +204,7 @@ public sealed class InterruptedBuild : IDisposable
             while (!done())
             {
                 Assert.False(_process.HasExited, $"It ended and did not {what}: {Report}");
-                Assert.True(waited.Elapsed < Limit, $"It did not {what}: {Report}");
+                if (waited.Elapsed >= Limit) Assert.Fail($"It did not {what}: {HangReport}");
                 Thread.Sleep(20);
             }
         }
@@ -218,8 +222,8 @@ public sealed class InterruptedBuild : IDisposable
         /// <summary>Wait for the process and the end of its output; its exit code.</summary>
         public int WaitForEnd()
         {
-            if (!_process.WaitForExit(Limit)) Assert.Fail($"It did not end: {Report}{Environment.NewLine}{ProcessReport.Tree(Pid)}");
-            Assert.True(_readers.All(r => r.Join(Limit)), $"It ended and its output did not: {Report}");
+            if (!_process.WaitForExit(Limit)) Assert.Fail($"It did not end: {HangReport}");
+            if (!_readers.All(r => r.Join(Limit))) Assert.Fail($"It ended and its output did not: {HangReport}");
             return _process.ExitCode;
         }
 
