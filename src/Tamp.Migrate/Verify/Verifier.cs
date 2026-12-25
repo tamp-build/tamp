@@ -87,6 +87,8 @@ internal static class Verifier
             if (r.Handler == "configuration-class") set.Add("Configuration");
             if (r.MatchKind == "outside_file") set.UnionWith(mapping.NamesOfNuke);
             if (r.MatchKind == "own_attribute") return new RuleScope([], NamesOnly: true) { Inherited = r.Members, Extensions = r.Extensions.Count > 0 ? r.Extensions : null, Bases = r.Names.Select(n => n[(n.LastIndexOf('.') + 1)..]).ToHashSet(StringComparer.Ordinal), ConvertsTo = r.ConvertsTo };
+            if (r.MatchKind == "package_name") return new RuleScope([], NamesOnly: true);
+            if (r.MatchKind == "ambiguous_type") return new RuleScope([], NamesOnly: true) { Ambiguous = true };
             if (r.MatchKind == "tool_call") return new RuleScope([], NamesOnly: true) { ToolCalls = true };
             return new RuleScope(set, NamesOnly: r.MatchKind is "nuke_name" or "nuke_tool" or "build_member") { OnSettings = r.MatchKind == "nuke_name" ? settings : null };
         }, StringComparer.Ordinal);

@@ -151,6 +151,8 @@ internal sealed partial class FileMigration
         AnalyseComponents();
         ExtendedAttributes();
         ToolCalls();
+        PackageNames();
+        AmbiguousTypes();
         UnmappedNames();
         DropSuperseded();
         CommentsOfCutAttributes(); // last: it looks at what the other edits of the member left
@@ -790,8 +792,12 @@ internal sealed partial class FileMigration
             || named.DeclaringSyntaxReferences.All(r => _build.Outside.Contains(r.SyntaxTree))) return;
         if (member.FirstAncestorOrSelf<ClassDeclarationSyntax>() is { } cls && SymbolEqualityComparer.Default.Equals(Typed.GetDeclaredSymbol(cls), named)) return;
         var rule = _mapping.Rules.First(r => r.Handler == "configuration-class");
-        Mark(member, rule.Id, Outcome.Assisted, rule.Marker!);
+        Mark(member, rule.Id, Outcome.Assisted, TampsConfiguration(rule));
     }
+
+    // The source of a project that the build references isn't read. An Enumeration in one can be what the class extended.
+    private string TampsConfiguration(MappingRule rule) => rule.Marker + (_build.References.AnyProject
+        ? " If Enumeration came from a project that this build references, it was not NUKE's: put your Configuration class back." : "");
 
     // ---------------------------------------------------------------- handlers
 
@@ -813,7 +819,7 @@ internal sealed partial class FileMigration
         }
         // Removed, so the marker goes on the members typed Configuration (ConfigurationMember), not on the class.
         Edit(cls, _ => null);
-        Site(cls, rule, Outcome.Assisted, rule.Marker);
+        Site(cls, rule, Outcome.Assisted, TampsConfiguration(rule));
     }
 
     /// <summary>True when the migration removed every member of a file that had some (delete the file).</summary>
@@ -1198,7 +1204,7 @@ internal sealed partial class FileMigration
     }
 
     private bool InBuild(MappingRule rule) =>
-        rule.BuildNames.Count == 0 || rule.BuildNames.Any(_build.Identifiers.Contains);
+        (rule.BuildNames.Count == 0 || rule.BuildNames.Any(_build.Identifiers.Contains)) && (rule.Package is null || !_build.References.Has(rule.Package));
 
     public void Site(SyntaxNode node, MappingRule rule, Outcome outcome, string? marker) => Site(node, rule.Id, outcome, marker);
 

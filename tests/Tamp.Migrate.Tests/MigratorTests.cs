@@ -263,7 +263,7 @@ public sealed partial class MigratorTests
         var marked = Mapping.Rules
             .Where(r => r.Tier != Tier.Auto && r.MatchKind is not ("using" or "file" or "component_member")
                 && r.Handler is not ("configuration-class" or "component-bodies" or "component-contracts" or "secret-field" or "parameter-name" or "parameter-unbound" or "executes-order" or "produces-outside-root")
-                && r.Id is not ("components.unshipped" or "boilerplate.for-each" or "boilerplate.unmapped-name" or "boilerplate.unmapped-tool" or "boilerplate.inactive-code" or "boilerplate.outside-file" or "injection.own-attribute" or "boilerplate.own-ci-generator" or "boilerplate.own-build-attribute" or "boilerplate.own-tool" or "boilerplate.own-enumeration" or "injection.tool-call")) // markers that say more than the rule's text, or depend on more than the name: MigratorTests.Advice and .Bodies, ComponentsTests.Unmapped, .OwnAttributes, .OwnGenerators, .OwnTools and .OwnToolParts, LinkedFileTests
+                && r.Id is not ("components.unshipped" or "boilerplate.for-each" or "boilerplate.unmapped-name" or "boilerplate.unmapped-tool" or "boilerplate.inactive-code" or "boilerplate.outside-file" or "injection.own-attribute" or "boilerplate.own-ci-generator" or "boilerplate.own-build-attribute" or "boilerplate.own-tool" or "boilerplate.own-enumeration" or "injection.tool-call" or "logging.serilog-names" or "logging.serilog-logger" or "boilerplate.own-configuration")) // markers that say more than the rule's text, or depend on more than the name: MigratorTests.Advice and .Bodies, ComponentsTests.Unmapped, .OwnAttributes, .OwnGenerators, .OwnTools, .OwnToolParts and .Serilog, LinkedFileTests, ProjectUsingsTests
             .Select(r => r.Id);
         Assert.Empty(marked.Except(covered));
     }
@@ -408,7 +408,7 @@ public sealed partial class MigratorTests
         var result = new NukeMigrator(Mapping).Migrate([new SourceFile("build/Build.cs", build), new SourceFile("build/C.cs", configuration), new SourceFile("build/E.cs", other)]);
 
         Assert.Empty(result.Deleted);
-        Assert.Contains(UsesConfiguration, result.Files[0].Text, StringComparison.Ordinal);
+        Assert.Contains(UsesConfiguration, string.Join("\n", result.Files[0].Text.Split('\n').Where(l => !l.Contains("TAMP-MIGRATE(boilerplate.own-configuration)", StringComparison.Ordinal))), StringComparison.Ordinal);
         Assert.Contains(configuration[configuration.IndexOf("public class", StringComparison.Ordinal)..], result.Files[1].Text, StringComparison.Ordinal);
         Assert.Equal(other, result.Files[2].Text);
         Assert.DoesNotContain(result.Report.Sites, s => s.RuleId is "boilerplate.configuration-class" or "boilerplate.own-enumeration");

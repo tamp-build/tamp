@@ -25,6 +25,13 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
 
   - `--verify` could still exit with `0`: a build that only printed the value, or passed it on, compiled with Tamp's `Configuration` and gave another text. **If you migrated such a build with an earlier version**, put the class back.
   - Such a class now stays as it is, with everything that uses it. Where Tamp needs its own type, as in `SetConfiguration(Configuration.Debug)`, the compiler says so: write `Tamp.Configuration.Debug`.
+  - Where the build project references another project, the marker for the replaced class now says to put it back if its `Enumeration` came from there.
+  - A `Configuration` of the build's own that is imported from a namespace is ambiguous with Tamp's. That error now has a marker (`boilerplate.own-configuration`).
+
+- **`tamp migrate nuke` says when a build's Serilog output is lost, and marks the rest of Serilog's names** ([#363](https://github.com/tamp-build/tamp/issues/363)).
+
+  - NUKE set Serilog's `Log.Logger`; Tamp doesn't. A build with a reference to Serilog of its own compiled, `--verify` exited with `0`, and nothing it logged was printed. Such a build now has one marker on its class (`logging.serilog-logger`), in place of one at each call. **If you migrated such a build with an earlier version**, add `Log.Logger = new LoggerConfiguration().WriteTo.Console().CreateLogger();` to its constructor, and a reference to `Serilog.Sinks.Console`.
+  - In a build without such a reference, only calls such as `Log.Information("...")` were marked. `Log.Write`, `Log.Logger`, `ILogger`, `LogEventLevel` and Serilog's other names were left as errors with no marker, and `--verify` exited with `4`. They now have one (`logging.serilog-names`).
 
 - **`tamp mcp` on Windows: a build that is stopped gets its whole grace period on a busy machine too** ([#358](https://github.com/tamp-build/tamp/issues/358)). When a `run_target` was cancelled, or the client went away, `tamp mcp` had 5 seconds to send Ctrl+C to the build, through a second process. If that process took longer to start, the build was killed at once and its cleanup targets did not run.
 

@@ -103,7 +103,8 @@ public sealed class NukeMigrator
         ("file", null or "handler", _) => true,
         ("own_attribute", "handler", "own-attribute") => r.MarkerAtUse is not null,
         ("own_attribute", null, _) => r.MarkerAtUse is not null,
-        ("tool_call" or "build_member" or "nuke_name" or "nuke_tool" or "inactive_code" or "outside_file", null, _) => true,
+        ("package_name" or "package_logger", null, _) => r.Package is not null,
+        ("ambiguous_type" or "tool_call" or "build_member" or "nuke_name" or "nuke_tool" or "inactive_code" or "outside_file", null, _) => true,
         _ => false,
     };
 
@@ -118,11 +119,12 @@ public sealed class NukeMigrator
         var unread = new List<UnreadFile>();
         var usingsFiles = ProjectUsings.Files(_options.BuildDirectory, repositoryFiles, readFile, unread, LinkedOut);
         var outside = trees.Where((_, i) => LinkedOut?.Invoke(files[i].Path) == true).ToHashSet();
-        var build = BuildIndex.Create(_mapping, trees, ProjectUsings.Read(usingsFiles), outside, NukeMajor(projects));
+        var references = ProjectUsings.References(usingsFiles);
+        var build = BuildIndex.Create(_mapping, trees, ProjectUsings.Read(usingsFiles), outside, NukeMajor(projects), references);
         if (build.OwnAttributes.Inline(_mapping, trees) is { } written) // no file outside is among what changed
         {
             trees = written.Trees;
-            build = BuildIndex.Create(_mapping, trees, ProjectUsings.Read(usingsFiles), outside, NukeMajor(projects));
+            build = BuildIndex.Create(_mapping, trees, ProjectUsings.Read(usingsFiles), outside, NukeMajor(projects), references);
             build.WrittenOut = written.Classes;
         }
         var outsideSites = outside.ToDictionary(t => t, _ => new List<MigrationSite>());
@@ -130,6 +132,7 @@ public sealed class NukeMigrator
 
         foreach (var m in migrations) m.Analyse();
         EntryPoint(migrations, build);
+        UnsetLogger(migrations, build);
 
         var output = new List<SourceFile>();
         var deleted = new List<string>();
@@ -164,7 +167,7 @@ public sealed class NukeMigrator
             var scaffolder = new BuildScaffolder(_mapping, _options, repositoryFiles.Select(f => f.Replace('\\', '/')).ToList(), readFile ?? (_ => null), LinkedOut, left);
             // Finished in code: a migrated build with no marker left, whether found again or carried over.
             var usings = new ProjectUsings(_mapping, _options, build, build.BodiesNeeded ? migrations[0].BodiesNamespace : null,
-                serilog: !build.Migrated && !ProjectUsings.ReferencesSerilog(usingsFiles));
+                serilog: !build.Migrated && !references.Has("Serilog"));
             scaffolder.Run(migrations.SelectMany(m => m.Packages).ToHashSet(StringComparer.Ordinal), usings, usingsFiles,
                 finished: build.Migrated && carried.Count == 0 && left.Count == 0 && !sites.Any(s => s.Marker is not null));
             warnings.AddRange(scaffolder.Warnings);
@@ -278,6 +281,24 @@ public sealed class NukeMigrator
             var line = trivia.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
             if (rule is not null) sites.Add(new MigrationSite(path, line, rule.Id, Outcome.Manual, rule.Marker));
             warnings.Add($"{path}:{line}: this #if branch isn't active, so what it has of NUKE's was neither converted nor marked. Migrate it by hand.");
+        }
+    }
+
+    // A build with a reference to Serilog of its own compiles as it is. But NUKE set `Log.Logger`; where nothing in the build does,
+    // what it logs goes nowhere. One marker for the build, on its class.
+    private void UnsetLogger(List<FileMigration> migrations, BuildIndex build)
+    {
+        if (build.Migrated) return;
+        foreach (var rule in _mapping.Rules.Where(r => r.MatchKind == "package_logger" && build.References.Has(r.Package!)))
+        {
+            var (logger, sink) = (rule.Names[0], "Serilog.Sinks.Console");
+            if (_mapping.Rules.FirstOrDefault(r => r.MatchKind == "package_name" && r.Package == rule.Package) is not { } names
+                || !migrations.Exists(m => m.UsesLogger(names, logger)) || migrations.Exists(m => m.SetsLogger(names, logger))) continue;
+            var classes = migrations.Where(m => !build.Outside.Contains(m.Tree)).SelectMany(m => m.Tree.GetRoot().DescendantNodes().OfType<ClassDeclarationSyntax>(), (m, cls) => (File: m, Class: cls)).ToList();
+            static bool HasMain(ClassDeclarationSyntax cls) => cls.Members.OfType<MethodDeclarationSyntax>().Any(m => m.Identifier.Text == "Main" && m.Modifiers.Any(SyntaxKind.StaticKeyword));
+            var at = classes.Where(c => build.IsBuildClass(c.Class.Identifier.Text)).OrderByDescending(c => HasMain(c.Class)).ThenByDescending(c => c.Class.BaseList is not null)
+                .Concat(classes.OrderByDescending(c => HasMain(c.Class))).FirstOrDefault();
+            at.File?.Mark(at.Class, rule, Outcome.Assisted, rule.Marker + (build.References.Packages.Contains(sink) ? "" : $" WriteTo.Console is in the package {sink}: reference that too."));
         }
     }
 
@@ -458,6 +479,9 @@ internal sealed class BuildIndex
     /// <summary>Those of them that are migrated, each for itself.</summary>
     public required IReadOnlySet<SyntaxTree> OutsideMigrated { get; init; }
 
+    /// <summary>What the build project references.</summary>
+    public required ProjectReferences References { get; init; }
+
     /// <summary>The major version of NUKE the build references; null when it can't be read, or is gone.</summary>
     public required int? NukeMajor { get; init; }
 
@@ -553,7 +577,7 @@ internal sealed class BuildIndex
     private static bool In(NameSyntax name, string ns) =>
         Syntax.WithoutGlobal(name.ToString()) is var text && (text == ns || text.StartsWith(ns + ".", StringComparison.Ordinal));
 
-    public static BuildIndex Create(MigrationMapping mapping, IEnumerable<SyntaxTree> trees, IReadOnlyList<GlobalUsing> projectUsings, IReadOnlySet<SyntaxTree>? outside = null, int? nukeMajor = null)
+    public static BuildIndex Create(MigrationMapping mapping, IEnumerable<SyntaxTree> trees, IReadOnlyList<GlobalUsing> projectUsings, IReadOnlySet<SyntaxTree>? outside = null, int? nukeMajor = null, ProjectReferences? references = null)
     {
         trees = trees.ToList();
         outside ??= new HashSet<SyntaxTree>();
@@ -615,7 +639,7 @@ internal sealed class BuildIndex
             ToolFields = fields,
             Components = ComponentIndex.Create(mapping, trees, projectUsings),
             Migrated = !trees.Any(t => !outside.Contains(t) && NamesNuke(t.GetRoot(), mapping)) && trees.Any(t => !outside.Contains(t) && NamesTamp(t.GetRoot(), namespaces)),
-            Outside = outside, NukeMajor = nukeMajor,
+            Outside = outside, NukeMajor = nukeMajor, References = references ?? ProjectReferences.None,
             OutsideMigrated = outside.Where(t => !NamesNuke(t.GetRoot(), mapping) && NamesTamp(t.GetRoot(), namespaces)).ToHashSet(),
             Declarations = CSharpCompilation.Create("Declarations", trees, options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary)),
             Methods = methods, DeclaredNamespaces = namespaces, FirstBases = firstBases, DeclaresTarget = withTarget, DeclaredAttributes = attributes, BaseNames = baseNames,

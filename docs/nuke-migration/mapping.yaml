@@ -70,8 +70,19 @@
 #                                                are then those that do (`string s = Level.High`, `$"{level}"`), not each mention
 #               tool_call  {}                    a call of a value declared as NUKE's delegate `Tool` (`Acme("push")`) that no
 #                                                field_invocation rule is for
+#               package_name {package, names, members}
+#                                                a type (names) of a package that came with NUKE's, by its full name or by its own
+#                                                where the namespace is imported, or a static member (members) by `using static`.
+#                                                The marker is for those names, and `--verify` gives it no other error
+#               package_logger {package, names}  the static class (names) the package logs through, in a build that references the
+#                                                package itself, uses the class, and never sets its `Logger`
+#               ambiguous_type {names}           a type of the build's own with the name of one of Tamp's, used where its namespace
+#                                                and Tamp's are both imported. {type} in the marker is its full name
 #               outside_file {}                  a file of the build that a link leads out of the build directory
 #               inactive_code {}                 an #if branch that isn't compiled and has a name the mapping knows
+#             any kind may add `package: Name`: what the rule matches came with NUKE's packages, so the rule is not for a build
+#             that references that package, or one named after it (`Name.X`), itself: in the build project or an MSBuild file it
+#             takes in, whatever the condition.
 #             any kind may add `build_names: [Identifier, ...]`: the rule applies only in a build whose files write
 #             one of these identifiers somewhere. For a rule that goes by a common member name (`x.Tags`), which
 #             sees the receiver's type only if the build or .NET declares it: it stays out of builds that never name
@@ -869,6 +880,14 @@ rules:
     marker: "It extends NUKE's Enumeration, which Tamp doesn't have. If it is a [Parameter] or is only compared, make it an enum: on the command line a value is given by its name, as it was with NUKE. If its Value is what a program is passed, make it a static class of `public const string` fields. What it has of [TypeConverter], operators and Value goes."
     marker_at_use: "Used as text here, which with NUKE was its Value. An enum gives the name of the member instead, which can be another text: check it, or get the text from a switch."
     note: "The nuke :setup template's Configuration (only Debug and Release) is not here: boilerplate.configuration-class puts Tamp's in its place."
+  - id: boilerplate.own-configuration
+    category: boilerplate
+    tier: manual
+    nuke: "using Acme; Configuration.Debug, where the build declares Acme.Configuration"
+    tamp: "Acme.Configuration.Debug, or using Configuration = Acme.Configuration;"
+    match: { kind: ambiguous_type, names: [Configuration] }
+    marker: "The build's own {type}. Tamp has a Configuration too, and both are imported here, so the name alone doesn't compile. Write {type}, or add `using Configuration = {type};` to the file."
+    note: "For the ambiguous name (CS0104) and nothing else. In its own namespace, or without one, the build's is the nearer of the two and needs no marker."
   - id: boilerplate.report-summary
     category: boilerplate
     tier: manual
@@ -1490,8 +1509,28 @@ rules:
     also_tamp: true
     nuke: "Log.Information(\"Built {Project}\", p) / Log.Warning / Log.Error / Log.Debug / Log.Verbose"
     tamp: "Console.WriteLine($\"Built {p}\") / Console.Error.WriteLine(...)"
-    match: { kind: invocation, receiver: Log, names: [Verbose, Debug, Information, Warning, Error, Fatal] }
-    marker: "Tamp captures each target's console output; there is no build Logger. Rewrite the Serilog template as an interpolated string; warnings and errors to Console.Error."
+    match: { kind: invocation, package: Serilog, receiver: Log, names: [Verbose, Debug, Information, Warning, Error, Fatal] }
+    marker: "Tamp captures each target's console output; there is no build Logger. Rewrite the Serilog template as an interpolated string; warnings and errors to Console.Error. To keep Serilog instead, reference its package and set Log.Logger in the build's constructor: NUKE set it, Tamp doesn't."
+  - id: logging.serilog-names
+    category: logging
+    tier: manual
+    nuke: "Log.Write(LogEventLevel.Warning, \"...\") / Log.Logger = ... / void Say(ILogger log) / class X : ILogEventSink: any other name of Serilog's"
+    tamp: "Console.WriteLine(...) / Console.Error.WriteLine(...), or Serilog by a PackageReference of the build's own"
+    match:
+      kind: package_name
+      package: Serilog
+      names: [Serilog.ILogger, Serilog.Log, Serilog.LoggerConfiguration, Serilog.LoggerExtensions, Serilog.RollingInterval, Serilog.Configuration.BatchingOptions, Serilog.Configuration.ILoggerSettings, Serilog.Configuration.LoggerAuditSinkConfiguration, Serilog.Configuration.LoggerDestructuringConfiguration, Serilog.Configuration.LoggerEnrichmentConfiguration, Serilog.Configuration.LoggerFilterConfiguration, Serilog.Configuration.LoggerMinimumLevelConfiguration, Serilog.Configuration.LoggerSettingsConfiguration, Serilog.Configuration.LoggerSinkConfiguration, Serilog.Context.LogContext, Serilog.Core.Constants, Serilog.Core.IBatchedLogEventSink, Serilog.Core.IDestructuringPolicy, Serilog.Core.ILogEventEnricher, Serilog.Core.ILogEventFilter, Serilog.Core.ILogEventPropertyFactory, Serilog.Core.ILogEventPropertyValueFactory, Serilog.Core.ILogEventSink, Serilog.Core.ILoggingFailureListener, Serilog.Core.ISetLoggingFailureListener, Serilog.Core.Logger, Serilog.Core.LoggingFailureKind, Serilog.Core.LoggingLevelSwitch, Serilog.Core.LoggingLevelSwitchChangedEventArgs, Serilog.Core.MessageTemplateFormatMethodAttribute, Serilog.Core.Enrichers.PropertyEnricher, Serilog.Data.LogEventPropertyValueRewriter, Serilog.Data.LogEventPropertyValueVisitor, Serilog.Debugging.LoggingFailedException, Serilog.Debugging.SelfLog, Serilog.Events.DictionaryValue, Serilog.Events.LevelAlias, Serilog.Events.LogEvent, Serilog.Events.LogEventLevel, Serilog.Events.LogEventProperty, Serilog.Events.LogEventPropertyValue, Serilog.Events.MessageTemplate, Serilog.Events.ScalarValue, Serilog.Events.SequenceValue, Serilog.Events.StructureValue, Serilog.Filters.Matching, Serilog.Formatting.ITextFormatter, Serilog.Formatting.Compact.CompactJsonFormatter, Serilog.Formatting.Compact.EventIdHash, Serilog.Formatting.Compact.RenderedCompactJsonFormatter, Serilog.Formatting.Compact.Reader.LogEventReader, Serilog.Formatting.Display.MessageTemplateTextFormatter, Serilog.Formatting.Display.OutputProperties, Serilog.Formatting.Json.JsonFormatter, Serilog.Formatting.Json.JsonValueFormatter, Serilog.Parsing.Alignment, Serilog.Parsing.AlignmentDirection, Serilog.Parsing.Destructuring, Serilog.Parsing.MessageTemplateParser, Serilog.Parsing.MessageTemplateToken, Serilog.Parsing.PropertyToken, Serilog.Parsing.TextToken, Serilog.Sinks.File.FileLifecycleHooks, Serilog.Sinks.File.FileSink, Serilog.Sinks.File.IFlushableFileSink, Serilog.Sinks.File.PeriodicFlushToDiskSink, Serilog.Sinks.File.SharedFileSink, Serilog.Sinks.SystemConsole.Themes.AnsiConsoleTheme, Serilog.Sinks.SystemConsole.Themes.ConsoleTheme, Serilog.Sinks.SystemConsole.Themes.ConsoleThemeStyle, Serilog.Sinks.SystemConsole.Themes.SystemConsoleTheme, Serilog.Sinks.SystemConsole.Themes.SystemConsoleThemeStyle]
+      members: [Serilog.Log.BindMessageTemplate, Serilog.Log.BindProperty, Serilog.Log.CloseAndFlush, Serilog.Log.CloseAndFlushAsync, Serilog.Log.Debug, Serilog.Log.Error, Serilog.Log.Fatal, Serilog.Log.ForContext, Serilog.Log.Information, Serilog.Log.IsEnabled, Serilog.Log.Logger, Serilog.Log.Verbose, Serilog.Log.Warning, Serilog.Log.Write, Serilog.Events.LogEventLevel.Debug, Serilog.Events.LogEventLevel.Error, Serilog.Events.LogEventLevel.Fatal, Serilog.Events.LogEventLevel.Information, Serilog.Events.LogEventLevel.Verbose, Serilog.Events.LogEventLevel.Warning]
+    marker: "Serilog's, which came with NUKE's package and doesn't come with Tamp's. Tamp captures each target's console output: write what is logged with Console.WriteLine, warnings and errors with Console.Error. To keep Serilog (an ILogger that is passed around, a sink of your own), add a PackageReference to it and set the logger, which NUKE did, in the build's constructor: Log.Logger = new LoggerConfiguration().WriteTo.Console().CreateLogger(); with the package Serilog.Sinks.Console. Until something sets it, nothing is logged."
+    note: "The types were reflected from Serilog 4.2.0, Serilog.Sinks.Console 6.0.0, Serilog.Sinks.File 6.0.0 and the Compact formatters, which Nuke.Common 9.0.4 depends on. Written in full (`Serilog.Log.Write`), any name counts. An alias (`using L = Serilog.Log;`) is an error where it is declared and nowhere else, so its uses are not marked."
+  - id: logging.serilog-logger
+    category: logging
+    tier: assisted
+    nuke: "Log.Information(\"...\") in a build that has a PackageReference to Serilog of its own"
+    tamp: "Log.Logger = new LoggerConfiguration().WriteTo.Console().CreateLogger(); in the build's constructor, and the calls as they are"
+    match: { kind: package_logger, package: Serilog, names: [Serilog.Log] }
+    marker: "NUKE set Serilog's Log.Logger, and Tamp doesn't: nothing that this build logs is printed until the build sets it. Do that in the build's constructor: Log.Logger = new LoggerConfiguration().WriteTo.Console().CreateLogger();"
+    note: "One marker for the build, on its class. The constructor and not Main, because --verify does not run a build whose Main does more than call Execute (exit code 5). It compiles, so --verify ties no compiler error to the marker. An assignment to Log.Logger anywhere in the build's source counts as set, also under a condition or in a target that doesn't run; one made from the logger that is there (Log.Logger = Log.ForContext(..)) does not."
 
   # ---- components (ADR 0020) ----
   - id: components.interfaces

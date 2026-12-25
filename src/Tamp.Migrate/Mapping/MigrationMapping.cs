@@ -50,6 +50,12 @@ public sealed record MappingRule(
     /// </summary>
     public bool AlsoTamp { get; init; }
 
+    /// <summary>
+    /// <c>match.package</c>: what the rule matches is of a package that came with NUKE's. The rule isn't for a build that references
+    /// that package itself; a <c>package_logger</c> rule is for no other.
+    /// </summary>
+    public string? Package { get; init; }
+
     /// <summary><c>match.arguments</c>: an attribute matches only when it sets one of these properties. Empty = any.</summary>
     public IReadOnlyList<string> Arguments { get; init; } = [];
 
@@ -260,6 +266,7 @@ public sealed class MigrationMapping
             Marker: Str(r, "marker"))
         {
             BuildNames = Strings(match, "build_names"),
+            Package = Str(match, "package"),
             Arguments = Strings(match, "arguments"),
             Members = Strings(match, "members"),
             Extensions = Strings(match, "extensions"),
