@@ -103,7 +103,7 @@ public sealed class NukeMigrator
         ("file", null or "handler", _) => true,
         ("own_attribute", "handler", "own-attribute") => r.MarkerAtUse is not null,
         ("own_attribute", null, _) => r.MarkerAtUse is not null,
-        ("build_member" or "nuke_name" or "nuke_tool" or "inactive_code" or "outside_file", null, _) => true,
+        ("tool_call" or "build_member" or "nuke_name" or "nuke_tool" or "inactive_code" or "outside_file", null, _) => true,
         _ => false,
     };
 

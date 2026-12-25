@@ -65,7 +65,11 @@
 #                                                extensions = the class is part of a tool wrapper, and these are NUKE's
 #                                                extension methods for one. That rule also has every class of a tool of
 #                                                NUKE's (`Nuke.Common.Tools.<X>.<X>Tasks`, `<X>...Settings`), and is for the
-#                                                build's extension methods on its own settings classes
+#                                                build's extension methods on its own settings classes.
+#                                                converts_to = a value of the class turned into this type by itself. Its uses
+#                                                are then those that do (`string s = Level.High`, `$"{level}"`), not each mention
+#               tool_call  {}                    a call of a value declared as NUKE's delegate `Tool` (`Acme("push")`) that no
+#                                                field_invocation rule is for
 #               outside_file {}                  a file of the build that a link leads out of the build directory
 #               inactive_code {}                 an #if branch that isn't compiled and has a name the mapping knows
 #             any kind may add `build_names: [Identifier, ...]`: the rule applies only in a build whose files write
@@ -617,6 +621,12 @@ nuke_name_hints:
   Output: "A Tamp CommandPlan's output is not a list of these"
   OutputType: "Tamp's OutputType is another enum: Stdout and Stderr, not Std and Err"
   LogLevel: "Tamp's LogLevel is another enum"
+  ToolResolver: "Declare the program as a field: [FromPath(\"acme\")] readonly Tool Acme, or [NuGetPackage(\"<id>\")] readonly Tool Acme for a .NET tool. For a path or a tool of node_modules use new Tool(path) or Tool.FromNodeModules(..)"
+  ToolOptions: "Tamp's settings have no common base class, so one method can't set those of every tool. Set it at each call (SetWorkingDirectory(..), EnvironmentVariables[..]), or on the CommandPlan that the call returns, which is a record: plan with { WorkingDirectory = .. }"
+  ToolSettings: "Tamp's settings have no common base class, so one method can't set those of every tool. Set it at each call (SetWorkingDirectory(..), EnvironmentVariables[..]), or on the CommandPlan that the call returns, which is a record: plan with { WorkingDirectory = .. }"
+  LogLevelPattern: "Tamp gives a tool's output no log levels, so it goes with the class it is on"
+  DefaultLogLevel: "Tamp gives a tool's output no log levels, so it goes with the class it is on"
+  LogErrorAsStandard: "Tamp gives a tool's output no log levels, so it goes with the class it is on"
   SolutionFolder: "Tamp's SolutionFolder is another type"
 
 packages:
@@ -845,6 +855,19 @@ rules:
     marker_at_use: "The build's own tool wrapper, or its settings, written for NUKE. It runs nothing until it is rewritten for Tamp (the marker at its class says how). Then return the CommandPlan it gives from Executes, or run it with ProcessRunner.Run."
     note: "The members and extension methods were reflected from 8.1.4, 9.0.4 and 10.1.0. A static class that only calls ProcessTasks is not here: boilerplate.unmapped-name says what to write for that."
     verify: [Tamp.FromPathAttribute, Tamp.NuGetPackageAttribute, Tamp.Tool.Plan, Tamp.CommandPlan.Secrets, Tamp.ProcessRunner.Run]
+  - id: boilerplate.own-enumeration
+    category: boilerplate
+    tier: manual
+    nuke: "class AcmeLevel : Enumeration { public static AcmeLevel High = new AcmeLevel { Value = \"high\" }; }"
+    tamp: "enum AcmeLevel { High }, or static class AcmeLevel { public const string High = \"high\"; }"
+    match:
+      kind: own_attribute
+      names: [Nuke.Common.Tooling.Enumeration]
+      members: [TypeConverter, Value]
+      converts_to: string
+    marker: "It extends NUKE's Enumeration, which Tamp doesn't have. If it is a [Parameter] or is only compared, make it an enum: on the command line a value is given by its name, as it was with NUKE. If its Value is what a program is passed, make it a static class of `public const string` fields. What it has of [TypeConverter], operators and Value goes."
+    marker_at_use: "Used as text here, which with NUKE was its Value. An enum gives the name of the member instead, which can be another text: check it, or get the text from a switch."
+    note: "The nuke :setup template's Configuration (only Debug and Release) is not here: boilerplate.configuration-class puts Tamp's in its place."
   - id: boilerplate.report-summary
     category: boilerplate
     tier: manual
@@ -1004,6 +1027,14 @@ rules:
     rewrite: { kind: template, to: "{receiver}.Plan({args})" }
     marker: "NUKE parsed one argument string; Plan takes one argument per element. Split it, and return or run the CommandPlan (TAMP001)."
     verify: [Tamp.Tool.Plan]
+  - id: injection.tool-call
+    category: injection
+    tier: manual
+    nuke: "Tool Acme => ToolResolver.GetPathTool(\"acme\"); Acme(\"push file\")"
+    tamp: "Acme.Plan(\"push\", \"file\") (a CommandPlan the target runs)"
+    match: { kind: tool_call }
+    marker: "NUKE's Tool is a delegate, and calling it ran the program. Tamp's is a class: write X.Plan(\"push\", file), one argument per element, and return the CommandPlan it gives from Executes, or run it with ProcessRunner.Run."
+    verify: [Tamp.Tool.Plan, Tamp.ProcessRunner.Run]
   - id: injection.gitversion
     category: injection
     tier: assisted
