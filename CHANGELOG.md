@@ -10,6 +10,21 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
 
 ### Fixed
 
+- **DefectDojo and Dependency-Track now get everything the scanners wrote** ([#252](https://github.com/tamp-build/tamp/issues/252)). `SecurityPush` read each file and sent what `Tamp.Sarif` and `Tamp.Sbom` had a property for. The rest was missing on the server, while the files in `artifacts/security/` had it: rule `help`, fixes, code flows and related locations of findings; supplier, publisher, authors, `cpe`, copyright, external references and `metadata.tools` of an SBOM. `sast.sarif` had lost the same on disk.
+
+  - **The CVE and Trivy reports** are sent as they are on disk.
+  - **`sast.sarif` and the SBOM**: both packages now keep members they do not know, in the new `AdditionalProperties` of each record, and write them back. This also applies to your own code that uses `SarifReader`, `SarifMerge` or `SbomReader`.
+  - Most of a SARIF `invocation` (command line, environment, account) is still left out of `sast.sarif`, on purpose. **If you replaced osv-scanner or Trivy** with a scanner that writes invocations, they now reach DefectDojo in its file. [What is sent](https://github.com/tamp-build/tamp/blob/main/docs/security-chain.md#what-is-sent).
+  - **In DefectDojo**, a finding with code flows gets a longer description, and may then be taken for a new finding while the old one is closed. OpenGrep, Roslyn, Trivy and osv-scanner do not write them as this pipeline runs them.
+
+- **A vulnerability nobody has assessed is no longer written as resolved** ([#253](https://github.com/tamp-build/tamp/issues/253)). In a CycloneDX BOM, `analysis.state` is optional. On .NET 10, `SbomReader` read an analysis without it as `Resolved`, and `SbomWriter` and the upload to Dependency-Track then said `"state": "resolved"`. On .NET 11 it became `in_triage`. Now `State` is `InTriage` on both, and no state is written that was not there. The new `StateRaw` is null when there is none. The severity of a rating (`SeverityRaw`) and the `id` of a vulnerability are treated the same.
+
+  - **If your build writes BOMs with VEX data through `SbomWriter` on .NET 10**, check those files, and whatever read them, for vulnerabilities marked resolved that nobody resolved. The SBOMs that dotnet-CycloneDX and Syft make have no such data, and Dependency-Track 4 does not take it from an uploaded SBOM.
+  - `new CycloneDxVulnerabilityAnalysis()` without a `State` is now written without one, too. Set `State` if you want `in_triage`.
+  - `BomFormat`, `SpecVersion`, `Type`, `Name` and the other texts with a default were null on .NET 10 when the JSON did not have them. They now have the default on both.
+
+- **The recipe for the Roslyn security scan also scanned test projects** ([#255](https://github.com/tamp-build/tamp/issues/255)). `ErrorLog` was set in `Directory.Build.props`, where MSBuild does not know yet that a project is a test project. **If you copied it from Tamp's repository**, move the `PropertyGroup` with `ErrorLog` to `Directory.Build.targets`. Findings in test projects then disappear from the SAST report, and DefectDojo closes them.
+
 - **`--enforce=agent` also covers failure handlers and commands a target starts itself** ([#245](https://github.com/tamp-build/tamp/issues/245)). Without `--allow-side-effects`, side-effectful work is denied. Two kinds were not: the `OnFailureOf` handlers of a failed target, which also ran when that target had itself been denied, and commands that a target's code started with `ProcessRunner.Execute`, `Run` or `Capture`, or with `ManagedProcess`. They are now denied like a command the target returns, with a `gate.evaluated` event. `tamp mcp`'s `run_target` uses the same enforcement. Without `--enforce=agent` nothing changes.
 
   - **If a target now stops with `BLOCKED`**, it was running a command that publishes, deploys or uses a secret. Pass `--allow-side-effects` (`allowSideEffects` in `run_target`) if that is intended.

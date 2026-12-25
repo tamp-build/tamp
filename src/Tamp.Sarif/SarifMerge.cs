@@ -23,7 +23,8 @@ public static class SarifMerge
     /// <remarks>
     /// Nothing is collapsed, so this is the safe default when results from different tools may
     /// overlap and the overlap is information — two independent scanners agreeing on a finding is a
-    /// signal, and it survives here.
+    /// signal, and it survives here. The runs are kept whole; a property bag on a log itself, outside its
+    /// runs, is not carried over.
     /// </remarks>
     /// <exception cref="ArgumentNullException">The input sequence is null.</exception>
     public static SarifLog Combine(IEnumerable<SarifLog> logs)
@@ -41,7 +42,7 @@ public static class SarifMerge
         var schema = materialised
             .Select(static l => l.Schema)
             .FirstOrDefault(static s => !string.IsNullOrEmpty(s))
-            ?? "https://json.schemastore.org/sarif-2.1.0.json";
+            ?? SarifLog.CanonicalSchema;
 
         return new SarifLog
         {
