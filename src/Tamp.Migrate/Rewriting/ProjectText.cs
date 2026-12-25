@@ -13,15 +13,43 @@ internal static class ProjectText
     private static readonly Regex Piece = new("""<!--.*?-->|<!\[CDATA\[.*?\]\]>|<\?.*?\?>|<(?:"[^"]*"|'[^']*'|[^"'>])*>|[^<]+""",
         RegexOptions.CultureInvariant | RegexOptions.Singleline, TimeSpan.FromSeconds(5));
 
+    /// <summary>
+    /// The namespace a project from before the SDK has, and that one with an SDK may have still. It means nothing: MSBuild reads
+    /// both alike. Its names are looked up and written without it here, and <see cref="Of"/> puts it back.
+    /// </summary>
+    private static readonly XNamespace MSBuild = "http://schemas.microsoft.com/developer/msbuild/2003";
+
+    /// <summary>Takes MSBuild's namespace off the elements of a document that is in it.</summary>
+    public static void WithoutNamespace(XDocument document)
+    {
+        if (document.Root?.Name.Namespace != MSBuild) return;
+        Move(document, MSBuild, XNamespace.None);
+        // What this tool wrote into such a project up to 1.21: MSBuild refuses it, and it can't stand in the namespace.
+        document.Root.Descendants().Attributes("xmlns").Where(a => a.Value.Length == 0).Remove();
+    }
+
+    private static void Move(XDocument document, XNamespace from, XNamespace to)
+    {
+        foreach (var e in document.Descendants().Where(e => e.Name.Namespace == from)) e.Name = to + e.Name.LocalName;
+    }
+
+    /// <summary>The text of a document that was read from <paramref name="original"/> and changed since.</summary>
     public static string Of(XDocument changed, string original)
     {
+        var parsed = XDocument.Parse(original, LoadOptions.PreserveWhitespace);
+        if (parsed.Root!.Name.Namespace == MSBuild)
+        {
+            changed = new XDocument(changed);
+            Move(changed, XNamespace.None, MSBuild);
+        }
+
         // Its declaration isn't part of what a document writes, and neither is the space around it.
         var start = original.TrimStart().StartsWith("<?xml", StringComparison.Ordinal) ? original.IndexOf("?>", StringComparison.Ordinal) + 2 : 0;
         while (start < original.Length && char.IsWhiteSpace(original[start])) start++;
         var end = original.TrimEnd().Length;
 
         var written = Pieces(original[start..end]);
-        var before = Pieces(Write(XDocument.Parse(original, LoadOptions.PreserveWhitespace)));
+        var before = Pieces(Write(parsed));
         var after = Pieces(Write(changed));
         var eol = TextFile.LineEnd(original);
         // Piece for piece the same document; a document type with a subset is the one thing that isn't, and then it is written as new.

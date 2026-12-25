@@ -413,10 +413,10 @@ internal sealed partial class FileMigration
             + "If it was one of NUKE's, it has no Tamp counterpart; if it is an extension method of the build's own, nothing changes.");
     }
 
-    // The type of a value the syntax around it doesn't state, as far as the build's own declarations give it:
+    // The type of a value the syntax around it doesn't state, as far as the build's own declarations and .NET's give it:
     // `var p = Self(); p.X` with `IPack Self()`. NUKE's types aren't there, but the name is.
     private TypeSyntax? InferredType(ExpressionSyntax receiver) =>
-        Model.GetTypeInfo(receiver).Type is { Name.Length: > 0 } type and not { TypeKind: TypeKind.Dynamic } && SyntaxFacts.IsValidIdentifier(type.Name) && type.Name != "var"
+        Typed.GetTypeInfo(receiver).Type is { Name.Length: > 0 } type and not { TypeKind: TypeKind.Dynamic } && SyntaxFacts.IsValidIdentifier(type.Name) && type.Name != "var"
             ? SyntaxFactory.IdentifierName(type.Name) : null;
 
     // A member that only a NUKE component has, by its name, read through a value whose type nothing says.

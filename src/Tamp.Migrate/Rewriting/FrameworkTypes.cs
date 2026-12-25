@@ -14,6 +14,8 @@ internal static class FrameworkTypes
         return CSharpCompilation.Create("Framework", references: paths.Where(p => p.StartsWith(runtime, StringComparison.OrdinalIgnoreCase)).Select(p => MetadataReference.CreateFromFile(p)));
     });
 
+    public static IEnumerable<MetadataReference> References => Framework.Value.References;
+
     public static bool Has(string ns, string type) => (ns == "System" || ns.StartsWith("System.", StringComparison.Ordinal))
         && Framework.Value.GetTypesByMetadataName($"{ns}.{type}").Any(t => t.DeclaredAccessibility == Accessibility.Public);
 }

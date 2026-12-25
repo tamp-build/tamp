@@ -456,6 +456,31 @@ internal sealed class BuildIndex
     /// </summary>
     public required CSharpCompilation Declarations { get; init; }
 
+    /// <summary>
+    /// <see cref="Declarations"/> with .NET referenced and the project's global usings in it, and still nothing of NUKE's: what
+    /// it binds is not NUKE's. Made when it is first asked for.
+    /// </summary>
+    public CSharpCompilation Typed => _typed ??= Declarations.AddReferences(FrameworkTypes.References)
+        .AddSyntaxTrees(CSharpSyntaxTree.ParseText(string.Concat(UsingItems.Select(u => $"global using {(u.Static ? "static " : "")}{(u.Alias is null ? "" : u.Alias + " = ")}global::{u.Name};\n")
+            .Prepend(ImplicitUsings)), Declarations.SyntaxTrees.FirstOrDefault()?.Options as CSharpParseOptions));
+
+    private CSharpCompilation? _typed;
+
+    // What ImplicitUsings adds. In a build that doesn't set it, code that needs one of them doesn't compile.
+    private const string ImplicitUsings = """
+        global using global::System;
+        global using global::System.Collections.Generic;
+        global using global::System.IO;
+        global using global::System.Linq;
+        global using global::System.Net.Http;
+        global using global::System.Threading;
+        global using global::System.Threading.Tasks;
+
+        """;
+
+    /// <summary>Those of <see cref="GlobalUsings"/> that are items of the project.</summary>
+    public required IReadOnlyList<GlobalUsing> UsingItems { get; init; }
+
     /// <summary>The methods and local functions the build declares, by name.</summary>
     public required Dictionary<string, List<DeclaredMethod>> Methods { get; init; }
 
@@ -587,7 +612,7 @@ internal sealed class BuildIndex
             OutsideMigrated = outside.Where(t => !NamesNuke(t.GetRoot(), mapping) && NamesTamp(t.GetRoot(), namespaces)).ToHashSet(),
             Declarations = CSharpCompilation.Create("Declarations", trees, options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary)),
             Methods = methods, DeclaredNamespaces = namespaces, FirstBases = firstBases, DeclaresTarget = withTarget, DeclaredAttributes = attributes, BaseNames = baseNames,
-            DeclaredTypes = declared, GlobalUsings = globalUsings, Identifiers = identifiers,
+            DeclaredTypes = declared, GlobalUsings = globalUsings, UsingItems = projectUsings, Identifiers = identifiers,
         };
 
         void Method(SyntaxNode declaration, string name, TypeSyntax returns, ParameterListSyntax parameters)

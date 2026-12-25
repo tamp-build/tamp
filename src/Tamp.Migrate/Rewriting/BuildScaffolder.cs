@@ -127,6 +127,7 @@ internal sealed class BuildScaffolder(
             Sites.Add(new MigrationSite(path, 0, rule.Id, Outcome.Manual, said));
             return;
         }
+        ProjectText.WithoutNamespace(doc);
         var project = doc.Root!;
         var notes = new List<string>();
         var style = _versions.StyleOf(project);
@@ -136,12 +137,30 @@ internal sealed class BuildScaffolder(
             Remove(p);
 
         // Tamp.Core supports net10.0 / net11.0 (ADR 0015 — net8.0/net9.0 dropped at EOL 2026-11-10).
-        foreach (var tfm in project.Elements("PropertyGroup").Elements("TargetFramework"))
+        const string why = "(Tamp.Core targets net10.0/net11.0)";
+        foreach (var tfm in project.Elements("PropertyGroup").Elements().Where(IsFramework))
         {
-            if (!SupportedFrameworks.Contains(tfm.Value.Trim(), StringComparer.OrdinalIgnoreCase))
+            var supported = Supported(tfm);
+            if (supported == tfm.Value.Trim()) continue;
+            var written = $"{tfm.Name.LocalName} {tfm.Value.Trim()}";
+            tfm.Value = supported;
+            // A list of one is a single framework, and `dotnet run` and --verify want it said that way. Not beside another list, which goes before it.
+            if (Frameworks(tfm).Length == 1 && !supported.Contains("$(", StringComparison.Ordinal)
+                && Properties(imported.Select(f => ProjectUsings.Load(f.Text)?.Root).OfType<XElement>().Prepend(project)).All(p => p == tfm || !IsFramework(p)))
+                tfm.Name = "TargetFramework";
+            notes.Add($"{written} -> {(written.StartsWith(tfm.Name.LocalName + " ", StringComparison.Ordinal) ? "" : tfm.Name.LocalName + " ")}{supported} {why}");
+        }
+        if (Inherited(project, imported) is var (from, inheritedFramework) && Supported(inheritedFramework) is var instead && instead != inheritedFramework.Value.Trim())
+        {
+            var written = $"{inheritedFramework.Name.LocalName} {inheritedFramework.Value.Trim()}, from `{from.Path}`";
+            if (from.Path.EndsWith(".targets", StringComparison.OrdinalIgnoreCase))
             {
-                notes.Add($"TargetFramework {tfm.Value.Trim()} -> net10.0 (Tamp.Core targets net10.0/net11.0)");
-                tfm.Value = "net10.0";
+                notes.Add($"nothing about {written}, which is read after this project: Tamp.Core needs net10.0 or net11.0 there");
+            }
+            else
+            {
+                AddProperties(project, null, new XElement(inheritedFramework.Name.LocalName, instead));
+                notes.Add($"{written} -> {instead}, in this project {why}");
             }
         }
 
@@ -225,26 +244,58 @@ internal sealed class BuildScaffolder(
     // imports, keeps that; so does one for net11.0.
     private static void RollForward(XElement project, IReadOnlyList<UsingsFile> imported)
     {
-        const string property = "RollForward", framework = "TargetFramework";
+        const string property = "RollForward";
         var others = imported.Select(f => ProjectUsings.Load(f.Text)?.Root).OfType<XElement>().ToList();
-        if (Named(others.Prepend(project), property).Any()) return;
-        var own = Named([project], framework).ToList();
-        var targets = (own.Count > 0 ? own : Named(others, framework)).Where(t => t.Value.Trim().Equals(SupportedFrameworks[0], StringComparison.OrdinalIgnoreCase)).ToList();
+        if (Properties(others.Prepend(project)).Any(p => p.Name.LocalName == property)) return;
+        var own = Properties([project]).Where(IsFramework).ToList();
+        var targets = (own.Count > 0 ? own : Properties(others).Where(IsFramework)).Where(t => Frameworks(t).Contains(SupportedFrameworks[0], StringComparer.OrdinalIgnoreCase)).ToList();
         if (targets.Count == 0) return;
+        AddProperties(project, own.Intersect(targets).LastOrDefault(Always), new XComment(" Run on a newer .NET where .NET 10 is not installed. "), new XElement(property, "Major"));
+    }
 
-        object[] added = [new XComment(" Run on a newer .NET where .NET 10 is not installed. "), new XElement(project.Name.Namespace + property, "Major")];
-        // Beside the framework, and in any case where no condition is.
-        var beside = own.Intersect(targets).LastOrDefault(Always) ?? project.Elements(project.Name.Namespace + "PropertyGroup").Elements().LastOrDefault(Always);
+    // Beside a property that is given, or the project's last, and in any case where no condition is.
+    private static void AddProperties(XElement project, XElement? beside, params XNode[] added)
+    {
+        beside ??= project.Elements("PropertyGroup").Elements().LastOrDefault(Always);
         if (beside is null)
-            project.AddFirst(new XText("\n  "), new XElement(project.Name.Namespace + "PropertyGroup", OnLines("    "), new XText("\n  ")));
+            project.AddFirst(new XText("\n  "), new XElement("PropertyGroup", OnLines("    "), new XText("\n  ")));
         else if (beside.PreviousNode is XText before && before.Value.Contains('\n', StringComparison.Ordinal))
             beside.AddAfterSelf(OnLines(Indent(beside)));
         else
-            beside.AddAfterSelf(added[1]); // a group on one line
+            beside.AddAfterSelf(added.OfType<XElement>().ToArray<object>()); // a group on one line
 
-        object[] OnLines(string indent) => added.SelectMany(a => new[] { new XText("\n" + indent), a }).ToArray();
-        static IEnumerable<XElement> Named(IEnumerable<XElement> roots, string name) => roots.SelectMany(r => r.Descendants()).Where(e => e.Name.LocalName == name && e.Parent?.Name.LocalName == "PropertyGroup");
-        static bool Always(XElement e) => e.Attribute("Condition") is null && e.Parent!.Attribute("Condition") is null && e.Parent.Parent == e.Document!.Root;
+        object[] OnLines(string indent) => added.SelectMany(a => new[] { new XText("\n" + indent), a }).ToArray<object>();
+    }
+
+    private static bool Always(XElement e) => e.Attribute("Condition") is null && e.Parent!.Attribute("Condition") is null && e.Parent.Parent == e.Document!.Root;
+
+    private static IEnumerable<XElement> Properties(IEnumerable<XElement> roots) => roots.SelectMany(r => r.Descendants()).Where(e => e.Parent?.Name.LocalName == "PropertyGroup");
+
+    private static bool IsFramework(XElement e) => e.Name.LocalName is "TargetFramework" or "TargetFrameworks";
+
+    private static string[] Frameworks(XElement e) => e.Value.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+    // The value with net10.0 for what Tamp.Core has no build for; the value itself when there is nothing of that in it. In a
+    // list a property is left alone: what is in it isn't known.
+    private static string Supported(XElement framework)
+    {
+        if (framework.Name.LocalName == "TargetFramework")
+            return SupportedFrameworks.Contains(framework.Value.Trim(), StringComparer.OrdinalIgnoreCase) ? framework.Value.Trim() : SupportedFrameworks[0];
+        var written = Frameworks(framework);
+        var to = written.Select(f => f.Contains("$(", StringComparison.Ordinal) || SupportedFrameworks.Contains(f, StringComparer.OrdinalIgnoreCase) ? f : SupportedFrameworks[0]).ToList();
+        return to.SequenceEqual(written) ? framework.Value.Trim() : string.Join(";", to.Distinct(StringComparer.OrdinalIgnoreCase));
+    }
+
+    // The framework a project that sets none has from a file it imports: from the nearest that sets one. A list goes before a
+    // single one, as it does for NuGet. Null when a property is in it, because its value isn't known.
+    private static (UsingsFile From, XElement Framework)? Inherited(XElement project, IReadOnlyList<UsingsFile> imported)
+    {
+        if (Properties([project]).Any(IsFramework)) return null;
+        var set = imported.Select(f => (From: f, Set: ProjectUsings.Load(f.Text)?.Root is { } root ? Properties([root]).Where(IsFramework).ToList() : [])).ToList();
+        foreach (var name in new[] { "TargetFrameworks", "TargetFramework" })
+            if (set.Find(f => f.Set.Exists(p => p.Name.LocalName == name)) is { From: { } from } found && found.Set.Last(p => p.Name.LocalName == name) is var framework)
+                return framework.Value.Contains("$(", StringComparison.Ordinal) ? null : (from, framework);
+        return null;
     }
 
     private string UsingsRule => mapping.Rules.FirstOrDefault(r => r.Handler == "usings")?.Id ?? "boilerplate.usings";

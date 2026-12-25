@@ -133,7 +133,7 @@ internal sealed partial class FileMigration
             {
                 case SimpleBaseTypeSyntax b: BaseType(b); break;
                 case AttributeSyntax a: Attribute(a); break;
-                case InvocationExpressionSyntax i: Invocation(i, staticFamilies); break;
+                case InvocationExpressionSyntax i: Invocation(i, staticFamilies, families); break;
                 case IdentifierNameSyntax id: Identifier(id); TypeUse(id); SettingsType(id, families); AccessInFull(id); break;
                 case GenericNameSyntax g: GenericIdentifier(g); break;
                 case QualifiedNameSyntax q: QualifiedType(q); NameInFull(q); break;
@@ -151,6 +151,7 @@ internal sealed partial class FileMigration
         AnalyseComponents();
         UnmappedNames();
         DropSuperseded();
+        CommentsOfCutAttributes(); // last: it looks at what the other edits of the member left
     }
 
     // One marker per problem. Where the components pass has said, on an overridden component target, what its
@@ -199,6 +200,8 @@ internal sealed partial class FileMigration
         var name = Syntax.AttributeName(a);
         var member = a.FirstAncestorOrSelf<MemberDeclarationSyntax>();
         var siblings = member?.AttributeLists.SelectMany(l => l.Attributes).Select(Syntax.AttributeName).ToList() ?? [];
+
+        if (IsBoundWithoutNuke(a)) return; // the build's own `[CI]`
 
         // A [Parameter] next to [Secret] is consumed by the secret-field handler.
         if (name == "Parameter" && siblings.Contains("Secret")) return;
@@ -252,7 +255,10 @@ internal sealed partial class FileMigration
         }
     }
 
-    private void Invocation(InvocationExpressionSyntax inv, List<ToolFamily> staticFamilies)
+    // `Nuke.Common.Tools.DotNet.DotNetTasks` in front of a call that ToolCall converted or marked.
+    private readonly HashSet<ExpressionSyntax> _toolClassesInFull = [];
+
+    private void Invocation(InvocationExpressionSyntax inv, List<ToolFamily> staticFamilies, List<ToolFamily> families)
     {
         if (inv.Expression is MemberBindingExpressionSyntax binding)
         {
@@ -264,7 +270,7 @@ internal sealed partial class FileMigration
         }
 
         var name = Syntax.InvokedName(inv);
-        if (name is null) return;
+        if (name is null || IsBoundWithoutNuke(inv)) return;
         var receiver = Syntax.Receiver(inv);
         var receiverName = (receiver as IdentifierNameSyntax)?.Identifier.Text;
         // `Serilog.Log.Information(..)` names the receiver `Log` too: match a rule's receiver on the last name.
@@ -275,12 +281,15 @@ internal sealed partial class FileMigration
             _ => null,
         };
 
-        // NUKE tool task: `DotNetBuild(..)` under `using static ..DotNetTasks`, or `DotNetTasks.DotNetBuild(..)`.
+        // NUKE tool task: `DotNetBuild(..)` under `using static ..DotNetTasks`, `DotNetTasks.DotNetBuild(..)`, or that with
+        // the class named in full, where a using of the family's says that Tamp's will be in scope.
         var family = receiverName is not null
             ? _mapping.Tools.FirstOrDefault(t => t.NukeClass == receiverName)
-            : staticFamilies.FirstOrDefault(t => t.Verbs.ContainsKey(name) || name.StartsWith(t.VerbPrefix, StringComparison.Ordinal));
+            : receiver is null ? staticFamilies.FirstOrDefault(t => t.Verbs.ContainsKey(name) || name.StartsWith(t.VerbPrefix, StringComparison.Ordinal))
+            : families.FirstOrDefault(t => Syntax.WithoutGlobal(InOneLine(receiver)) == $"{t.NukeNamespace}.{t.NukeClass}" && IsNukesName($"{t.NukeNamespace}.{t.NukeClass}"));
         if (family is not null)
         {
+            if (receiverName is null && receiver is not null) _toolClassesInFull.Add(receiver);
             ToolCall(inv, family, name);
             return;
         }
@@ -394,7 +403,7 @@ internal sealed partial class FileMigration
         foreach (var rule in Rules("identifier").Where(r => r.Names.Contains(id.Identifier.Text)))
         {
             if (IsOwnComponentName(id, rule)) continue; // the build's own interface that shares a NUKE component's name
-            if (!IsNukes(id, rule, id.Identifier.Text)) continue;
+            if (!IsNukesByName(id, rule, id.Identifier.Text)) continue;
             if (rule.RewriteKind is null && !_migrated && IsBuildsOwn(id, rule)) continue;
             if (Qualified(id, rule))
             {
@@ -456,19 +465,23 @@ internal sealed partial class FileMigration
     private void TypeUse(IdentifierNameSyntax id)
     {
         if (id.Parent is QualifiedNameSyntax or AliasQualifiedNameSyntax || id.FirstAncestorOrSelf<UsingDirectiveSyntax>() is not null) return;
-        if (!SyntaxFacts.IsInTypeOnlyContext(id)) return;
+        if (!SyntaxFacts.IsInTypeOnlyContext(id) && !(id.Parent is ArgumentSyntax { Parent.Parent: InvocationExpressionSyntax nameOf } && IsNameof(nameOf) && !Visible(id).Any())) return;
         var name = id.Identifier.Text;
         // The bare name is NUKE's only if nothing nearer claims it: a type the build declares (it wins over an
         // imported one), or a using alias, in this file or global.
         if (_build.DeclaredTypes.Contains(name) || _aliasTargets.ContainsKey(name)) return;
         foreach (var rule in Rules("type").Where(r => r.Names.Contains(name)))
         {
+            if (IsBaseTypeRules(id, name)) continue;
             if (rule.Namespace is { } ns && !_imports.Contains(ns)) continue;
             if (rule.RewriteKind == "rename")
                 Edit(id, n => SyntaxFactory.IdentifierName(rule.RewriteTo!).WithTriviaFrom(n));
             Resolve(id, rule, rewritten: rule.RewriteKind is "keep" or "rename");
         }
     }
+
+    // `class Build : NukeBuild`: a base_type rule's, which a type rule for the name elsewhere leaves to it.
+    private bool IsBaseTypeRules(TypeSyntax type, string name) => type.Parent is SimpleBaseTypeSyntax && Rules("base_type").Any(r => r.Names.Contains(name));
 
     // `Nuke.Common.ProjectModel.Project`, `global::Nuke.Common.ProjectModel.Project`: the type named in full.
     // It needs no using and can't be anything else, so it becomes the Tamp type named in full.
@@ -481,6 +494,7 @@ internal sealed partial class FileMigration
         var ns = q.Left is IdentifierNameSyntax alias && _aliasTargets.TryGetValue(alias.Identifier.Text, out var target) ? target : Syntax.WithoutGlobal(left);
         foreach (var rule in Rules("type").Where(r => r.Namespace == ns && r.Names.Contains(right.Identifier.Text)))
         {
+            if (IsBaseTypeRules(q, right.Identifier.Text)) continue;
             if (rule.RewriteKind == "rename")
             {
                 var to = _mapping.Namespaces.TryGetValue(rule.Namespace!, out var tamp) ? $"{tamp}.{rule.RewriteTo}" : rule.RewriteTo!;
@@ -616,12 +630,16 @@ internal sealed partial class FileMigration
         return SyntaxFactory.TriviaList(head);
     }
 
-    // Whether a rule that goes by a name is looking at NUKE's construct. In a build that is still NUKE's it always
-    // is. In a migrated one the name no longer says so where the construct is Tamp's as well (a rule with
+    // Whether a rule that goes by a name is looking at NUKE's construct. In a build that is still NUKE's it is, unless
+    // C# binds the name without NUKE. In a migrated one the name no longer says so where the construct is Tamp's as well (a rule with
     // `also_tamp`: `Requires(() => X != null)`, `[GitRepository]`), or where this very name is bound to something the
     // build declares (its own `InvokedTargets` parameter, its own `ReportSummary()`): what decides is whether the
     // marker is still there. Taking it off is how a person says it is settled (#282).
-    private bool IsNukes(SyntaxNode node, MappingRule rule, string name) =>
+    private bool IsNukes(SyntaxNode node, MappingRule rule, string name) => !IsBoundWithoutNuke(node) && IsNukesByName(node, rule, name);
+
+    // The same for a name, or a call of the build's own, that is looked at for what it holds or does: `Partition.GetCurrent(..)`
+    // on a field of the build's, a helper that adds bodies to a target.
+    private bool IsNukesByName(SyntaxNode node, MappingRule rule, string name) =>
         !_migrated || IsMarked(node, rule.Id) || !(rule.AlsoTamp || IsBuildsOwn(node, name));
 
     // A field `GitVersion` doesn't make `[GitVersion]` the build's own: an attribute is bound to a type, a type
@@ -653,6 +671,13 @@ internal sealed partial class FileMigration
     {
         // One simple type name: `nameof(Qualified.Name.Target)` would keep a NUKE namespace, and applied means it compiles.
         var type = typeArguments.Arguments is [IdentifierNameSyntax simple] ? simple.Identifier.Text : null;
+        // What it is, when the name is an alias: `using Cp = Nuke.Components.ICompile;`.
+        var named = type is null ? null : _build.Components.Unaliased(typeArguments.Arguments[0]);
+        var isAlias = named is not null && named != typeArguments.Arguments[0];
+        var component = !isAlias ? type : _build.Components.NukeName(typeArguments.Arguments[0]) ?? ComponentSyntax.SimpleName(named!);
+        var declared = !isAlias ? type is not null && _build.DeclaredTypes.Contains(type)
+            : Typed.GetSymbolInfo(typeArguments.Arguments[0]).Symbol is INamedTypeSymbol { TypeKind: not TypeKind.Error };
+        var shown = isAlias ? $"{type} ({InOneLine(named!)})" : type;
         var arguments = inv.ArgumentList.Arguments;
         var targets = arguments.Select(a => Syntax.LambdaMember(a.Expression)).ToList();
         var byName = string.Join(", ", targets.Select(t => $"nameof({type}.{t})"));
@@ -670,8 +695,8 @@ internal sealed partial class FileMigration
             // names may be doing something (an order), so they are not second-guessed.
             : arguments.Count > 1 && arguments.Any(a => a.NameColon is not null)
                 ? $"{name}<{type}>(...) passes its targets as named arguments, and Tamp's {name} names its parameter differently and has no generic form: write .{name}({byName})."
-            : !_build.DeclaredTypes.Contains(type) && Rules("identifier").FirstOrDefault(r => r.Tier == Tier.Manual && r.Names.Contains(type)) is { } unmapped
-                ? $"{name}<{type}>(...) names a target of {type}, which has no Tamp counterpart ({unmapped.Id}). Tamp's {name} has no generic form: once that target is on the build class, write .{name}({targets[0]})."
+            : !declared && Rules("identifier").FirstOrDefault(r => r.Tier == Tier.Manual && r.Names.Contains(component!)) is { } unmapped
+                ? $"{name}<{type}>(...) names a target of {shown}, which has no Tamp counterpart ({unmapped.Id}). Tamp's {name} has no generic form: once that target is on the build class, write .{name}({targets[0]})."
             : null;
         if (why is not null)
         {
@@ -704,15 +729,15 @@ internal sealed partial class FileMigration
 
         // `nameof(I.Target)` compiles only if the migrated build has an `I` with that member: one of its own, or
         // a component Tamp ships under NUKE's name. Any other I (a NUKE-based package's) is not known to exist.
-        var shipped = _mapping.Components.Interface(type!);
-        var known = _build.DeclaredTypes.Contains(type!)
-            || (shipped is not null && targets.All(t => _mapping.Components.TampClosure(type!).Any(i => _mapping.Components.Interface(i)!.Members.Contains(t!))));
+        var shipped = declared ? null : _mapping.Components.Interface(component!);
+        var known = declared
+            || (shipped is not null && targets.All(t => _mapping.Components.TampClosure(component!).Any(i => _mapping.Components.Interface(i)!.Members.Contains(t!))));
         // The output is the plain call, so a marker about it is the plain call's rule: a second run finds it there.
         var older = Rules("invocation").Where(r => r.Since is not null && r.Names.Contains(name)).Any(r => MarkedForOlderTamp(inv, r, name));
         if (!known)
             Mark(inv, rule.Id, Outcome.Assisted,
                 $"{name}<{type}>(...) became {name}({byName}). "
-                + (shipped is null ? $"{type} is not declared in this build and is not a component Tamp ships" : $"Tamp's {type} declares {string.Join(", ", shipped.Members)} only")
+                + (shipped is null ? $"{shown} is not declared in this build and is not a component Tamp ships" : $"Tamp's {shipped.Name} declares {string.Join(", ", shipped.Members)} only")
                 + $", so the name resolves only once a Tamp-side {type} declares that target.");
         else if (!older)
             Site(inv, rule, Outcome.Applied, null);
@@ -791,6 +816,7 @@ internal sealed partial class FileMigration
             Mark(a, rule.Id, Outcome.Manual, $"[{Syntax.AttributeName(a)}] isn't on a field; write the [FromPath(\"...\")] Tool by hand.");
             return;
         }
+        KeepComments(a);
         var literal = SyntaxFactory.Literal(name).Text;
         Edit(a, n => SyntaxFactory.ParseAttributeArgumentList($"({literal})") is var list
             ? SyntaxFactory.Attribute(SyntaxFactory.ParseName(InScope("FromPath")), list).WithTriviaFrom(n)
@@ -818,6 +844,7 @@ internal sealed partial class FileMigration
         var needsType = written.ToString() is "string" or "String" or "System.String" or "global::System.String";
         if (needsType || hasParameter)
         {
+            KeepComments(field);
             Edit(field, n =>
             {
                 var f = (FieldDeclarationSyntax)n;

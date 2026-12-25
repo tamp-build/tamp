@@ -124,6 +124,97 @@ public sealed class MigrateFilesTests : IDisposable
         Assert.Contains("<PropertyGroup><TargetFramework>net10.0</TargetFramework><RollForward>Major</RollForward></PropertyGroup>", project, StringComparison.Ordinal);
     }
 
+    // ------------------------------------------------------------------ the framework
+
+    [Theory]
+    [InlineData("<TargetFrameworks>net10.0</TargetFrameworks>", "<TargetFrameworks>net10.0</TargetFrameworks>", true)]
+    [InlineData("<TargetFrameworks>net11.0</TargetFrameworks>", "<TargetFrameworks>net11.0</TargetFrameworks>", false)]
+    [InlineData("<TargetFrameworks>net10.0; net11.0</TargetFrameworks>", "<TargetFrameworks>net10.0; net11.0</TargetFrameworks>", true)]
+    [InlineData("<TargetFrameworks>net8.0;net11.0</TargetFrameworks>", "<TargetFrameworks>net10.0;net11.0</TargetFrameworks>", true)]
+    [InlineData("<TargetFrameworks>net9.0;$(More)</TargetFrameworks>", "<TargetFrameworks>net10.0;$(More)</TargetFrameworks>", true)]
+    [InlineData("<TargetFrameworks>net8.0;net10.0</TargetFrameworks>", "<TargetFramework>net10.0</TargetFramework>", true)] // --verify and `dotnet run` take one said this way
+    public void Of_Several_Frameworks_Those_Tamp_Has_No_Build_For_Are_Replaced(string before, string after, bool rolls) =>
+        Assert.Contains($"    {after}\n{(rolls ? Rolls : "")}  </PropertyGroup>", MigratedProject(Project($"    {before}\n")), StringComparison.Ordinal);
+
+    [Theory]
+    [InlineData("<TargetFramework>net8.0</TargetFramework>", "<TargetFramework>net10.0</TargetFramework>")]
+    [InlineData("<TargetFrameworks>net8.0;net9.0</TargetFrameworks>", "<TargetFrameworks>net10.0</TargetFrameworks>")]
+    [InlineData("<TargetFramework>net10.0</TargetFramework>", null)]
+    [InlineData("<Of>net8.0</Of><TargetFramework>$(Of)</TargetFramework>", null)] // not known here
+    public void An_Old_Framework_From_Directory_Build_Props_Is_Replaced_In_The_Project(string shared, string? own)
+    {
+        var props = Encoding.UTF8.GetBytes($"<Project>\n  <PropertyGroup>{shared}</PropertyGroup>\n</Project>\n");
+        Write("Directory.Build.props", props);
+
+        var project = MigratedProject(Project(""));
+
+        Assert.Equal(own is not null, project.Contains("TargetFramework", StringComparison.Ordinal));
+        if (own is not null) Assert.Contains($"    <OutputType>Exe</OutputType>\n    {own}\n{Rolls}  </PropertyGroup>", project, StringComparison.Ordinal);
+        Assert.Equal(props, Bytes("Directory.Build.props"));
+    }
+
+    // ------------------------------------------------------------------ MSBuild's old namespace
+
+    private const string Old = "xmlns=\"http://schemas.microsoft.com/developer/msbuild/2003\"";
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("  <ItemGroup xmlns=\"\">\n    <PackageReference Include=\"Tamp.Core\" Version=\"1.21.2\" />\n  </ItemGroup>\n")] // what an earlier version made of it
+    public void A_Project_In_MSBuilds_Namespace_Is_Migrated_Like_Another(string more)
+    {
+        var plain = Project();
+        var expected = MigratedProject(plain).Replace("<Project Sdk=\"Microsoft.NET.Sdk\">", $"<Project Sdk=\"Microsoft.NET.Sdk\" {Old}>", StringComparison.Ordinal);
+        Write("build/Build.cs", Encoding.UTF8.GetBytes(Build));
+
+        var project = MigratedProject(plain.Replace("<Project Sdk=\"Microsoft.NET.Sdk\">", $"<Project Sdk=\"Microsoft.NET.Sdk\" {Old}>", StringComparison.Ordinal).Replace("</Project>", more + "</Project>", StringComparison.Ordinal));
+
+        Assert.DoesNotContain("xmlns=\"\"", project, StringComparison.Ordinal);
+        Assert.DoesNotContain("Nuke.Common", project, StringComparison.Ordinal);
+        if (more.Length == 0) Assert.Equal(expected, project);
+    }
+
+    [Fact]
+    public void So_Are_Its_Package_Versions_And_Usings()
+    {
+        Write("build/Directory.Packages.props", Encoding.UTF8.GetBytes($"<Project {Old}>\n  <PropertyGroup><ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally></PropertyGroup>\n  <ItemGroup>\n    <PackageVersion Include=\"Nuke.Common\" Version=\"9.0.4\" />\n  </ItemGroup>\n</Project>\n"));
+        Write("build/Directory.Build.props", Encoding.UTF8.GetBytes($"<Project {Old}>\n  <ItemGroup>\n    <Using Include=\"Nuke.Common\" />\n  </ItemGroup>\n</Project>\n"));
+        var project = MigratedProject(Project().Replace("<Project Sdk=\"Microsoft.NET.Sdk\">", $"<Project Sdk=\"Microsoft.NET.Sdk\" {Old}>", StringComparison.Ordinal).Replace(" Version=\"9.0.4\"", "", StringComparison.Ordinal));
+        Assert.Contains("    <PackageReference Include=\"Tamp.Core\" />\n", project, StringComparison.Ordinal);
+        Assert.Contains("    <PackageVersion Include=\"Tamp.Core\" Version=\"1.21.2\" />\n", Encoding.UTF8.GetString(Bytes("build/Directory.Packages.props")), StringComparison.Ordinal);
+        Assert.Contains("    <Using Include=\"Tamp\" />\n", Encoding.UTF8.GetString(Bytes("build/Directory.Build.props")), StringComparison.Ordinal);
+    }
+
+    // ------------------------------------------------------------------ a file that can't be written
+
+    [Theory]
+    [InlineData("build/Build.cs")]
+    [InlineData("build/_build.csproj")] // written after the C# files
+    public void A_Read_Only_File_Stops_The_Run_Before_Anything_Is_Changed(string path)
+    {
+        Write("build/Another.cs", Encoding.UTF8.GetBytes("using Nuke.Common;\nclass Another : NukeBuild { }\n"));
+        string[] all = ["build/Another.cs", "build/Build.cs", "build/_build.csproj"];
+        var before = all.Select(Bytes).ToList();
+        var there = Directory.GetFileSystemEntries(_root, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal).ToList();
+        FileStream? held = null;
+        try
+        {
+            // Read-only stops an open for writing on every OS (the CI user is not root); held as well, for one who is.
+            held = new FileStream(In(path), FileMode.Open, FileAccess.Read, FileShare.Read);
+            File.SetAttributes(In(path), FileAttributes.ReadOnly);
+            Assert.Equal(MigrateExitCodes.Report, Program.Run(["nuke", "--root", _root, "--allow-dirty", "--tamp-version", "1.21.2"], new OneError(() => throw new InvalidOperationException("nothing is verified here"))));
+        }
+        finally
+        {
+            held?.Dispose();
+            File.SetAttributes(In(path), FileAttributes.Normal);
+        }
+        Assert.Equal(before, all.Select(Bytes));
+        Assert.Equal(there, Directory.GetFileSystemEntries(_root, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal));
+
+        Migrate(); // and with that cleared, it goes through
+        Assert.Contains("class Build : TampBuild", Raw(Bytes("build/Build.cs")), StringComparison.Ordinal);
+    }
+
     /// <summary>Migrated by an earlier version, or the line taken out since: another run changes nothing.</summary>
     [Fact]
     public void A_Migrated_Build_Does_Not_Get_It_Later()
@@ -145,6 +236,23 @@ public sealed class MigrateFilesTests : IDisposable
     }
 
     // ------------------------------------------------------------------ bytes
+
+    [Theory]
+    [InlineData(false, new byte[] { 0x41 })]
+    [InlineData(true, new byte[] { 0x41 })]
+    [InlineData(false, new byte[] { 0x3D, 0xD8 })] // half a pair: it and the comment around it stay
+    [InlineData(true, new byte[] { 0xD8, 0x3D, 0x41 })]
+    public void Utf16_Keeps_What_Is_No_Character(bool bigEndian, byte[] stray)
+    {
+        var encoding = new UnicodeEncoding(bigEndian, byteOrderMark: true);
+        Write("build/Build.cs", [.. encoding.Preamble, .. encoding.GetBytes(Build + "// "), .. stray]);
+        Migrate();
+        var bytes = Bytes("build/Build.cs");
+        Assert.Equal(encoding.Preamble, bytes[..2]);
+        Assert.Contains("class Build : TampBuild", encoding.GetString(bytes[2..]), StringComparison.Ordinal);
+        Assert.Equal([.. encoding.GetBytes("// "), .. stray], bytes[^(6 + stray.Length)..]);
+        SecondRunChangesNothing();
+    }
 
     // Latin-1 characters, a character cut off, a surrogate, and bytes that are never in UTF-8; `|` in the text is where they go.
     private static readonly byte[][] Invalid = [[0xE9], [0xF0, 0x9F, 0x98], [0xED, 0xA0, 0x80, 0xFF, 0xC0]];

@@ -94,6 +94,25 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
 
 - **`tamp migrate nuke` keeps two more kinds of file as they are** ([#311](https://github.com/tamp-build/tamp/issues/311)). In a file with a UTF-8 byte order mark and some bytes that are not UTF-8, each of those bytes was replaced by the character U+FFFD, also in lines the migration did not change. **If you migrated such a file, compare it with the version before the migration.** In a file whose lines end with CR only, the added lines ended with LF.
 
+- **`tamp migrate nuke` leaves alone what is yours and only has the name of something of NUKE's** ([#311](https://github.com/tamp-build/tamp/issues/311)). A method such as `DeleteDirectory` or `CreateOrCleanDirectory` on a class of your own, or a property `AllProjects`, was rewritten, and the build no longer compiled. A `JobId` or `ServerUrl` of your own, your own `ForEach`, `When` or `[CI]`, `Parallel.ForEach`, and a member read through `.First()` or `t.Item2` got a marker that asked for work where there was none. All of these now stay as written, without a marker.
+
+- **`tamp migrate nuke` converts `NukeBuild` where it is used as a type** ([#311](https://github.com/tamp-build/tamp/issues/311)). `where T : NukeBuild`, `typeof(NukeBuild)` or a parameter of that type did not compile after the migration, and nothing in the build said why. They become `TampBuild`. In an `Execute<T>` wrapper of your own, the call to NUKE's is marked.
+
+- **`tamp migrate nuke`: names written in full, and components by an alias** ([#311](https://github.com/tamp-build/tamp/issues/311)). The marker on `Nuke.Common.Tools.DotNet.DotNetTasks.DotNetBuild` or `Nuke.Common.NukeBuild` said that Tamp has no counterpart. It now names the counterpart, and `Nuke.Common.NukeBuild.RootDirectory` is converted. A target reference such as `DependsOn<Cp>(x => x.Compile)`, with `Cp` an alias of `ICompile`, is converted too; its marker said that Tamp does not ship that component.
+
+- **`tamp migrate nuke`: build projects that did not restore after the migration** ([#311](https://github.com/tamp-build/tamp/issues/311)).
+
+  - With `xmlns="http://schemas.microsoft.com/developer/msbuild/2003"`, the project kept `Nuke.Common` and got an `<ItemGroup xmlns="">` that MSBuild refuses. It is now migrated like any other. **If an earlier version left that in your project**, run the migration again.
+  - An old framework in `TargetFrameworks`, or in a `Directory.Build.props`, stayed. In a list it is now replaced. For one from a `Directory.Build.props`, the build project gets a property of its own, and the shared file is not changed. `RollForward` is added in these cases too.
+
+- **`tamp migrate nuke` changes nothing when it can't write every file** ([#311](https://github.com/tamp-build/tamp/issues/311)). A read-only file stopped it part-way, with some files migrated and others not. It now checks first, names every file that is in the way, and exits with code 6 as before.
+
+- **`tamp migrate nuke` no longer loses comments and stray bytes** ([#311](https://github.com/tamp-build/tamp/issues/311)). A comment among the arguments of an attribute that the migration changes is now kept, on a line above the member. In a UTF-16 file, a last byte that is not part of a character stays.
+
+- **`tamp migrate nuke` marks a redeclared target in a finished build too** ([#311](https://github.com/tamp-build/tamp/issues/311)). A build that is already Tamp's and has a `new Target Zip` in an interface that inherits a `Zip` does not start. A run on it said nothing.
+
+- **`migration_status` counts the targets of a generic base class of your own** ([#300](https://github.com/tamp-build/tamp/issues/300)). For `class Build : BuildBase<Build>`, it said that the comparison with NUKE's targets was incomplete because `BuildBase` is not in the source, although it is. `migration_status` is new in this version (see Added), so this concerns you only if you built Tamp from `main`.
+
 - **`tamp migrate nuke` works with a link in the build directory that leads nowhere** ([#311](https://github.com/tamp-build/tamp/issues/311)). It stopped with an unhandled exception and migrated nothing. The rest is now migrated, and the console and the report name the link. If what it led to is code of the build, restore it first and migrate then.
 
 - **`tamp.sh` and `tamp.cmd` restore the tool manifest on every run** ([#242](https://github.com/tamp-build/tamp/issues/242)). They restored once and left a file, `.config/.tamp-tools-restored`. After that, a new `dotnet-tamp` version in `.config/dotnet-tools.json`, another user, or WSL beside Windows on the same checkout got `Run "dotnet tool restore"`. Restoring again takes a few tenths of a second and no network. Its report no longer goes to standard output.
