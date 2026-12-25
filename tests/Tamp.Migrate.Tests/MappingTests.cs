@@ -45,6 +45,7 @@ public sealed class MappingTests
         ["nuke_tool"] = [],
         ["inactive_code"] = [],
         ["outside_file"] = [],
+        ["own_attribute"] = ["names", "members"],
     };
 
     private static readonly Assembly[] InTree = [typeof(TampBuild).Assembly, typeof(DotNet).Assembly, typeof(ICompile).Assembly, typeof(IDotNetCompile).Assembly];

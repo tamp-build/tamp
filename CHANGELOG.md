@@ -98,6 +98,18 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
 
 - **`tamp migrate nuke --help` prints the help** ([#332](https://github.com/tamp-build/tamp/issues/332)). `--help`, `-h` and `--version` were unknown options after `nuke`, exit code 2. They now work there as they do without `nuke`, and nothing is migrated.
 
+- **`tamp migrate nuke` handles attributes of your own that extend one of NUKE's** ([#346](https://github.com/tamp-build/tamp/issues/346)). `class FeedAttribute : ParameterAttribute` left compiler errors that nothing in the build explained, because Tamp's attributes are sealed. The same went for your own `[Solution]`, `[Secret]`, `[GitRepository]`, `[NuGetPackage]`, `[PathVariable]` and the other attributes with which NUKE sets a member.
+
+  - An attribute that changes nothing, or only passes a text on, is replaced where you use it: `[Feed]` becomes `[Parameter("The feed")]`, and the class is removed.
+  - Any other gets a marker, on the class and on each use, that says what Tamp has instead. **If you migrated such a build with an earlier version**, change it by hand: extend `ValueInjectionAttribute` for a value that is computed.
+
+- **`tamp migrate nuke --verify` and `tamp mcp` with `<TargetFrameworks>`** ([#346](https://github.com/tamp-build/tamp/issues/346)). A build project with that property, even with one entry, was never started: `--verify` ended with exit code 5, and the tools of `tamp mcp` refused it.
+
+  - One entry is now started like a `<TargetFramework>`.
+  - **With several entries, `--verify` now exits with 7 if the build compiles.** The message names the `--framework` that `dotnet run` needs. `tamp` does not pass one, so use a single `<TargetFramework>` in the build project. `tamp mcp` still refuses such a project, and says the same.
+
+- **`tamp migrate nuke` no longer marks or rewrites members of another package's types** ([#346](https://github.com/tamp-build/tamp/issues/346)). `repo.Tags`, with `repo` a `Repository` of LibGit2Sharp, got a marker that said Tamp's `GitRepository` has no `Tags`. Where the type of the value is written in the code and is not NUKE's, such a member is now left alone. If the type can't be told, as in `var x = client.Get()`, the marker is still there.
+
 - **`tamp migrate nuke --verify` no longer passes a build that it compiled without part of the repository's settings** ([#326](https://github.com/tamp-build/tamp/issues/326)). `--verify` is new in this version (see Added), so this affects only builds of `main`. If MSBuild could not evaluate the build project, for example because a file named in `CustomAfterMicrosoftCommonTargets` imports one that is missing, verify compiled without those targets. A source file that they add was then not compiled, and its errors were not reported: exit code 0 was possible. This is now "not verified", exit code 5, with MSBuild's error.
 
 - **`tamp migrate nuke`: a build with an `Execute<T>` of its own, and `global::Build.IsLocalBuild`** ([#311](https://github.com/tamp-build/tamp/issues/311)). Both did not compile after the migration, and nothing in the build said why.

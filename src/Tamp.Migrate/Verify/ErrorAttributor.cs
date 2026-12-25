@@ -16,6 +16,9 @@ namespace Tamp.Migrate.Verify;
 internal sealed record RuleScope(IReadOnlyCollection<string> Names, bool NamesOnly = false)
 {
     public static readonly RuleScope None = new([]);
+
+    /// <summary>For a rule about the build's own attributes that extend one of NUKE's: the members they had from it. Null for any other.</summary>
+    public IReadOnlyCollection<string>? Inherited { get; init; }
 }
 
 /// <summary>
@@ -50,7 +53,9 @@ internal sealed record RuleScope(IReadOnlyCollection<string> Names, bool NamesOn
 /// that isn't found, in a file the project has a marker for because it is outside the build directory and was left alone.</item>
 /// </list>
 /// A marker about names (<see cref="RuleScope.NamesOnly"/>: <c>EnvironmentInfo.IsWin</c>, <c>[Required]</c>) claims those
-/// names where they stand under it and nothing else: not the rest of the statement, and no declaration.
+/// names where they stand under it and nothing else: not the rest of the statement, and no declaration. One above a class that
+/// extends one of NUKE's attributes (<see cref="RuleScope.Inherited"/>) claims what the class has from it: the base, the call of
+/// its constructor, and the members it overrides or reads.
 /// What it deliberately doesn't do: guess where a name that can't be found came from. A missing
 /// <c>ForEach</c> could belong to a kept, marked <c>using Nuke.Common.Utilities.Collections</c> or to a
 /// namespace the rewriter mapped and dropped; nothing in the source says which, so it stays unflagged.
@@ -279,7 +284,10 @@ internal sealed class ErrorAttributor
                     if (scope.NamesOnly)
                     {
                         var written = scope.Names.Count > 0 ? scope.Names : NamesIn(trivia.ToString()[(match.Index + match.Length)..]);
-                        foreach (var span in Named(anchor, written)) model.Regions.Add(new Region(span, [], id, line));
+                        // `Rg("..")` on a tool that such an attribute injected: as under a marker for NUKE's own.
+                        if (scope.Inherited is not null && anchor is FieldDeclarationSyntax { Declaration: { Type: var type } tools } && SimpleName(type) == "Tool")
+                            model.Declarations.AddRange(tools.Variables.Select(v => ((TypePath(anchor.Parent!), v.Identifier.Text), new FlaggedBy(FlaggedVia.Declaration, id, source.Path, line))));
+                        foreach (var span in scope.Inherited is { } inherited ? OwnAttribute(anchor, written, inherited) : Named(anchor, written)) model.Regions.Add(new Region(span, [], id, line));
                         continue;
                     }
                     var names = scope.Names;
@@ -357,6 +365,51 @@ internal sealed class ErrorAttributor
                     yield return name.Parent is QualifiedNameSyntax whole ? whole.Span : name.Span;
                 }
             }
+        }
+
+        // What only fails because an attribute of the build's own no longer extends NUKE's: in its class, and where it is used.
+        private static IEnumerable<TextSpan> OwnAttribute(SyntaxNode anchor, IReadOnlyCollection<string> names, IReadOnlyCollection<string> inherited)
+        {
+            if (anchor is ClassDeclarationSyntax cls && names.Contains(cls.Identifier.Text))
+            {
+                if (cls.BaseList is { Types: [var extended, ..] }) yield return extended.Span;
+                foreach (var usage in cls.AttributeLists.SelectMany(l => l.Attributes).Where(a => Syntax.AttributeName(a) == "AttributeUsage")) yield return usage.Span;
+                foreach (var node in cls.DescendantNodes(n => n == cls || n is not BaseTypeDeclarationSyntax))
+                {
+                    switch (node)
+                    {
+                        case ConstructorInitializerSyntax { ThisOrBaseKeyword: var keyword } toBase when keyword.IsKind(SyntaxKind.BaseKeyword):
+                            yield return TextSpan.FromBounds(toBase.SpanStart, toBase.ArgumentList.OpenParenToken.Span.End);
+                            break;
+                        case MethodDeclarationSyntax m when Overrides(m, m.Identifier): yield return m.Identifier.Span; break;
+                        case PropertyDeclarationSyntax p when Overrides(p, p.Identifier): yield return p.Identifier.Span; break;
+                        case SimpleNameSyntax name when inherited.Contains(name.Identifier.Text)
+                            && (name.Parent is not MemberAccessExpressionSyntax access || access.Expression == name || access.Expression is ThisExpressionSyntax or BaseExpressionSyntax):
+                            yield return name.Span;
+                            break;
+                    }
+                }
+                yield break;
+            }
+
+            var own = anchor is BaseTypeDeclarationSyntax ? anchor.DescendantNodes(n => n == anchor || n is not MemberDeclarationSyntax) : Own(anchor);
+            foreach (var node in own)
+            {
+                switch (node)
+                {
+                    case AttributeSyntax a when names.Contains($"[{a.Name}]"):
+                        yield return a.Name.Span;
+                        foreach (var set in a.ArgumentList?.Arguments.Select(x => x.NameEquals).OfType<NameEqualsSyntax>() ?? []) yield return set.Span;
+                        break;
+                    case GenericNameSyntax g when g.TypeArgumentList.Arguments.Any(IsIt): yield return g.Span; break;
+                    case CastExpressionSyntax c when IsIt(c.Type): yield return TextSpan.FromBounds(c.SpanStart, c.CloseParenToken.Span.End); break;
+                    case DeclarationPatternSyntax d when IsIt(d.Type): yield return d.Type.Span; break;
+                }
+            }
+
+            bool IsIt(TypeSyntax type) => SimpleName(type) is { } name && names.Contains(name);
+            bool Overrides(MemberDeclarationSyntax member, SyntaxToken name) => member.Modifiers.Any(SyntaxKind.OverrideKeyword)
+                && (inherited.Contains(name.Text) || name.Text is "TypeId" or "Match" or "IsDefaultAttribute");
         }
 
         // What a marker on this node claims by containment (before the nested statements are taken out).

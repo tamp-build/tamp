@@ -92,6 +92,50 @@ public sealed class BuildStarterTests
         Assert.Contains("--verify-timeout", start.Reason, StringComparison.Ordinal);
     }
 
+    // ------------------------------------------------------------------ <TargetFrameworks> (#346)
+
+    // dotnet, as it answers for a project with these frameworks. The guard's own check fails here, which is after the point:
+    // what it says of a real build is in BuildStartTests.
+    private static (BuildStart Start, List<string> Calls) StartWith(string frameworks, int exit = 0)
+    {
+        var project = Path.Combine(Root, "build", "_build.csproj");
+        var calls = new List<string>();
+        var start = new BuildStarter((_, arguments, _, _) =>
+        {
+            calls.Add(string.Join(' ', arguments).Replace(project, "P", StringComparison.Ordinal));
+            if (arguments[0] == "msbuild") return new(exit, $"{{\"Properties\":{{\"TargetFrameworks\":\"{frameworks}\",\"TargetFramework\":\"\"}}}}", "", TimedOut: false);
+            return arguments.Contains("-f") ? new(1, "", $"{project} : error CS0103: x\n", TimedOut: false) : new(1, "", $"{project} : error MSB4057: The target \"ComputeRunArguments\" does not exist in the project.\n", TimedOut: false);
+        }).Start(Root, project, TimeSpan.FromMinutes(1));
+        return (start, calls);
+    }
+
+    [Theory]
+    [InlineData("net10.0", "net10.0")]
+    [InlineData(" net10.0 ; ", "net10.0")]
+    [InlineData("net11.0;net10.0", "net11.0")]
+    public void A_Project_With_TargetFrameworks_Is_Checked_For_The_First(string frameworks, string first)
+    {
+        var (start, calls) = StartWith(frameworks);
+
+        Assert.Equal(["build", "msbuild", "build"], calls.Select(c => c.Split(' ')[0]));
+        Assert.StartsWith($"build P -f {first} ", calls[2], StringComparison.Ordinal);
+        Assert.Equal(StartOutcome.NotVerified, start.Outcome); // refused by the check, so not run
+    }
+
+    /// <summary>No answer, or none that is the name of a framework: as before, it is not run.</summary>
+    [Theory]
+    [InlineData("", 0)]
+    [InlineData("net10.0", 1)]
+    [InlineData("--property:X=1", 0)]
+    public void Without_A_Framework_To_Name_It_Is_Not_Run(string frameworks, int exit)
+    {
+        var (start, calls) = StartWith(frameworks, exit);
+
+        Assert.Equal(["build", "msbuild"], calls.Select(c => c.Split(' ')[0]));
+        Assert.Equal(StartOutcome.NotVerified, start.Outcome);
+        Assert.Contains("MSB4057", start.Reason, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void A_Dotnet_That_Can_Not_Be_Started_Leaves_The_Start_Not_Verified()
     {
