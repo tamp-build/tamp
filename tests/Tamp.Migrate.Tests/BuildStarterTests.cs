@@ -92,6 +92,66 @@ public sealed class BuildStarterTests
         Assert.Contains("--verify-timeout", start.Reason, StringComparison.Ordinal);
     }
 
+    // ------------------------------------------------------------------ what --list passes over (#381)
+
+    private static BuildStart Plan(int exit, string stderr) =>
+        BuildStarter.ReadPlan(exit, stderr.Replace("{root}", Root, StringComparison.Ordinal), Root, new Hashtable());
+
+    /// <summary>2: no default target, which Tamp says after it has filled in the members.</summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(2)]
+    public void A_Plan_That_Got_Past_The_Injected_Members_Leaves_Nothing_Open(int exit) =>
+        Assert.Equal(new BuildStart { Outcome = StartOutcome.Started }, Plan(exit, "tamp: whatever\n"));
+
+    /// <summary>All of Tamp's message, in one line, and nothing the build printed before or after it.</summary>
+    [Fact]
+    public void A_Solution_That_Can_Not_Be_Told_Is_A_Build_That_Does_Not_Start()
+    {
+        var start = Plan(1, "tamp: hunter2\ntamp: Failed to inject value into 'Solution' via [SolutionAttribute]: [Solution] found multiple solution files in the subtree under {root}:\r\n  src/A.sln\r\n  src/B.sln\r\nSet Path explicitly — so.\r\nhunter2\n");
+
+        Assert.Equal(new BuildStart
+        {
+            Outcome = StartOutcome.Failed,
+            RunWith = "--plan",
+            ExitCode = 1,
+            ExceptionType = "System.InvalidOperationException",
+            Message = "Failed to inject value into 'Solution' via [SolutionAttribute]: [Solution] found multiple solution files in the subtree under the repository root: src/A.sln; src/B.sln; Set Path explicitly — so.",
+        }, start);
+        Assert.Equal(MigrateExitCodes.DoesNotStart, VerifyReport.Compiled("build/_build.csproj", []).With(start).ExitCode);
+    }
+
+    /// <summary>A tool that isn't on this machine may be on the one that builds: it is said, and it is no failure.</summary>
+    [Fact]
+    public void Another_Member_That_Can_Not_Be_Filled_In_Is_Said_And_Is_Not_A_Failure()
+    {
+        var start = Plan(1, "tamp: Failed to inject value into 'Docker' via [FromPathAttribute]: hunter2\n");
+
+        Assert.Equal((StartOutcome.Started, true), (start.Outcome, start.HidesOthers));
+        Assert.StartsWith("`Docker` ([FromPath]) could not be filled in on this machine", start.NotChecked, StringComparison.Ordinal);
+        Assert.DoesNotContain("hunter2", start.NotChecked, StringComparison.Ordinal);
+        Assert.Equal(MigrateExitCodes.Success, VerifyReport.Compiled("build/_build.csproj", []).With(start).ExitCode);
+    }
+
+    [Theory]
+    [InlineData(1, "tamp: hunter2\n")]
+    [InlineData(134, "tamp: Failed to inject value into 'S' via [SolutionAttribute]: hunter2\nUnhandled exception. System.Exception: hunter2\n")]
+    public void A_Plan_That_Failed_In_Another_Way_Leaves_It_Open(int exit, string stderr)
+    {
+        var start = Plan(exit, stderr);
+
+        Assert.Equal((StartOutcome.Started, false), (start.Outcome, start.HidesOthers));
+        Assert.Contains($"it exited with code {exit}, so it was not checked", start.NotChecked, StringComparison.Ordinal);
+        Assert.DoesNotContain("hunter2", start.NotChecked, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void The_Repository_Root_Is_Taken_Out_Of_A_Message_And_A_Directory_That_Only_Starts_Like_It_Is_Not()
+    {
+        Assert.Equal("under the repository root. Set", BuildStarter.Safe($"under {Root}. Set", Root, new Hashtable()));
+        Assert.Equal($"under {Root}.old and {Root}2", BuildStarter.Safe($"under {Root}.old and {Root}2", Root, new Hashtable()));
+    }
+
     // ------------------------------------------------------------------ <TargetFrameworks> (#346)
 
     // dotnet, as it answers for a project with these frameworks. The guard's own check fails here, which is after the point:

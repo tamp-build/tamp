@@ -69,7 +69,10 @@ internal sealed class InProcessCompiler : IBuildCompiler
     {
         Starts++;
         var ran = InProcessBuild.Run(_compiled ?? throw new InvalidOperationException("nothing was compiled"), "--list");
-        return BuildStarter.Read(ran.Exit, ran.Stderr, root, new Dictionary<string, string>());
+        var listed = BuildStarter.Read(ran.Exit, ran.Stderr, root, new Dictionary<string, string>());
+        if (listed.Outcome != StartOutcome.Started) return listed;
+        ran = InProcessBuild.Run(_compiled, "--plan", "--format", "json");
+        return BuildStarter.ReadPlan(ran.Exit, ran.Stderr, root, new Dictionary<string, string>());
     }
 }
 

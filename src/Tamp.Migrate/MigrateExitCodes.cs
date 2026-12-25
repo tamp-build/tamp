@@ -10,7 +10,8 @@ internal static class MigrateExitCodes
     /// <summary>
     /// Migrated (or reported, with <c>--dry-run</c>). With <c>--verify</c>: the migrated build was compiled, the
     /// error list is the whole list, and no error in it is unflagged; and if there is no error at all, the build
-    /// also starts (it was run with <c>--list</c>).
+    /// also starts (it was run with <c>--list</c>, and with <c>--plan</c>, which fills in its injected members). One of those other
+    /// than <c>[Solution]</c> that can't be filled in, such as a tool that isn't on this machine, is reported and still 0.
     /// </summary>
     public const int Success = 0;
 
@@ -45,7 +46,8 @@ internal static class MigrateExitCodes
 
     /// <summary>
     /// <c>--verify</c>: the migrated build compiles and does not start: run with <c>--list</c>, which runs no target,
-    /// it failed, or <c>dotnet run</c> needs a <c>--framework</c> to run it at all, which <c>tamp</c> doesn't pass. Not <see cref="UnflaggedErrors"/>, which is about what the compiler found.
+    /// it failed, or it lists its targets and Tamp can't load its <c>[Solution]</c>, which stops it before any target,
+    /// or <c>dotnet run</c> needs a <c>--framework</c> to run it at all, which <c>tamp</c> doesn't pass. Not <see cref="UnflaggedErrors"/>, which is about what the compiler found.
     /// </summary>
     public const int DoesNotStart = 7;
 

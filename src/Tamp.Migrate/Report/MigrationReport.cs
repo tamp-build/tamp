@@ -229,10 +229,14 @@ public sealed class MigrationReport
                 foreach (var why in v.BuildErrors) md.AppendLine($"- {why}");
                 return;
             case VerifyStatus.Clean:
-                md.AppendLine($"`{v.Project}` compiles: no compiler errors. It also starts: `--list` ran to its end. No target was run.");
+                md.AppendLine(v.Start?.NotChecked is null
+                    ? $"`{v.Project}` compiles: no compiler errors. It also starts: `--list` ran to its end, and so did `--plan`, which also fills in the injected members (`[Solution]`, `[FromPath]` and the like). No target was run."
+                    : $"`{v.Project}` compiles: no compiler errors. It also lists its targets: `--list` ran to its end. No target was run. **Not all was checked:** {v.Start.NotChecked}");
                 return;
             case VerifyStatus.DoesNotStart:
-                md.AppendLine($"`{v.Project}` compiles, but **it does not start**: run with `--list`, which runs no target, it failed. Every other run fails the same way.").AppendLine();
+                md.AppendLine(v.Start?.RunWith is { } with
+                    ? $"`{v.Project}` compiles, but **it does not start**: it lists its targets with `--list`, which passes over injected members that can't be filled in. Run with `{with}`, which runs no target, it failed, and so does every run of a target."
+                    : $"`{v.Project}` compiles, but **it does not start**: run with `--list`, which runs no target, it failed. Every other run fails the same way.").AppendLine();
                 md.AppendLine($"- {Cell(v.Start?.Why ?? "")}");
                 return;
             case VerifyStatus.StartNotVerified:

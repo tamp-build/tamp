@@ -154,7 +154,7 @@ internal static class Program
         // With --dry-run nothing was rewritten, so this compiles the build as it stands (a migrated one, re-checked).
         if (verify)
         {
-            Console.WriteLine($"tamp-migrate: verify: compiling the build project under {buildDir}, and starting it with --list if it compiles ...");
+            Console.WriteLine($"tamp-migrate: verify: compiling the build project under {buildDir}, and starting it with --list and --plan if it compiles ...");
             // Before the compile: an edit made while it runs is not in the result.
             var inputs = BuildInputs.Hash(root, buildDir);
             var takenAt = DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
@@ -297,10 +297,12 @@ internal static class Program
         switch (v.Status)
         {
             case VerifyStatus.Clean:
-                Console.WriteLine($"tamp-migrate: verify: {v.Project} compiles and starts (--list). No compiler errors.");
+                Console.WriteLine(v.Start?.NotChecked is { } open
+                    ? $"tamp-migrate: verify: {v.Project} compiles and lists its targets (--list). No compiler errors. Not all was checked: {open}"
+                    : $"tamp-migrate: verify: {v.Project} compiles and starts (--list, and --plan, which also fills in its injected members). No compiler errors. No target was run.");
                 break;
             case VerifyStatus.DoesNotStart:
-                Console.Error.WriteLine($"tamp-migrate: verify: {v.Project} compiles, but it does not start (run with --list, it failed):");
+                Console.Error.WriteLine($"tamp-migrate: verify: {v.Project} compiles, but it does not start ({(v.Start?.RunWith is { } with ? $"it lists its targets, and run with {with}, as with any target, it failed" : "run with --list, it failed")}):");
                 Console.Error.WriteLine($"  {v.Start?.Why}");
                 break;
             case VerifyStatus.StartNotVerified:
@@ -379,8 +381,9 @@ internal static class Program
         w.WriteLine("                   the compiler errors to the report, each tied to the marker that accounts for it.");
         w.WriteLine("                   Errors with no marker behind them are reported as unflagged. With --dry-run it");
         w.WriteLine("                   compiles the build as it stands: use that to re-check a build already migrated.");
-        w.WriteLine("                   A build that compiles is then run with --list, which runs no target but does run the");
-        w.WriteLine("                   build class's constructor and field initializers.");
+        w.WriteLine("                   A build that compiles is then run with --list and with --plan, which run no target but do");
+        w.WriteLine("                   run the build class's constructor and field initializers and fill in its injected members");
+        w.WriteLine("                   ([NuGetPackage] installs its tool).");
         w.WriteLine("  --verify-timeout how long all of that may take, in seconds (default 900); past it the build is stopped");
         w.WriteLine("  --allow-dirty    run even if the git working tree has uncommitted changes");
         w.WriteLine("  --package-major  major for versioned wrappers, e.g. 8 for Tamp.NetCli.V8 (default: newest)");
@@ -397,7 +400,8 @@ internal static class Program
         w.WriteLine("  read to the end. 5 is not a pass.");
         w.WriteLine("  6 a report file at the root can't be read or replaced, or a file the migration has to change can't be");
         w.WriteLine("  written (read-only, open elsewhere). Checked before anything is changed.");
-        w.WriteLine("  7 --verify: the build compiles and does not start. The report has the exception.");
+        w.WriteLine("  7 --verify: the build compiles and does not start, or it lists its targets and stops before any of");
+        w.WriteLine("  them because Tamp can't tell which solution its [Solution] is. The report has the exception.");
     }
 }
 

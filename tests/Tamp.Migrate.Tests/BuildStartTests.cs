@@ -92,6 +92,44 @@ public sealed class BuildStartTests : IDisposable
         Assert.False(File.Exists(Path.Combine(_root, "TARGET-RAN.txt")));
     }
 
+    /// <summary>#381: it lists its targets, and stops before any of them. With a solution in the root it is clean, and still nothing ran.</summary>
+    [Fact]
+    public void A_Build_With_Two_Solutions_Below_The_Root_Does_Not_Start_Until_Tamp_Can_Tell_Which()
+    {
+        const string Solution = "Microsoft Visual Studio Solution File, Format Version 12.00\nGlobal\nEndGlobal\n";
+        Write("repo/build/Build.cs", Build("").Replace("public Build()", "[Solution] readonly Solution Solution = null!;\n\n    public Build()", StringComparison.Ordinal));
+        Write("repo/src/A.sln", Solution);
+        Write("repo/src/B.sln", Solution);
+
+        var exit = Verify();
+
+        var verify = VerifyReport.Read(File.ReadAllText(Path.Combine(_root, "tamp-migration.json")))!;
+        Assert.True(verify.Status == VerifyStatus.DoesNotStart, Describe(verify));
+        Assert.Equal((MigrateExitCodes.DoesNotStart, "--plan"), (exit, verify.Start?.RunWith));
+        Assert.Contains($"under the repository root: src{Path.DirectorySeparatorChar}A.sln; src{Path.DirectorySeparatorChar}B.sln; Set Path", verify.Start?.Message, StringComparison.Ordinal);
+
+        // The second start has the same limits as the first.
+        var calls = new List<IReadOnlyList<string>>();
+        var project = Path.Combine(_root, "build", "_build.csproj");
+        var stopped = new BuildStarter((dotnet, arguments, directory, limit) =>
+        {
+            calls.Add(arguments);
+            return arguments.Contains("--plan") ? new DotnetBuildCompiler.Finished(-1, "", "", TimedOut: true) : RunReport.RunToItsEnd(dotnet, arguments, directory, limit);
+        }).Start(_root, project, TimeSpan.FromMinutes(10));
+        Assert.Equal(StartOutcome.NotVerified, stopped.Outcome);
+        Assert.Contains("Run with --plan, which fills in its injected members too, it did not end within the time limit", stopped.Reason, StringComparison.Ordinal);
+        Assert.Equal(["run", "--no-build", "--no-launch-profile", "--project", project, "--", "--plan", "--format", "json"], calls[^1]);
+
+        Write("repo/A.sln", Solution);
+
+        exit = Verify();
+
+        verify = VerifyReport.Read(File.ReadAllText(Path.Combine(_root, "tamp-migration.json")))!;
+        Assert.True(verify.Status == VerifyStatus.Clean, Describe(verify));
+        Assert.Equal((MigrateExitCodes.Success, null), (exit, verify.Start?.NotChecked));
+        Assert.False(File.Exists(Path.Combine(_root, "TARGET-RAN.txt")));
+    }
+
     /// <summary>
     /// NUKE's namespaces come from a file above the build that another project uses. The file stays as it is, the migrated
     /// build compiles and starts, and with warnings as errors: nothing is imported that isn't there, or twice.

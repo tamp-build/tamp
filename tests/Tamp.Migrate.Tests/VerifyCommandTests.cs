@@ -242,6 +242,54 @@ public sealed class VerifyCommandTests : IDisposable
         Assert.Equal(migrated, Snapshot());
     }
 
+    /// <summary>#381: Tamp's own message for a file that isn't there, from the build as it is run. <c>--list</c> says nothing of it.</summary>
+    [Fact]
+    public void A_Build_Whose_Solution_Can_Not_Be_Loaded_Exits_Seven_Though_It_Lists_Its_Targets()
+    {
+        Write(CleanBuild.Replace("AbsolutePath ArtifactsDirectory", "[Nuke.Common.ProjectModel.Solution(\"no/such-381.sln\")] readonly Nuke.Common.ProjectModel.Solution Solution;\n\n    AbsolutePath ArtifactsDirectory", StringComparison.Ordinal));
+
+        var (exit, verify, markdown) = Verify("--allow-dirty");
+
+        Assert.Equal((7, VerifyStatus.DoesNotStart, "--plan"), (exit, verify.Status, verify.Start?.RunWith));
+        Assert.StartsWith("Failed to inject value into 'Solution' via [SolutionAttribute]: [Solution(\"no/such-381.sln\")]", verify.Start?.Message, StringComparison.Ordinal);
+        Assert.Contains("**it does not start**: it lists its targets with `--list`", markdown, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// #381: the build stops at a tool that isn't here, before it gets to its solution. Where the tool is, it would stop at that:
+    /// two below the root, and none in it.
+    /// </summary>
+    [Theory]
+    [InlineData("[Solution] readonly Solution Solution;", 7)]
+    [InlineData("[Solution(\"src/A.sln\")] readonly Solution Solution;", 0)]
+    [InlineData("[Solution(Path = \"src/C.sln\")] readonly Solution Solution;", 7)]
+    [InlineData("[Solution(Name)] readonly Solution Solution; const string Name = \"src/C.sln\";", 0)] // not computed
+    [InlineData("[Solution] static readonly Solution Solution;", 0)] // Tamp doesn't fill it in
+    [InlineData("} class Other { [Solution] readonly Solution Solution;", 0)] // nor in a class that isn't run
+    [InlineData("} class SolutionAttribute : System.Attribute { } class Other {", 0)]
+    public void A_Tool_That_Is_Not_Here_Does_Not_Hide_The_Solution(string member, int expected)
+    {
+        Directory.CreateDirectory(Path.Combine(_root, ".git"));
+        Directory.CreateDirectory(Path.Combine(_root, "src"));
+        File.WriteAllText(Path.Combine(_root, "src", "A.sln"), "");
+        File.WriteAllText(Path.Combine(_root, "src", "B.sln"), "");
+        Directory.CreateDirectory(Path.Combine(_root, "build"));
+        File.WriteAllText(Path.Combine(_root, "build", "_build.csproj"), "<Project />\n");
+        File.WriteAllText(Path.Combine(_root, "build", "Build.cs"), $"using Tamp; class Build : TampBuild {{ static int Main(string[] a) => Execute<Build>(a); {member} }}\n");
+        var stopped = BuildStarter.ReadPlan(1, "tamp: Failed to inject value into 'Docker' via [FromPathAttribute]: x\n", _root, new Dictionary<string, string>());
+
+        var exit = Program.Run(["nuke", "--root", _root, "--dry-run", "--verify"], new CannedCompiler(new CompileResult { Succeeded = true }, stopped));
+
+        var verify = VerifyReport.Read(File.ReadAllText(Path.Combine(_root, "tamp-migration.json")))!;
+        Assert.Equal(expected, exit);
+        if (expected == 7) Assert.StartsWith("`Solution`: [Solution", verify.Start?.Reason, StringComparison.Ordinal);
+        else
+        {
+            Assert.Contains("`Docker` ([FromPath])", verify.Start?.NotChecked, StringComparison.Ordinal);
+            Assert.Contains("**Not all was checked:** `Docker`", File.ReadAllText(Path.Combine(_root, "tamp-migration.md")), StringComparison.Ordinal);
+        }
+    }
+
     [Fact]
     public void A_Build_That_Was_Not_Seen_To_Start_Is_Not_Clean()
     {
@@ -277,6 +325,8 @@ public sealed class VerifyCommandTests : IDisposable
             new BuildStart { Outcome = StartOutcome.Started },
             new BuildStart { Outcome = StartOutcome.Failed, ExitCode = 1, ExceptionType = "System.Exception", Message = "m" },
             new BuildStart { Outcome = StartOutcome.Failed, ExitCode = 2, Reason = "r" },
+            new BuildStart { Outcome = StartOutcome.Failed, RunWith = "--plan", ExitCode = 1, Message = "m" },
+            new BuildStart { Outcome = StartOutcome.Started, NotChecked = "n" },
             BuildStart.NotVerified("r"),
         })
         {

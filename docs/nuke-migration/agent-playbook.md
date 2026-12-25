@@ -7,7 +7,7 @@ description: The loop an agent follows after `tamp migrate nuke` to take a migra
 
 You are finishing a migration that `tamp migrate nuke` started. The rewriter converted what it could and left a `// TAMP-MIGRATE(<rule-id>): …` marker at what it could not. You need this page, the [mapping reference](mapping-reference.md) and the tools below. Read this page to the end before you edit anything.
 
-**No markers and a `clean` verify is the halfway point, not the end.** `clean` covers two things: the build compiles, and it starts (it was run with `--list`, so Tamp could construct it and build its target graph). It does not cover **what the targets do when they run**: `--list` runs none of them, and some code compiles, carries no marker and still does the wrong thing, or nothing. [Phase 3](#phase-3-run-it) is where you find it.
+**No markers and a `clean` verify is the halfway point, not the end.** `clean` covers two things: the build compiles, and it starts (it was run with `--list` and `--plan`, so Tamp could construct it, build its target graph and fill in its injected members). If `start.notChecked` is there, one of those members could not be filled in on this machine, such as a tool that isn't installed: no target runs until it is. It does not cover **what the targets do when they run**: neither runs any of them, and some code compiles, carries no marker and still does the wrong thing, or nothing. [Phase 3](#phase-3-run-it) is where you find it.
 
 ## Tools
 
@@ -24,7 +24,7 @@ You are finishing a migration that `tamp migrate nuke` started. The rewriter con
 
 If `compile_diagnostics` is missing, your Tamp predates it: use the command line.
 
-`incomplete`, `not-compiled` and `start-not-verified` (exit code 5) are not a pass. For the first two, fix the syntax error or the restore first; for the third, `start.reason` says why the build was not started, or that it ran past the time limit. If the reason for either is that output could not be read to the end, run the check once more; if it comes back, something the build starts stays running and holds its output open. `does-not-start` (exit code 7) means that it compiles and every run of it fails: `start` has the exception, or the reason, and it is yours to fix before anything else. For a project with several `<TargetFrameworks>` the reason names the `--framework` it starts with: `tamp` passes none, so give the project a single `<TargetFramework>`. `not-run` says nothing about the build: the check itself could not be made, and `notVerified` says why.
+`incomplete`, `not-compiled` and `start-not-verified` (exit code 5) are not a pass. For the first two, fix the syntax error or the restore first; for the third, `start.reason` says why the build was not started, or that it ran past the time limit. If the reason for either is that output could not be read to the end, run the check once more; if it comes back, something the build starts stays running and holds its output open. `does-not-start` (exit code 7) means that it compiles and every run of a target fails: `start` has the exception, or the reason, and it is yours to fix before anything else. If that is Tamp not finding the solution (none, or several below the root and none in it), give `[Solution]` the path. For a project with several `<TargetFrameworks>` the reason names the `--framework` it starts with: `tamp` passes none, so give the project a single `<TargetFramework>`. `not-run` says nothing about the build: the check itself could not be made, and `notVerified` says why.
 
 ## Phase 1: record what NUKE does
 
@@ -103,7 +103,7 @@ On a finished build, `tamp migrate nuke --dry-run --verify` says that 0 files wo
 ## Done when
 
 - no marker is left, in the `.csproj` either;
-- verify is `clean`: the build compiles and starts;
+- verify is `clean`, with no `start.notChecked` that you have not looked into: the build compiles and starts;
 - every NUKE target exists with the same dependencies and order, and you can explain each extra one;
 - the safe targets ran, and their commands match NUKE's or the difference is written down;
 - your report lists the behaviour that changed, the targets you did not run, and what CI still needs.
