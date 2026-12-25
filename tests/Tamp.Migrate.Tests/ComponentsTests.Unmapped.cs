@@ -177,6 +177,94 @@ public sealed partial class ComponentsTests
         Assert.Contains("Build derives from Ext.BaseBuild, which isn't in the build's files", output, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("global::Build.IsLocalBuild")]
+    [InlineData("global::My.Ns.Build.IsServerBuild")]
+    [InlineData("My.Ns.Build.IsServerBuild")]
+    [InlineData("B.IsLocalBuild")]
+    public void IsLocalBuild_On_A_Qualified_Build_Class_Is_Converted(string read)
+    {
+        var (output, report) = Converted("using System;\nusing Nuke.Common;\nusing B = Build;\n\nclass Build : NukeBuild { }\nnamespace My.Ns { class Build : NukeBuild { } }\nnamespace Zed { class Build { public static bool IsLocalBuild => true; } }\n\n"
+            + $"static class M\n{{\n    public static bool Here => {read};\n    public static string Name => nameof({read});\n    public static bool Other => Zed.Build.IsLocalBuild && global::Zed.Build.IsLocalBuild;\n}}\n");
+        Assert.Empty(report.Markers);
+        Assert.DoesNotContain(read, output, StringComparison.Ordinal);
+        Assert.Contains($"Name => \"{read.Split('.')[^1]}\";", output, StringComparison.Ordinal);
+        Assert.Contains("Other => Zed.Build.IsLocalBuild && global::Zed.Build.IsLocalBuild;", output, StringComparison.Ordinal); // not a build class
+    }
+
+    [Fact]
+    public void IsLocalBuild_On_A_Qualified_Build_Class_With_An_Unknown_Base_Is_Marked()
+    {
+        var (output, _) = Run(OnlyNuke + "class Build : Ext.BaseBuild\n{\n    Target A => _ => _.Executes(() => { });\n}\n\nstatic class M\n{\n    public static bool Here => global::Build.IsLocalBuild;\n}\n");
+        MarkerIsAbove(output, "injection.is-local-build", "public static bool Here => global::Build.IsLocalBuild;");
+    }
+
+    // ------------------------------------------------------------------ an Execute<T> of the build's own
+
+    private static string WithExecute(string own, string body = "", string main = "Execute<Build>(x => x.Pack)", string before = "") =>
+        "using System;\n" + OnlyNuke + $"{before}class Build : NukeBuild\n{{\n    public static int Main() => {main};\n    {own}\n    void Q() {{ {body} }}\n    string Name => \"n\";\n    Target Pack => _ => _.Executes(() => {{ }});\n}}\n";
+
+    /// <summary>C# calls the one of the build class only if it can take the arguments, and else NUKE's.</summary>
+    [Theory]
+    [InlineData("static int Execute<T>(int n) => n;", "Execute<Build>(3);")]
+    [InlineData("static int Execute<T>(string a, int n) => n;", "Execute<Build>(\"a\", 3);")]
+    [InlineData("static int Execute<T>() => 0;", "Execute<Build>();")]
+    [InlineData("static int Execute<T>(T value) => 0;", "Execute<string>(\"a\");")]
+    [InlineData("static int Execute<T>(Func<T, int> f) => 0;", "Execute<string>(x => x.Length);")]
+    [InlineData("static int Execute<T>(Func<int, T, int> f) => 0;", "Execute<string>((n, x) => n);")]
+    [InlineData("static int Execute<T>(string[] a) => 0; static int Execute<T>(int n, int m = 0) => 0;", "Execute<string>(1);")]
+    [InlineData("static int Execute(Func<Build, Target> f) => 0;", "Execute(x => x.Pack);")]
+    public void A_Call_The_Builds_Own_Execute_Cannot_Take_Is_For_Nukes(string own, string body)
+    {
+        var (output, report) = Converted(WithExecute(own, body));
+        Assert.Empty(report.Markers);
+        Assert.Contains("Main(string[] args) => Execute<Build>(args);", output, StringComparison.Ordinal);
+        Assert.Contains("_.Default()", output, StringComparison.Ordinal);
+        Assert.Contains(own, output, StringComparison.Ordinal);
+        Assert.Contains($"{{ {body} }}", output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void An_Execute_Of_A_Base_In_The_Files_Is_Looked_At_Too()
+    {
+        var (output, _) = Converted(OnlyNuke + "abstract class BaseBuild : NukeBuild\n{\n    protected static int Execute<T>(int n) => n;\n}\n\nclass Build : BaseBuild\n{\n    public static int Main() => Build.Execute<Build>(x => x.Pack);\n    int Q() => Execute<Build>(3) + Build.Execute<Build>(4);\n    Target Pack => _ => _.Executes(() => { });\n}\n");
+        Assert.Contains("Main(string[] args) => Build.Execute<Build>(args);", output, StringComparison.Ordinal);
+        Assert.Contains("Q() => Execute<Build>(3) + Build.Execute<Build>(4);", output, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("static int Execute<T>(Func<T, Target> f) => 0;")]
+    [InlineData("static int Execute<T>(params System.Linq.Expressions.Expression<Func<T, Target>>[] f) => 0;")]
+    [InlineData("static int Execute<T>(Func<T, object> f, int n = 0) => 0;")]
+    public void A_Call_The_Builds_Own_Execute_Takes_Is_Left(string own)
+    {
+        var (output, report) = Checked(WithExecute(own));
+        Assert.Contains("    public static int Main() => Execute<Build>(x => x.Pack);\n", output, StringComparison.Ordinal);
+        Assert.Empty(report.Markers);
+    }
+
+    /// <summary>A delegate of the build's own, and a member that is no target: what the lambda gives isn't looked up.</summary>
+    [Theory]
+    [InlineData("static int Execute<T>(Pick<T> f) => 0;", "", "Execute<Build>(x => x.Pack)", "public static int Main() =>")]
+    [InlineData("static int Execute<T>(Func<T, string> f) => 0;", "Execute<Build>(x => x.Name);", "0", "Execute<Build>(x => x.Name); }")]
+    public void A_Call_That_May_Be_For_Either_Is_Left_And_Marked(string own, string body, string main, string at)
+    {
+        var (output, report) = Checked(WithExecute(own, body, main, "delegate object Pick<T>(T build);\n"));
+        MarkerIsAbove(output, "boilerplate.entrypoint-default", at);
+        Assert.Contains("The build declares an Execute<T> of its own", Assert.Single(report.Markers).Marker, StringComparison.Ordinal);
+        Assert.DoesNotContain("Execute<Build>(args)", output, StringComparison.Ordinal);
+    }
+
+    /// <summary>The build is Tamp's by then: a call written since, or one whose marker was settled, is not NUKE's.</summary>
+    [Fact]
+    public void In_A_Migrated_Build_Only_A_Marked_Call_Is_Marked()
+    {
+        var once = Checked(WithExecute("static int Execute<T>(Pick<T> f) => 0;", before: "delegate object Pick<T>(T build);\n")).Output;
+        var settled = string.Join('\n', once.Split('\n').Where(l => !l.Contains("TAMP-MIGRATE(boilerplate.entrypoint-default)", StringComparison.Ordinal)));
+        Assert.NotEqual(once, settled);
+        Assert.Equal(settled, Run(settled).Output);
+    }
+
     // ------------------------------------------------------------------ names of the list that are somebody else's
 
     [Theory]

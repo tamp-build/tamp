@@ -31,7 +31,7 @@ internal static class BuildInputs
             if (!Directory.Exists(build)) return null;
 
             // With the build at the root of the repository the report is among its files, and changes with every run.
-            var files = Files(build).Where(f => !(Path.GetDirectoryName(f) == build && Path.GetFileName(f).StartsWith("tamp-migration.", StringComparison.Ordinal)))
+            var files = Files(build, out var nowhere).Where(f => !(Path.GetDirectoryName(f) == build && Path.GetFileName(f).StartsWith("tamp-migration.", StringComparison.Ordinal)))
                 .Select(f => (Name: "build/" + Path.GetRelativePath(build, f).Replace('\\', '/'), Path: f)).ToList();
             var level = 0;
             for (var at = Path.GetDirectoryName(build); at is not null; at = Path.GetDirectoryName(at))
@@ -47,6 +47,8 @@ internal static class BuildInputs
                 hash.AppendData(Encoding.UTF8.GetBytes($"{name}\n{content.Length}\n"));
                 hash.AppendData(content);
             }
+            foreach (var link in nowhere.Select(l => Path.GetRelativePath(build, l).Replace('\\', '/')).Order(StringComparer.Ordinal))
+                hash.AppendData(Encoding.UTF8.GetBytes($"build/{link}\nleads nowhere\n"));
             return "sha256:" + Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
@@ -56,23 +58,42 @@ internal static class BuildInputs
     /// The files under a build directory, apart from what a build writes: <c>bin/</c> and <c>obj/</c> beside a project
     /// file (or at the top). A folder of that name anywhere else is source, and the SDK compiles what is in it.
     /// </summary>
-    public static IReadOnlyList<string> Files(string buildRoot)
+    public static IReadOnlyList<string> Files(string buildRoot) => Files(buildRoot, out _);
+
+    /// <inheritdoc cref="Files(string)"/>
+    /// <param name="buildRoot">The build directory.</param>
+    /// <param name="nowhere">The links in it that lead nowhere, to a file or a directory. There is nothing to read behind one, and it is not among the files.</param>
+    public static IReadOnlyList<string> Files(string buildRoot, out IReadOnlyList<string> nowhere)
     {
         var found = new List<string>();
+        var dangling = new List<string>();
+        nowhere = dangling;
         var next = new Stack<string>([buildRoot]);
         while (next.TryPop(out var directory))
         {
-            found.AddRange(Directory.EnumerateFiles(directory));
+            foreach (var file in Directory.EnumerateFiles(directory)) (LeadsNowhere(new FileInfo(file)) ? dangling : found).Add(file);
             var hasProject = directory == buildRoot || Directory.EnumerateFiles(directory, "*.*proj").Any();
             foreach (var child in new DirectoryInfo(directory).EnumerateDirectories())
             {
                 if (child.Name == ".git" || (hasProject && IsOutputName(child.Name))) continue;
+                if (LeadsNowhere(child))
+                {
+                    dangling.Add(child.FullName);
+                    continue;
+                }
                 // A link back to a directory this one is in would never end.
                 if (child.LinkTarget is not null && child.ResolveLinkTarget(returnFinalTarget: true) is { } target && IsUnder(target.FullName, directory)) continue;
                 next.Push(child.FullName);
             }
         }
         return found;
+    }
+
+    /// <summary>A link whose target isn't there, or that leads back to itself.</summary>
+    public static bool LeadsNowhere(FileSystemInfo entry)
+    {
+        try { return entry.LinkTarget is not null && entry.ResolveLinkTarget(returnFinalTarget: true) is not { Exists: true }; }
+        catch (IOException) { return true; }
     }
 
     /// <summary>Whether a change to the file would change the hash, or the file is the build's own output.</summary>

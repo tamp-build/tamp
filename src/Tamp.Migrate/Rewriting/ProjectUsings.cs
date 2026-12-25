@@ -205,11 +205,11 @@ internal sealed class ProjectUsings(MigrationMapping mapping, MigrationOptions o
     /// </summary>
     public static string Apply(IReadOnlyList<UsingEdit> edits, string text, Func<string, string> marker)
     {
-        var eol = text.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
+        var eol = TextFile.LineEnd(text);
         foreach (var edit in edits.Select(e => (Edit: e, Span: Span(e.Item, text))).OrderByDescending(e => e.Span.Start))
         {
             var ((item, include, sibling, markers), (start, end)) = edit;
-            var lineStart = start == 0 ? 0 : text.LastIndexOf('\n', start - 1) + 1;
+            var lineStart = start == 0 ? 0 : text.LastIndexOfAny(['\r', '\n'], start - 1) + 1;
             var indent = text[lineStart..start];
             var ownLine = string.IsNullOrWhiteSpace(indent);
             var separator = ownLine ? eol + indent : "";
@@ -219,8 +219,8 @@ internal sealed class ProjectUsings(MigrationMapping mapping, MigrationOptions o
             if (parts.Count == 0 && ownLine)
             {
                 // The whole line, when there is nothing else on it.
-                var next = text.IndexOf('\n', end);
-                if (next >= 0 && string.IsNullOrWhiteSpace(text[end..next])) (start, end) = (lineStart, next + 1);
+                var next = text.IndexOfAny(['\r', '\n'], end);
+                if (next >= 0 && string.IsNullOrWhiteSpace(text[end..next])) (start, end) = (lineStart, TextFile.NextLine(text, next));
             }
             text = text[..start] + string.Join(separator, parts) + text[end..];
         }
@@ -389,8 +389,7 @@ internal sealed class ProjectUsings(MigrationMapping mapping, MigrationOptions o
         var line = 0;
         for (var i = 1; i < info.LineNumber; i++)
         {
-            var next = text.IndexOfAny(['\r', '\n'], line);
-            line = next + (text[next] == '\r' && next + 1 < text.Length && text[next + 1] == '\n' ? 2 : 1);
+            line = TextFile.NextLine(text, text.IndexOfAny(['\r', '\n'], line));
         }
         var start = line + info.LinePosition - 2; // it names the character after the `<`, counted from 1
         var end = TagEnd(text, start);
