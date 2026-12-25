@@ -49,15 +49,18 @@ ado.LogError("oops");                // ##vso[task.logissue type=error]oops
 ado.SetVariable("MyVar", "value");   // ##vso[task.setvariable variable=MyVar]value
 ```
 
-`LogError` marks the run with the issue (visible in the build summary). Multiple errors aggregate.
+`LogError` marks the run with the issue (visible in the build summary). Multiple errors aggregate. Messages may have several lines and any characters: both methods write the [escape sequences](https://learn.microsoft.com/azure/devops/pipelines/scripts/logging-commands#special-characters-in-values) the agent decodes. If your pipeline sets `DECODE_PERCENTS` to `false`, a `%` shows as `%AZP25`.
 
 ## ADO-specific extras
 
 ```csharp
 ado.SetSecretVariable("Token", value);   // marked as secret; ADO redacts in logs
 ado.UpdateBuildNumber("1.2.3-rc.1");     // overrides the auto-assigned build number
-ado.UploadArtifact("/path/to/file");     // attaches as an artifact on the run
+ado.UploadArtifact("/path/to/app.zip");         // publishes the artifact "app.zip" on the run
+ado.UploadArtifact("/path/to/out", "packages");  // a file or a directory, under a name you choose
 ```
+
+`UploadArtifact` needs an absolute path. Azure Pipelines supports it in builds and YAML pipelines, not in classic releases.
 
 `SetSecretVariable` adds `;issecret=true` to the `task.setvariable` command. Subsequent steps that reference `$(Token)` will receive the value, but it's redacted from logs by ADO itself.
 
@@ -82,7 +85,7 @@ Target UploadArtifacts => _ => _
     .Executes(() =>
     {
         if (CiHost is not AzureDevOpsHost ado) return;
-        Artifacts.GlobFiles("*.nupkg").ForEach(f => ado.UploadArtifact(f.Value));
+        ado.UploadArtifact(Artifacts.Value, "packages");   // the whole directory, as one artifact
     });
 ```
 

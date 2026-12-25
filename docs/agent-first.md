@@ -537,7 +537,8 @@ treating upstream targets as already-satisfied — and **fail-closed**: if an as
 upstream target's declared `Produces` artifacts are missing, the build fails rather than running
 on stale or absent inputs. An agent that just changed one file reruns exactly the affected slice.
 Add `--dry-run` or `--plan` to see the slice first: upstream targets are listed as skipped, and in
-`--plan --format json` they carry a `skipped` field with the reason.
+`--plan --format json` they carry a `skipped` field with the reason. So do targets left out by
+`--skip` and `--skip-deps`.
 
 ## Agent economics
 

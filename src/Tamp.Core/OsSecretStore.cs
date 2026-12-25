@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text;
+using System.Text.Unicode;
 
 namespace Tamp;
 
@@ -171,7 +172,7 @@ internal sealed class LinuxSecretToolStore : IOsSecretStore
 /// Windows Credential Manager backend via P/Invoke to
 /// <c>Advapi32.CredReadW</c>. The target name is
 /// <c>tamp:&lt;name&gt;</c>; the credential blob holds the value as
-/// UTF-16. Users add entries via:
+/// UTF-16, or as UTF-8 (<see cref="CredentialBlob"/>). Users add entries via:
 /// <c>cmdkey /generic:tamp:NUGET_API_KEY /user:tamp /pass:ghp_xxx</c>
 /// (/generic writes a CRED_TYPE_GENERIC entry CredRead can read; /add is for
 /// domain creds and won't round-trip here. cmdkey writes but can't read; Tamp reads via CredRead).
@@ -216,22 +217,34 @@ internal sealed class WindowsCredentialManagerStore : IOsSecretStore
         {
             var cred = Marshal.PtrToStructure<CREDENTIAL>(credPtr);
             if (cred.CredentialBlob == IntPtr.Zero || cred.CredentialBlobSize == 0) return null;
-            // CredentialBlob is opaque bytes. cmdkey /pass stores the value
-            // as UTF-16 LE. Other writers (e.g. .NET's own helpers) may
-            // use UTF-8. Try UTF-16 first; if the result looks corrupted
-            // (interleaved nulls suggest UTF-8 misread as UTF-16, etc.),
-            // fall back to UTF-8.
             var bytes = new byte[cred.CredentialBlobSize];
             Marshal.Copy(cred.CredentialBlob, bytes, 0, cred.CredentialBlobSize);
-            var asUtf16 = Encoding.Unicode.GetString(bytes).TrimEnd('\0');
-            if (LooksReasonable(asUtf16)) return string.IsNullOrEmpty(asUtf16) ? null : asUtf16;
-            var asUtf8 = Encoding.UTF8.GetString(bytes).TrimEnd('\0');
-            return string.IsNullOrEmpty(asUtf8) ? null : asUtf8;
+            return CredentialBlob.Decode(bytes);
         }
         finally
         {
             CredFree(credPtr);
         }
+    }
+}
+
+/// <summary>
+/// The text in a Windows credential's blob. The blob is opaque bytes: <c>cmdkey /pass</c> stores UTF-16 LE, other
+/// writers UTF-8, and nothing in the credential says which.
+/// </summary>
+internal static class CredentialBlob
+{
+    internal static string? Decode(byte[] bytes)
+    {
+        // Every ASCII character has a zero byte in UTF-16 and none in UTF-8, so text without one that reads as UTF-8 is
+        // UTF-8. An even number of UTF-8 bytes nearly always reads as UTF-16 too, as Chinese characters (#247).
+        if (!bytes.Contains((byte)0) && Utf8.IsValid(bytes) && Encoding.UTF8.GetString(bytes) is var text && LooksReasonable(text))
+            return text;
+
+        var asUtf16 = Encoding.Unicode.GetString(bytes).TrimEnd('\0');
+        if (LooksReasonable(asUtf16)) return asUtf16;
+        var asUtf8 = Encoding.UTF8.GetString(bytes).TrimEnd('\0');
+        return string.IsNullOrEmpty(asUtf8) ? null : asUtf8;
     }
 
     // Heuristic: a UTF-16 decode of UTF-8 bytes alternates real chars

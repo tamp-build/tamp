@@ -152,6 +152,19 @@ public sealed class SolutionTests : IDisposable
     }
 
     [Fact]
+    public void Slnx_Project_Path_With_Backslashes_Is_Read_On_Every_Platform()   // #247
+    {
+        var slnx = Write("My.slnx", """
+            <Solution>
+              <Project Path="src\Foo\Foo.csproj" />
+            </Solution>
+            """);
+        var project = Assert.Single(Solution.Load(slnx).Projects);
+        Assert.Equal("Foo", project.Name);
+        Assert.Equal(Path.Combine(Path.GetFullPath(_scratch), "src", "Foo", "Foo.csproj"), project.Path.Value);
+    }
+
+    [Fact]
     public void Slnx_Folders_Are_Tracked_And_Apply_To_Nested_Projects()
     {
         var slnx = Write("My.slnx", """

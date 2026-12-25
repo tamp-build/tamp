@@ -188,6 +188,36 @@ public sealed class SkipTargetTests
         Assert.Equal(1, ThreeTargetBuild.TestCount);
     }
 
+    // ---- --plan and --dry-run say the same about a skipped target (#317) ----
+
+    [Theory]
+    [InlineData(ExecutionMode.Plan)]
+    [InlineData(ExecutionMode.DryRun)]
+    public void Skipped_Targets_Are_Marked_Without_Running(ExecutionMode mode)
+    {
+        var graph = new TargetGraph(TampBuild.CollectTargets(new ThreeTargetBuild()));
+
+        var skip = new StringWriter();
+        new Executor(graph, mode, skip, skippedByUser: new HashSet<string> { "Restore" }).Run("Test");
+        Assert.Contains("[skipped] Restore — skipped by --skip" + Environment.NewLine, skip.ToString());
+        Assert.DoesNotContain("[skipped] Compile", skip.ToString());
+
+        var skipDeps = new StringWriter();
+        new Executor(graph, mode, skipDeps, skipDependencies: true).Run("Test");
+        Assert.Contains("[skipped] Restore — skipped by --skip-deps" + Environment.NewLine, skipDeps.ToString());
+        Assert.Contains("[skipped] Compile — skipped by --skip-deps" + Environment.NewLine, skipDeps.ToString());
+        Assert.DoesNotContain("[skipped] Test", skipDeps.ToString());
+    }
+
+    [Fact]
+    public void Plan_Counts_The_Skipped_Targets()
+    {
+        var output = new StringWriter();
+        var graph = new TargetGraph(TampBuild.CollectTargets(new ThreeTargetBuild()));
+        new Executor(graph, ExecutionMode.Plan, output, skipDependencies: true).Run("Test");
+        Assert.Contains("Plan for 'Test' (3 targets, 2 skipped):", output.ToString());
+    }
+
     [Fact]
     public void Executor_Default_SkippedByUser_Is_Empty_Set()
     {

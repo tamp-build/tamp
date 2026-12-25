@@ -73,4 +73,15 @@ public sealed class McpIntrospectionJsonTests
         Assert.Equal("assumed satisfied (outside --from slice)", steps["Restore"].GetProperty("skipped").GetString());
         Assert.False(steps["Pack"].TryGetProperty("skipped", out _), steps["Pack"].ToString());
     }
+
+    [Theory]   // #317
+    [InlineData("skipped by --skip", "Pack", "--skip", "Restore", "--plan", "--format", "json")]
+    [InlineData("skipped by --skip-deps", "Pack", "--skip-deps", "--plan", "--format", "json")]
+    public void Plan_Json_Marks_Targets_The_User_Skips(string reason, params string[] args)
+    {
+        var steps = ParseObject(CapturedStdout(args)).GetProperty("order").EnumerateArray().ToDictionary(s => s.GetProperty("name").GetString()!);
+        Assert.Equal(new[] { "Restore", "Pack" }, steps.Keys);
+        Assert.Equal(reason, steps["Restore"].GetProperty("skipped").GetString());
+        Assert.False(steps["Pack"].TryGetProperty("skipped", out _), steps["Pack"].ToString());
+    }
 }

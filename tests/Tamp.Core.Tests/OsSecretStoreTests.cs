@@ -80,6 +80,80 @@ public sealed class OsSecretStoreTests
         }
     }
 
+    // ---- the blob holds UTF-16 or UTF-8, and nothing says which (#247) ----
+
+    [Theory]
+    [InlineData("ghp_abc123XY")]        // an even number of bytes: also readable as six Chinese characters
+    [InlineData("ghp_abc123X")]
+    [InlineData("pässwörd")]
+    [InlineData("x")]
+    public void Blob_Is_Read_Whether_Written_As_Utf8_Or_Utf16(string value)
+    {
+        Assert.Equal(value, CredentialBlob.Decode(System.Text.Encoding.UTF8.GetBytes(value)));
+        Assert.Equal(value, CredentialBlob.Decode(System.Text.Encoding.Unicode.GetBytes(value)));
+    }
+
+    [Theory]   // no zero byte in any of these
+    [InlineData("пароль")]
+    [InlineData("密码短语")]
+    public void Utf16_Blob_Without_Ascii_Is_Still_Read_As_Utf16(string value)
+        => Assert.Equal(value, CredentialBlob.Decode(System.Text.Encoding.Unicode.GetBytes(value)));
+
+    [Fact]
+    public void Windows_Store_Reads_A_Value_Another_Program_Wrote_As_Utf8()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        var name = "TAMP_TEST_UTF8_" + Guid.NewGuid().ToString("N");
+        var target = $"{OsSecretStore.ServiceName}:{name}";
+        const string value = "ghp_abc123XY";
+        if (!WriteCredential(target, System.Text.Encoding.UTF8.GetBytes(value))) return;   // blocked here: skip, as below
+        try { Assert.Equal(value, new WindowsCredentialManagerStore().TryGet(name)); }
+        finally { CredDelete(target, 1, 0); }
+    }
+
+    private static bool WriteCredential(string target, byte[] blob)
+    {
+        var pinned = System.Runtime.InteropServices.GCHandle.Alloc(blob, System.Runtime.InteropServices.GCHandleType.Pinned);
+        try
+        {
+            var credential = new Credential
+            {
+                Type = 1,      // CRED_TYPE_GENERIC
+                TargetName = target,
+                BlobSize = blob.Length,
+                Blob = pinned.AddrOfPinnedObject(),
+                Persist = 1,   // CRED_PERSIST_SESSION: gone at logoff, whatever happens to the test
+                UserName = "tamp",
+            };
+            return CredWrite(ref credential, 0);
+        }
+        finally { pinned.Free(); }
+    }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential, CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private struct Credential
+    {
+        public int Flags;
+        public int Type;
+        public string TargetName;
+        public string? Comment;
+        public long LastWritten;
+        public int BlobSize;
+        public IntPtr Blob;
+        public int Persist;
+        public int AttributeCount;
+        public IntPtr Attributes;
+        public string? TargetAlias;
+        public string UserName;
+    }
+
+    [System.Runtime.InteropServices.DllImport("Advapi32.dll", EntryPoint = "CredWriteW", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+    private static extern bool CredWrite(ref Credential credential, int flags);
+
+    [System.Runtime.InteropServices.DllImport("Advapi32.dll", EntryPoint = "CredDeleteW", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+    private static extern bool CredDelete(string target, int type, int flags);
+
     private static bool Cmdkey(params string[] args)
     {
         try

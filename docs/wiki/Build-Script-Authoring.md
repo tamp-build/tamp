@@ -301,7 +301,7 @@ tamp --list-tree       # list targets with their dependencies
 tamp --list --all      # include internal targets too
 ```
 
-`--dry-run` shows the commands that `Executes` bodies return. It does not run async bodies, because one may do real work before it returns its command, and prints `[not shown]` for a target that has them. With `--from`, targets outside the slice are listed as skipped, and it says if the run would fail there on a missing artifact. `--plan --from` marks them the same way; with `--format json` each of them has a `skipped` field with the reason.
+`--dry-run` shows the commands that `Executes` bodies return. It does not run async bodies, because one may do real work before it returns its command, and prints `[not shown]` for a target that has them. With `--from`, targets outside the slice are listed as skipped, and it says if the run would fail there on a missing artifact. `--plan --from` marks them the same way; with `--format json` each of them has a `skipped` field with the reason. Both do the same for targets skipped by `--skip` and `--skip-deps`.
 
 ## Skipping targets (1.9.0+)
 

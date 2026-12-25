@@ -38,7 +38,7 @@
   - [Tamp.Nuclei](Tamp-Nuclei)
 
 **Analyzers**
-- [TAMP001–TAMP006](Tamp-Analyzers)
+- [TAMP001–TAMP007](Tamp-Analyzers)
 
 **Tooling**
 - [Tooling Primitives](Tooling-Primitives)

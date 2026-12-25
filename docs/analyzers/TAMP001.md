@@ -129,4 +129,4 @@ The analyzer catches it at compile time so this distance is zero.
 ## See also
 
 - `ITargetDefinition.Executes` ; XML doc comments cover the three overloads.
-- `TAMP002` (forthcoming) ; "Tamp build project has no valid entry point" ; sibling structural analyzer.
+- [TAMP002](TAMP002.md) ; `Main` does not run the build ; sibling structural analyzer.

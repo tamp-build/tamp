@@ -73,6 +73,8 @@ public sealed class Solution
                 case "Project":
                     var projPath = (string?)child.Attribute("Path") ?? string.Empty;
                     if (string.IsNullOrEmpty(projPath)) break;
+                    // Either separator is valid in the file on every platform, as in the SDK's own reader (#247).
+                    projPath = projPath.Replace('\\', System.IO.Path.DirectorySeparatorChar);
                     var resolved = AbsolutePath.Create(System.IO.Path.Combine(slnDir.Value, projPath));
                     projects.Add(new SolutionProject(
                         Name: System.IO.Path.GetFileNameWithoutExtension(projPath),

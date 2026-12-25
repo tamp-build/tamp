@@ -108,23 +108,25 @@ public sealed class GitHubActionsHost : CiHost
     /// <summary>
     /// On GitHub Actions, "set variable for next steps" writes to the
     /// special <c>GITHUB_ENV</c> file that the runner sources after this
-    /// step. Falls back to the legacy <c>::set-env::</c> command if the
-    /// env file is not configured (rare; modern runners always set it).
+    /// step.
     /// </summary>
+    /// <exception cref="InvalidOperationException">
+    /// <c>GITHUB_ENV</c> is not set. The runner sets it for every step; a
+    /// container the step starts itself has it only if it is passed on.
+    /// </exception>
     public override void SetVariable(string name, string value)
     {
+        // No way round a missing file: the runner fails a step that prints the old ::set-env command (#247).
         var envFile = _env("GITHUB_ENV");
-        if (!string.IsNullOrEmpty(envFile))
-        {
-            // Use the multiline-safe heredoc-like form so values with
-            // newlines round-trip correctly.
-            var marker = "TAMP_EOF_" + Guid.NewGuid().ToString("N");
-            File.AppendAllText(envFile, $"{name}<<{marker}\n{value}\n{marker}\n");
-        }
-        else
-        {
-            Writer.WriteLine($"::set-env name={name}::{value}");
-        }
+        if (string.IsNullOrEmpty(envFile))
+            throw new InvalidOperationException(
+                $"Cannot set the variable '{name}' for later steps: GITHUB_ENV is not set. The GitHub Actions runner sets it for every step; " +
+                "if the build runs in a container that the step starts, pass the variable and mount the file it names.");
+
+        // Use the multiline-safe heredoc-like form so values with
+        // newlines round-trip correctly.
+        var marker = "TAMP_EOF_" + Guid.NewGuid().ToString("N");
+        File.AppendAllText(envFile, $"{name}<<{marker}\n{value}\n{marker}\n");
     }
 
     /// <summary>
@@ -186,8 +188,8 @@ public sealed class AzureDevOpsHost : CiHost
 
     public override void OpenGroup(string name) => Writer.WriteLine($"##[group]{name}");
     public override void CloseGroup() => Writer.WriteLine("##[endgroup]");
-    public override void LogWarning(string message) => Writer.WriteLine($"##vso[task.logissue type=warning]{message}");
-    public override void LogError(string message) => Writer.WriteLine($"##vso[task.logissue type=error]{message}");
+    public override void LogWarning(string message) => Writer.WriteLine($"##vso[task.logissue type=warning]{Escape(message)}");
+    public override void LogError(string message) => Writer.WriteLine($"##vso[task.logissue type=error]{Escape(message)}");
 
     public override void SetVariable(string name, string value)
         => Writer.WriteLine($"##vso[task.setvariable variable={name}]{value}");
@@ -200,9 +202,39 @@ public sealed class AzureDevOpsHost : CiHost
     public void UpdateBuildNumber(string newNumber)
         => Writer.WriteLine($"##vso[build.updatebuildnumber]{newNumber}");
 
-    /// <summary>Upload a file as a build artifact.</summary>
+    /// <summary>
+    /// Publish a file or directory as a build artifact named after it. See
+    /// <see cref="UploadArtifact(string, string)"/>.
+    /// </summary>
+    /// <param name="path">Absolute path of the file or directory.</param>
     public void UploadArtifact(string path)
-        => Writer.WriteLine($"##vso[task.uploadfile]{path}");
+    {
+        if (path is null) throw new ArgumentNullException(nameof(path));
+        var trimmed = path.TrimEnd('/', '\\');
+        UploadArtifact(path, trimmed[(trimmed.LastIndexOfAny(['/', '\\']) + 1)..]);
+    }
+
+    /// <summary>
+    /// Publish a file or directory as the build artifact
+    /// <paramref name="artifactName"/>. Azure Pipelines does this for builds
+    /// and YAML pipelines, not for classic releases.
+    /// </summary>
+    /// <param name="path">Absolute path of the file or directory.</param>
+    /// <param name="artifactName">Name of the artifact on the run.</param>
+    public void UploadArtifact(string path, string artifactName)
+    {
+        if (string.IsNullOrWhiteSpace(path)) throw new ArgumentException("The path must not be empty.", nameof(path));
+        if (string.IsNullOrWhiteSpace(artifactName)) throw new ArgumentException("The artifact needs a name.", nameof(artifactName));
+        var name = Escape(artifactName);
+        Writer.WriteLine($"##vso[artifact.upload containerfolder={name};artifactname={name}]{Escape(path)}");
+    }
+
+    /// <summary>
+    /// Escape a value for a logging command, as the agent undoes it:
+    /// <c>https://learn.microsoft.com/azure/devops/pipelines/scripts/logging-commands#special-characters-in-values</c>.
+    /// </summary>
+    private static string Escape(string s)
+        => s.Replace("%", "%AZP25").Replace(";", "%3B").Replace("\r", "%0D").Replace("\n", "%0A").Replace("]", "%5D");
 }
 
 /// <summary>

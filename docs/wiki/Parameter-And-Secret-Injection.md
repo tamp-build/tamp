@@ -159,7 +159,8 @@ Notes worth having:
 
 - **`/generic` matters on Windows.** It writes a `CRED_TYPE_GENERIC` entry, which is what Tamp reads
   via `CredReadW`. `cmdkey /add` is for domain credentials and will not round-trip. (`cmdkey` can
-  write but not read; Tamp reads through the API directly.)
+  write but not read; Tamp reads through the API directly.) A value another program stored as UTF-8
+  is read too.
 - **It fails soft.** A missing `secret-tool`, a locked keychain or no entry is not an error — it falls
   through to the next leg. That is deliberate, so a machine without `libsecret-tools` still builds.
 - **No native dependency.** Tamp.Core shells out to the platform's own CLI on macOS and Linux rather
@@ -255,7 +256,7 @@ Target SonarBegin => _ => _.Executes(() =>
     ProcessRunner.Execute(SonarScanner.Plan("begin", "/k:my-project")));
 ```
 
-First use installs into a Tamp-managed cache at `TampBuild.TemporaryDirectory / "nuget-tools" / "{packageId}-{version}"`. Subsequent runs reuse the cache.
+First use installs into a Tamp-managed cache at `TampBuild.TemporaryDirectory / "nuget-tools" / "{packageId}-{version}"`. Subsequent runs reuse the cache. An install that fails or is interrupted is tried again on the next run.
 
 Three escape hatches for special cases:
 

@@ -53,8 +53,12 @@ public abstract partial class TampBuild
     /// <param name="roots">The requested targets.</param>
     /// <param name="order">Every target in execution order, those outside the slice included.</param>
     /// <param name="runOnly">The <c>--from</c> slice; null without <c>--from</c>. A target outside it gets <c>skipped</c> with the reason (#305).</param>
-    private static void PrintPlanJson(IReadOnlyList<string> roots, IReadOnlyList<TargetSpec> order, IReadOnlySet<string>? runOnly)
+    /// <param name="skipTargets">The targets named by <c>--skip</c>; they get <c>skipped</c> too (#317).</param>
+    /// <param name="skipDependencies"><c>--skip-deps</c>: so does every target that is not a root.</param>
+    private static void PrintPlanJson(IReadOnlyList<string> roots, IReadOnlyList<TargetSpec> order, IReadOnlySet<string>? runOnly,
+        IReadOnlySet<string> skipTargets, bool skipDependencies)
     {
+        var rootSet = new HashSet<string>(roots, StringComparer.Ordinal);
         var dto = new PlanDto
         {
             Roots = roots,
@@ -64,7 +68,8 @@ public abstract partial class TampBuild
                 Phase = t.Phase == Phase.None ? null : t.Phase.ToString(),
                 DependsOn = t.Dependencies,
                 Capability = t.Capability.ToString(),
-                Skipped = runOnly is null || runOnly.Contains(t.Name) ? null : Executor.AssumedSatisfied,
+                Skipped = runOnly is not null && !runOnly.Contains(t.Name) ? Executor.AssumedSatisfied
+                    : Executor.UserSkipReason(t.Name, skipTargets, skipDependencies, rootSet),
             }).ToList(),
         };
         Console.WriteLine(JsonSerializer.Serialize(dto, s_catalogJsonOptions));

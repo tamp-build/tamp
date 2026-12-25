@@ -479,7 +479,7 @@ public sealed class Executor
 
         return Mode switch
         {
-            ExecutionMode.Plan => RunPlan(order, rootTargetNames),
+            ExecutionMode.Plan => RunPlan(order, rootTargetNames, rootSet),
             ExecutionMode.DryRun => RunDryRun(order, rootSet),
             ExecutionMode.Run => RunActual(order, rootSet),
             _ => throw new InvalidOperationException($"Unknown execution mode: {Mode}"),
@@ -493,19 +493,15 @@ public sealed class Executor
     /// </summary>
     private bool IsSkippedByUser(TargetSpec spec, IReadOnlySet<string> rootSet, out string reason)
     {
-        if (SkippedByUser.Contains(spec.Name))
-        {
-            reason = "skipped by --skip";
-            return true;
-        }
-        if (SkipDependencies && !rootSet.Contains(spec.Name))
-        {
-            reason = "skipped by --skip-deps";
-            return true;
-        }
-        reason = string.Empty;
-        return false;
+        reason = UserSkipReason(spec.Name, SkippedByUser, SkipDependencies, rootSet) ?? string.Empty;
+        return reason.Length > 0;
     }
+
+    /// <summary>Why <c>--skip</c> or <c>--skip-deps</c> keeps a run from starting <paramref name="target"/>; null when neither does.</summary>
+    internal static string? UserSkipReason(string target, IReadOnlySet<string> skipTargets, bool skipDependencies, IReadOnlySet<string> roots)
+        => skipTargets.Contains(target) ? "skipped by --skip"
+            : skipDependencies && !roots.Contains(target) ? "skipped by --skip-deps"
+            : null;
 
     /// <summary>#15: <c>--from</c> was given and <paramref name="spec"/> is upstream of the slice, so a run does not start it.</summary>
     private bool OutsideSlice(TargetSpec spec) => _runOnly is not null && !_runOnly.Contains(spec.Name);
@@ -518,17 +514,23 @@ public sealed class Executor
             + (missing.Count == 0 ? "" : $". But a run would fail here: declared artifact(s) are missing: {string.Join(", ", missing)}");
     }
 
-    private ExecutionResult RunPlan(IReadOnlyList<TargetSpec> order, IReadOnlyList<string> roots)
+    private ExecutionResult RunPlan(IReadOnlyList<TargetSpec> order, IReadOnlyList<string> roots, IReadOnlySet<string> rootSet)
     {
+        // The reasons a dry run gives, in its order.
+        string? SkipNote(TargetSpec spec)
+            => OutsideSlice(spec) ? OutsideSliceNote(spec)
+                : IsSkippedByUser(spec, rootSet, out var reason) ? reason
+                : null;
+
         var rootLabel = string.Join(", ", roots);
-        var outside = order.Count(OutsideSlice);
-        _log.WriteRaw($"Plan for '{rootLabel}' ({order.Count} target{(order.Count == 1 ? "" : "s")}{(outside == 0 ? "" : $", {outside} skipped")}):");
+        var skipped = order.Count(spec => SkipNote(spec) is not null);
+        _log.WriteRaw($"Plan for '{rootLabel}' ({order.Count} target{(order.Count == 1 ? "" : "s")}{(skipped == 0 ? "" : $", {skipped} skipped")}):");
         _log.WriteRaw();
         foreach (var spec in order)
         {
             var phase = spec.Phase == Phase.None ? string.Empty : $" [{spec.Phase}]";
-            // #305: the graph around the slice is still shown, but not as something the run would start.
-            _log.WriteRaw(OutsideSlice(spec) ? $"  [skipped] {spec.Name}{phase} — {OutsideSliceNote(spec)}" : $"  {spec.Name}{phase}");
+            // #305, #317: a target the run would not start is still shown, but not as something it would start.
+            _log.WriteRaw(SkipNote(spec) is { } note ? $"  [skipped] {spec.Name}{phase} — {note}" : $"  {spec.Name}{phase}");
             if (spec.Dependencies.Count > 0)
                 _log.WriteRaw($"    depends on: {string.Join(", ", spec.Dependencies)}");
             if (spec.OrderAfter.Count > 0)

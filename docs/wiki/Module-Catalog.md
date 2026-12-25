@@ -8,13 +8,13 @@ This page is checked nightly against nuget.org (`tools/wiki/catalog-check.mjs`):
 >
 > **1.6.0 surface note** — `Secret.Reveal()` is now `public`, gated by the [TAMP004 analyzer](Tamp-Analyzers#tamp004) instead of per-satellite `[InternalsVisibleTo]` entries. Net-new satellites no longer require a Tamp.Core bump just to handle a service-principal secret or cert password.
 >
-> **1.9.0 surface note** — TAMP005 + TAMP006 analyzers added; the full analyzer family is now TAMP001–TAMP006. See [Analyzers](Tamp-Analyzers).
+> **1.9.0 surface note** — TAMP005 + TAMP006 analyzers added. TAMP007 followed in 1.17.0. See [Analyzers](Tamp-Analyzers).
 
 ## Framework + global tool
 
 | Package | Version | Wraps | Reference |
 |---|---|---|---|
-| `Tamp.Core` | [![Tamp.Core on nuget.org](https://img.shields.io/nuget/v/Tamp.Core?label=)](https://www.nuget.org/packages/Tamp.Core) | The framework itself — target executor, parameter injection, path API, host detection, secret handling, dry-run, `Polling.Until` async helper, ADR-0018 diagnostics contract. Ships the analyzer family (TAMP001–TAMP006) bundled at `analyzers/dotnet/cs/`. Targets `net10.0;net11.0`. | [analyzers](Tamp-Analyzers) |
+| `Tamp.Core` | [![Tamp.Core on nuget.org](https://img.shields.io/nuget/v/Tamp.Core?label=)](https://www.nuget.org/packages/Tamp.Core) | The framework itself — target executor, parameter injection, path API, host detection, secret handling, dry-run, `Polling.Until` async helper, ADR-0018 diagnostics contract. Ships the analyzer family (TAMP001–TAMP007) bundled at `analyzers/dotnet/cs/`. Targets `net10.0;net11.0`. | [analyzers](Tamp-Analyzers) |
 | `Tamp.Cli` | [![Tamp.Cli on nuget.org](https://img.shields.io/nuget/v/Tamp.Cli?label=)](https://www.nuget.org/packages/Tamp.Cli) | The global tool, bare-command flavor (`tamp <target>`) | — |
 | `dotnet-tamp` | [![dotnet-tamp on nuget.org](https://img.shields.io/nuget/v/dotnet-tamp?label=)](https://www.nuget.org/packages/dotnet-tamp) | The global tool, dotnet-verb flavor (`dotnet tamp <target>`) | — |
 | `Tamp.Components` | [![Tamp.Components on nuget.org](https://img.shields.io/nuget/v/Tamp.Components?label=)](https://www.nuget.org/packages/Tamp.Components) | Reusable target *shapes* as interface mixins — `IRestore` / `ICompile` / `ITest` / `IPack` plus the `IHaz*` injection contracts (`IHazSolution`, `IHazConfiguration`, `IHazArtifacts`). Tool-agnostic: the interfaces declare the shape, a companion package supplies the bodies. Compose with `class Build : TampBuild, ICompile, ITest, IPack`. ([ADR 0020](https://github.com/tamp-build/tamp/blob/main/docs/adr/0020-tamp-components.md)) | inside `tamp` core repo |
@@ -400,4 +400,4 @@ Schema-driven codegen for wrappers is on the roadmap (deferred ADR 0013) and wil
 - [Tamp.NetCli](Tamp-NetCli) — full reference for the .NET SDK wrapper
 - [Tamp.Docker](Tamp-Docker) — full reference for the Docker wrapper
 - [Build Script Authoring](Build-Script-Authoring) — how to consume modules from a build script
-- [Tamp Analyzers](Tamp-Analyzers) — the compile-time analyzer family (TAMP001–TAMP006)
+- [Tamp Analyzers](Tamp-Analyzers) — the compile-time analyzer family (TAMP001–TAMP007)
