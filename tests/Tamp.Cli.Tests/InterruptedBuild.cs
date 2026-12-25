@@ -34,7 +34,7 @@ public sealed class InterruptedBuild : IDisposable
                 <UseAppHost>false</UseAppHost>
                 <UseSharedCompilation>false</UseSharedCompilation>
               </PropertyGroup>
-              <ItemGroup><Reference Include="{typeof(TampBuild).Assembly.Location}" /></ItemGroup>
+              <ItemGroup><Reference Include="{ForChildProcesses.File("Tamp.Core")}" /></ItemGroup>
               <!-- Something to interrupt before the build itself runs. -->
               <Target Name="Slow" BeforeTargets="CoreCompile;CopyFilesToOutputDirectory" Condition="'$(SLOW_COMPILE)' != ''">
                 <WriteLinesToFile File="$(SLOW_COMPILE)" Lines="compiling" /><!-- `dotnet run` does not print messages -->
@@ -87,7 +87,7 @@ public sealed class InterruptedBuild : IDisposable
     }
 
     /// <summary>The tamp command as this test project has it, asked for the cleanup target (and so for the hanging one).</summary>
-    private static string[] Tamp => [Path.Combine(AppContext.BaseDirectory, "Tamp.Cli.dll"), "Cleanup"];
+    private static string[] Tamp => [ForChildProcesses.File("Tamp.Cli"), "Cleanup"];
 
     /// <summary>
     /// <c>tamp Cleanup</c> on a new Windows console, where the build raises <paramref name="control"/> itself: the event

@@ -26,9 +26,12 @@ internal static class ConsoleInterrupt
     /// ended first, or the second <c>tamp</c> had not got that far after <paramref name="limit"/>. True does not mean that the
     /// process will stop: a program may ignore it.
     /// </summary>
-    internal static bool Send(Process process, TimeSpan limit)
+    /// <param name="process">Any process on that console.</param>
+    /// <param name="limit">How long the second <c>tamp</c> may take.</param>
+    /// <param name="tamp">Its assembly, when it is not to be this one (tests).</param>
+    internal static bool Send(Process process, TimeSpan limit, string? tamp = null)
     {
-        var tamp = typeof(ConsoleInterrupt).Assembly.Location;
+        tamp ??= typeof(ConsoleInterrupt).Assembly.Location;
         if (tamp.Length == 0 || ExecutableLocator.Current.ResolveDotnet() is not { } dotnet) return false;
         try
         {

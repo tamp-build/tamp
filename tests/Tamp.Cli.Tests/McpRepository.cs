@@ -41,7 +41,7 @@ public sealed class McpRepository : IDisposable
               </PropertyGroup>
               <ItemGroup>
                 <ProjectReference Include="../Tamp.Core/Tamp.Core.csproj" />
-                <Reference Include="{typeof(TampBuild).Assembly.Location}" />
+                <Reference Include="{ForChildProcesses.File("Tamp.Core")}" />
               </ItemGroup>
             </Project>
             """);
@@ -145,7 +145,7 @@ internal sealed class McpServerProcess : IDisposable
         // "Ignore Ctrl+C" is inherited, and whatever started the tests may have set it: then the build could not be interrupted.
         if (OperatingSystem.IsWindows()) Assert.True(SetConsoleCtrlHandler(0, false));
 
-        string[] tamp = [Path.Combine(AppContext.BaseDirectory, "Tamp.Cli.dll"), "mcp"];
+        string[] tamp = [ForChildProcesses.File("Tamp.Cli"), "mcp"];
         var start = new ProcessStartInfo(under ?? "dotnet", under is null ? tamp : ["dotnet", .. tamp])
         {
             WorkingDirectory = directory,

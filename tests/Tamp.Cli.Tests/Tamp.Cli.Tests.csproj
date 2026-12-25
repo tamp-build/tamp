@@ -45,4 +45,10 @@
     <Compile Include="..\Tamp.Core.Tests\ManualClock.cs" Link="ManualClock.cs" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Compile Include="..\Shared\ForChildProcesses.cs" Link="ForChildProcesses.cs" />
+    <!-- Where Tamp's assemblies are as they were built, for the processes that the tests start on Windows (#370). -->
+    <AssemblyMetadata Include="BuiltAssembly" Value="$(MSBuildThisFileDirectory)..\..\src\*\bin\$(Configuration)\$(TargetFramework)\*.dll" />
+  </ItemGroup>
+
 </Project>

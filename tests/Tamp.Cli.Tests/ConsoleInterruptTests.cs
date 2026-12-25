@@ -82,11 +82,11 @@ public sealed class ConsoleInterruptTests
         })!;
         try
         {
-            if (!ConsoleInterrupt.Send(process, TimeSpan.Zero)) Assert.False(process.HasExited);
+            if (!ConsoleInterrupt.Send(process, TimeSpan.Zero, ForChildProcesses.File("Tamp.Cli"))) Assert.False(process.HasExited);
         }
         finally { process.Kill(); }
 
         Assert.True(process.WaitForExit(HangWatch.Guard));
-        Assert.False(ConsoleInterrupt.Send(process, HangWatch.Guard)); // and one that has ended has no console to press it on
+        Assert.False(ConsoleInterrupt.Send(process, HangWatch.Guard, ForChildProcesses.File("Tamp.Cli"))); // and one that has ended has no console to press it on
     }
 }
