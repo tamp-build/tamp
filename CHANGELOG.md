@@ -46,8 +46,9 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
 
 - **`tamp migrate nuke` says when a value in `.nuke/parameters.json` is lost** ([#377](https://github.com/tamp-build/tamp/issues/377)). NUKE reads parameters from this file and from `.nuke/parameters.<profile>.json`. Tamp doesn't, so such a parameter had only its default after the migration. Nothing said so, and the report said to delete `.nuke/`.
 
-  - Each parameter with a value there now has a marker (`injection.parameters-file`). It names the file, and the switch and the environment variable that Tamp reads. `[Solution]` has one too (`injection.solution-file`): Tamp can find another solution than the one in the file.
-  - The report lists the other names in these files (`boilerplate.parameters-file`), such as `Skip` and `Verbosity`, with what Tamp has for each. It says to move the values before you delete `.nuke/`. No value is shown.
+  - Each parameter with a value there now has a marker (`injection.parameters-file`). It names the file, and the switch and the environment variable that Tamp reads.
+  - `nuke :setup` writes the path of the solution into this file. The tool now writes it into `[Solution]`, as in `[Solution("src/App.sln")]`: without it, Tamp could load another solution. Where the path can't be used, for example because a profile has another one, a marker says why (`injection.solution-file`).
+  - The report lists the other names in these files (`boilerplate.parameters-file`), such as `Skip` and `Verbosity`, with what Tamp has for each. It says to move the values before you delete `.nuke/`. Except for the path of the solution, no value is read or shown.
   - `--verify` still exits with `0`. **If you migrated a build with an earlier version**, check these files before you delete them: a second run says that they have values, but doesn't add the markers.
 
 - **`tamp migrate nuke` marks a `[Parameter]` whose type Tamp can't make from text** ([#366](https://github.com/tamp-build/tamp/issues/366)). NUKE converted a value with the type's `TypeConverter`. Tamp takes strings, bools, numbers, `DateTime` and enums. A migrated build with another type compiled, `--verify` exited with `0`, and the build stopped with "No conversion from string to .." as soon as somebody gave the parameter a value.

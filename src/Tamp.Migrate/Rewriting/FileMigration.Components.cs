@@ -146,10 +146,10 @@ internal sealed partial class FileMigration
             }
             else
             {
+                (declaration, var solution) = SuppliedSolution(s.Data.Declaration);
                 text = $"{contracts.Marker} Generated to reproduce NUKE's default: {s.Data.Was}."
                     + (s.Unreachable is null ? "" : $" {s.Unreachable} declares a member named {s.Member} too, but it is private there, so this can't forward to it; NUKE's components read the interface's default, as this does.")
-                    + (s.Data.Note is { } note ? " " + note : "");
-                declaration = s.Data.Declaration;
+                    + solution;
             }
             if (type.OpenBraceToken.IsMissing || type.OpenBraceToken.IsKind(SyntaxKind.None))
             {

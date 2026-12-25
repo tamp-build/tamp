@@ -8,7 +8,8 @@ namespace Tamp.Migrate.Rewriting;
 
 // The members that .nuke/parameters.json, or the file of a profile, has a value for (#377). NUKE takes it when no switch and no
 // variable gives one; Tamp doesn't read these files, and the build compiles, starts and runs with the default in code. Only the
-// names in a file are known here: a value can be a token that somebody put in the wrong place.
+// names in a file are known here: a value can be a token that somebody put in the wrong place. The one exception is `Solution`,
+// which is a path by NUKE's own definition (SolutionFile).
 internal sealed partial class FileMigration
 {
     private const string DefaultParameters = ".nuke/parameters.json";
@@ -29,18 +30,69 @@ internal sealed partial class FileMigration
 
     private void ParametersFile(AttributeSyntax a, MemberDeclarationSyntax? member, MappingRule rule, bool needsText)
     {
-        if (_build.ParametersFiles.Count == 0 || (_migrated && !IsMarked(a, rule.Id))) return;
+        if (_build.ParametersFiles.Count == 0) return;
         var isSolution = NukesName(a) == "Solution";
-        // `[Solution("App.sln")]` is that one, whatever a file says.
-        if (isSolution && a.ArgumentList?.Arguments.Any(x => x.NameEquals is null && !x.Expression.IsKind(SyntaxKind.NullLiteralExpression)) == true) return;
+        if (isSolution && SolutionSettled(a, member, rule)) return;
+        if (_migrated && !IsMarked(a, rule.Id)) return;
         foreach (var name in DeclaredNames(member))
         {
             if (Names(a, name, out _) is not { } names) continue;
             var files = _build.ParametersFiles.Where(f => f.Names.Contains(names.NukeKey)).Select(f => f.Path).ToList();
             if (files.Count == 0) continue;
             var said = $"{name}: {rule.Marker!.Replace("{files}", string.Join(" and ", files), StringComparison.Ordinal)}";
-            Mark(a, rule.Id, Outcome.Assisted, isSolution ? said : said + Instead(a, member!, names, files, needsText));
+            Mark(a, rule.Id, Outcome.Assisted, said + (isSolution ? $" Not written in: {WhyNoPath(a, member!, names)}." : Instead(a, member!, names, files, needsText)));
         }
+    }
+
+    // The attribute has a path, or gets the one in NUKE's file.
+    private bool SolutionSettled(AttributeSyntax a, MemberDeclarationSyntax? member, MappingRule rule)
+    {
+        // `[Solution("App.sln")]` is that one, whatever a file says.
+        if (a.ArgumentList?.Arguments.Any(x => x.NameEquals is null && !x.Expression.IsKind(SyntaxKind.NullLiteralExpression)) == true)
+        {
+            if (DeclaredNames(member).Contains(SolutionFile.Key)) _build.Solution.Written = true;
+            return true;
+        }
+        if (_migrated || SolutionPath(a, member) is not { } path)
+        {
+            _build.Solution.Left = true;
+            return false;
+        }
+        Edit(a, n => ((AttributeSyntax)n).WithArgumentList(SyntaxFactory.ParseAttributeArgumentList($"({SyntaxFactory.Literal(path)})")));
+        Site(a, rule, Outcome.Applied, null);
+        _build.Solution.Written = true;
+        return true;
+    }
+
+    // What to write in a plain `[Solution]` whose solution is the one that NUKE's file names; null when that isn't sure.
+    private string? SolutionPath(AttributeSyntax a, MemberDeclarationSyntax? member) =>
+        DeclaredNames(member).FirstOrDefault() is { } name && Names(a, name, out _) is { } names && WhyNoPath(a, member!, names) is null ? _build.Solution.Path : null;
+
+    private string? WhyNoPath(AttributeSyntax a, MemberDeclarationSyntax member, ParameterNames names)
+    {
+        if (names.NukeKey != SolutionFile.Key) return $"of the values in these files only the one named {SolutionFile.Key} is read";
+        if (ExtendedName(a) is not null) return "the attribute is the build's own (injection.own-attribute)";
+        if (a.ArgumentList is { Arguments.Count: > 0 }) return "the attribute has other arguments";
+        if (DeclaredNames(member).Skip(1).Any()) return "the attribute is for several fields";
+        if (Unbound(member) is not null) return "Tamp doesn't set this member. Declare it on the build class, as a field or as a property with a setter";
+        return _build.Solution.Why;
+    }
+
+    // The member that is generated for a component such as IHazSolution is NUKE's `[Solution]` too, by the same file.
+    private (string Declaration, string Text) SuppliedSolution(string declaration)
+    {
+        const string attribute = "[Solution]";
+        var files = _build.ParametersFiles.Where(f => f.Names.Contains(SolutionFile.Key)).Select(f => f.Path).ToList();
+        if (files.Count == 0 || !declaration.Contains(attribute, StringComparison.Ordinal)) return (declaration, "");
+        _build.ParameterKeys.Add(SolutionFile.Key);
+        if (_build.Solution.Path is { } path)
+        {
+            _build.Solution.Written = true;
+            return (declaration.Replace(attribute, $"[Solution({SyntaxFactory.Literal(path)})]", StringComparison.Ordinal), $" The path is the one in {DefaultParameters}.");
+        }
+        _build.Solution.Left = true;
+        var rule = Rules("attribute").First(r => r.Handler == "parameters-file" && r.Names.Contains("Solution"));
+        return (declaration, $" {rule.Marker!.Replace("{files}", string.Join(" and ", files), StringComparison.Ordinal)} Not written in: {_build.Solution.Why}.");
     }
 
     // Where the value goes, with the names that Tamp reads and what has to be done first for them to work.

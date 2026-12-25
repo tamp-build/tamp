@@ -6,8 +6,7 @@ namespace Tamp.Migrate.Mapping;
 /// <param name="Type">The member's type, by simple name.</param>
 /// <param name="Declaration">The declaration generated on a build class that has no such member.</param>
 /// <param name="Was">NUKE's default.</param>
-/// <param name="Note">What to check on the generated member.</param>
-public sealed record SuppliedMember(string Type, string Declaration, string Was, string? Note);
+public sealed record SuppliedMember(string Type, string Declaration, string Was);
 
 /// <summary>A NUKE component member with no Tamp member.</summary>
 /// <param name="Was">What the member did in NUKE.</param>
@@ -141,7 +140,7 @@ public sealed record ComponentMapping(
             Plan: Str(i, "plan"),
             Call: Str(i, "call"),
             Sets: Str(i, "sets"),
-            Supply: Entries(i, "supply", m => new SuppliedMember(Str(m, "type")!, Str(m, "declaration")!, Str(m, "was")!, Str(m, "note"))),
+            Supply: Entries(i, "supply", m => new SuppliedMember(Str(m, "type")!, Str(m, "declaration")!, Str(m, "was")!)),
             Hooks: Entries(i, "hooks", m => new ComponentHook(Str(m, "was")!, Str(m, "advice"))));
     }
 

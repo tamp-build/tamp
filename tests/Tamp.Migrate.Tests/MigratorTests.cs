@@ -522,8 +522,7 @@ public sealed partial class MigratorTests
     private static string Supplied(string @interface, string member)
     {
         var supplied = Mapping.Components.Interface(@interface)!.Supply[member];
-        return $"    // TAMP-MIGRATE(components.haz-members): {ComponentMarker("components.haz-members")} Generated to reproduce NUKE's default: {supplied.Was}."
-            + (supplied.Note is null ? "" : " " + supplied.Note) + $"\n    {supplied.Declaration}\n";
+        return $"    // TAMP-MIGRATE(components.haz-members): {ComponentMarker("components.haz-members")} Generated to reproduce NUKE's default: {supplied.Was}.\n    {supplied.Declaration}\n";
     }
 
     private static readonly string LayoutTampUsings =

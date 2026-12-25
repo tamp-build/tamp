@@ -117,6 +117,7 @@ internal static class Program
         var files = SourceFiles(root, buildRoot, TextFile.Read, out var nowhere);
         var repositoryFiles = Directory.EnumerateFileSystemEntries(root, "*", SearchOption.TopDirectoryOnly)
             .Concat(Directory.EnumerateFiles(buildRoot, "*", SearchOption.TopDirectoryOnly))
+            .Concat(RootMarks(root, buildRoot))
             .Concat(Existing(Path.Combine(root, ".config")))
             .Concat(Existing(Path.Combine(root, ".nuke"), SearchOption.AllDirectories))
             .Select(f => Relative(root, f))
@@ -350,6 +351,13 @@ internal static class Program
 
     private static IEnumerable<string> Existing(string dir, SearchOption option = SearchOption.TopDirectoryOnly) =>
         Directory.Exists(dir) ? Directory.EnumerateFiles(dir, "*", option) : [];
+
+    // What makes a folder from the build up to the root, without the root itself, Tamp's root directory.
+    private static IEnumerable<string> RootMarks(string root, string buildRoot)
+    {
+        for (var dir = buildRoot; dir is not null && dir.Length > root.TrimEnd(Path.DirectorySeparatorChar).Length; dir = Path.GetDirectoryName(dir))
+            foreach (var entry in Directory.EnumerateFileSystemEntries(dir).Where(e => SolutionFile.MarksRoot(Path.GetFileName(e)))) yield return entry;
+    }
 
     private static string Relative(string root, string path) => Path.GetRelativePath(root, path).Replace('\\', '/');
 

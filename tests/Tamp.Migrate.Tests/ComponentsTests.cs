@@ -30,7 +30,7 @@ public sealed partial class ComponentsTests
     private const string HazText = "NUKE defaults this member on the interface; Tamp's is abstract (ADR 0020), so the build declares it.";
 
     private const string SolutionMember =
-        "    // TAMP-MIGRATE(components.haz-members): " + HazText + " Generated to reproduce NUKE's default: the injected solution. If .nuke/parameters.json names the solution, pass that path: [Solution(\"<path>\")].\n"
+        "    // TAMP-MIGRATE(components.haz-members): " + HazText + " Generated to reproduce NUKE's default: the injected solution.\n"
         + "    [Solution] public Solution Solution { get; private set; } = null!;\n";
     private const string ConfigurationMember =
         "    // TAMP-MIGRATE(components.haz-members): " + HazText + " Generated to reproduce NUKE's default: a parameter that is Debug on a local build and Release on a server build.\n"
