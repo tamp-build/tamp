@@ -10,6 +10,11 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
 
 ### Fixed
 
+- **`tamp migrate nuke` marks a build's own tool wrappers** ([#356](https://github.com/tamp-build/tamp/issues/356)).
+
+  - A class of the build's own that extends NUKE's `ToolTasks` left compiler errors with no marker, and so did its settings classes (`ToolOptions`, or `ToolSettings` in NUKE 8), the extension methods that set those, and calls such as `AcmeTasks.AcmePush(s => s.SetFile("x"))`. `--verify` exited with `4`. The classes and each use now have a marker (`boilerplate.own-tool`).
+  - Nothing of such a wrapper runs until you rewrite it: use Tamp's package for the tool if there is one, or declare the program as a `[FromPath]` or `[NuGetPackage]` `Tool` and write methods that return a `CommandPlan`. The marker says how.
+
 - **`tamp migrate nuke` marks a build's own CI generators and build attributes** ([#352](https://github.com/tamp-build/tamp/issues/352)).
 
   - A class of the build's own that extends one of NUKE's CI generators (`class MyActionsAttribute : GitHubActionsAttribute`), or a step, job or trigger of one, left compiler errors with no marker, and `--verify` exited with `4`. The class and each use now have one (`boilerplate.own-ci-generator`). Tamp doesn't generate CI configuration, so what the class changed, such as an overridden `GetJobs`, is no longer applied: keep the pipeline file NUKE wrote and make such changes there.
