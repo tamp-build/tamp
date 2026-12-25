@@ -47,6 +47,11 @@ public abstract class DotNetSettingsBase
     /// </summary>
     protected virtual IReadOnlyList<Secret> BuildSecrets() => Array.Empty<Secret>();
 
+    /// <summary>
+    /// Variables a verb itself needs in the child's environment. They win over <see cref="EnvironmentVariables"/>.
+    /// </summary>
+    private protected virtual void AddVerbEnvironment(Dictionary<string, string> environment) { }
+
     public CommandPlan ToCommandPlan()
     {
         var args = new List<string>(BuildVerbArguments());
@@ -56,6 +61,7 @@ public abstract class DotNetSettingsBase
             ["DOTNET_NOLOGO"] = "1",
             ["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1",
         };
+        AddVerbEnvironment(env);
         return new CommandPlan
         {
             Executable = "dotnet",

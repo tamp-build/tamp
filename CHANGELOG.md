@@ -10,6 +10,18 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
 
 ### Fixed
 
+- **`DotNetCoverage.Collect` passes the inner command its arguments unchanged** ([#258](https://github.com/tamp-build/tamp/issues/258), [#263](https://github.com/tamp-build/tamp/issues/263)). `dotnet-coverage` took every inner argument that is also an option of its own. `Collect(tool, DotNet.Test(s => s.SetSettings("x.runsettings")))` ran the tests without the runsettings file and used it as coverage settings; an inner `--output` became the coverage file, or stopped the run when both were set; `--nologo` and a second `--` disappeared. The inner command now follows a `--`.
+
+  - **Quotes and trailing backslashes arrive too.** `SetProperty("NoWarn", "A;B")` inside `Collect` failed with `MSB1006`, and `SetResultsDirectory(@"C:\out\")` ran into the next argument. In logs and `--dry-run` you see these with extra backslashes, as `dotnet-coverage` needs them.
+  - **If you passed coverage options as inner arguments**, for example an `--output` meant for `dotnet-coverage`, set them on `Collect` itself (`SetOutput`, `SetSettings`).
+  - An inner command with a space in its path and no arguments now fails with a message that says why. `dotnet-coverage` splits it at the space, so `C:\Program Files\…` could not start. If you used that to pass `"dotnet test"` as the executable, put `test` in the arguments.
+
+- **`CoverageFormat.Lcov` is refused** ([#263](https://github.com/tamp-build/tamp/issues/263)). `dotnet-coverage` cannot write LCOV: `Merge` failed, and `Collect` succeeded but **wrote a binary `.coverage` file under the name you gave**. Both now throw, and the member is marked obsolete, which is a compiler warning. For LCOV, convert a Cobertura report with `Tamp.ReportGenerator.V5`, or collect with `Tamp.Coverlet.V6`.
+
+- **`Tamp.NetCli.V11` no longer puts NuGet API keys on the command line** ([#259](https://github.com/tamp-build/tamp/issues/259)). `DotNet.NuGetPush` passed them as `--api-key` and `--symbol-api-key`, where other users of the machine and process audit logs can see them. They are now in the environment of the `dotnet` process, as `NUGET_API_KEY` and `NUGET_SYMBOL_API_KEY`, and still redacted in logs. `--dry-run` shows them, redacted, under `env:`.
+
+  **If you use `Tamp.NetCli.V11` with an SDK 10.0.1xx or 10.0.2xx**, for example because of a `global.json`, change to `Tamp.NetCli.V10`: those SDKs ignore the variables, and the push fails with `401`, or uses a key from `NuGet.Config` if there is one. `V8`, `V9` and `V10` are unchanged. [Details](https://github.com/tamp-build/tamp/blob/main/docs/wiki/Tamp-NetCli.md#key-handling).
+
 - **`--enforce=agent` also covers failure handlers and commands a target starts itself** ([#245](https://github.com/tamp-build/tamp/issues/245)). Without `--allow-side-effects`, side-effectful work is denied. Two kinds were not: the `OnFailureOf` handlers of a failed target, which also ran when that target had itself been denied, and commands that a target's code started with `ProcessRunner.Execute`, `Run` or `Capture`, or with `ManagedProcess`. They are now denied like a command the target returns, with a `gate.evaluated` event. `tamp mcp`'s `run_target` uses the same enforcement. Without `--enforce=agent` nothing changes.
 
   - **If a target now stops with `BLOCKED`**, it was running a command that publishes, deploys or uses a secret. Pass `--allow-side-effects` (`allowSideEffects` in `run_target`) if that is intended.

@@ -1,6 +1,6 @@
 # Tamp.NetCli
 
-Wrapper for the `dotnet` SDK CLI. Three sibling packages — `Tamp.NetCli.V8`, `Tamp.NetCli.V9`, `Tamp.NetCli.V10` — each pinned to its respective .NET major. Pick the package that matches the SDK version you're driving. The wrapper code today is byte-for-byte identical across the three; the version pin in the package name is the consumer-facing contract per [ADR 0002](https://github.com/tamp-build/tamp/blob/main/docs/adr/0002-package-naming-convention.md).
+Wrapper for the `dotnet` SDK CLI. Four sibling packages — `Tamp.NetCli.V8`, `Tamp.NetCli.V9`, `Tamp.NetCli.V10`, `Tamp.NetCli.V11` — each pinned to its respective .NET major. Pick the package that matches the SDK version you're driving. The API is the same in all four, and so are the commands, except that V11 [passes NuGet API keys differently](#key-handling); the version pin in the package name is the consumer-facing contract per [ADR 0002](https://github.com/tamp-build/tamp/blob/main/docs/adr/0002-package-naming-convention.md).
 
 The namespace mirrors the package: `using Tamp.NetCli.V10;`.
 
@@ -131,7 +131,14 @@ Settings: `PackagePath` (required, supports globs like `artifacts/*.nupkg`), `So
 
 ### Key handling
 
-The `--api-key` flag has to be on the command line — `dotnet nuget push` doesn't accept the value via stdin. So the API key is briefly visible to the OS process table while the child process runs (a standard OS-level limitation). Tamp's redaction layer scrubs the value from any log output that flows through the executor's writer.
+| Package | How the keys reach `dotnet nuget push` |
+|---|---|
+| `Tamp.NetCli.V11` | In the environment of the child process: `NUGET_API_KEY` and `NUGET_SYMBOL_API_KEY`. They are not on the command line, so not in the OS process table. |
+| `Tamp.NetCli.V8`, `V9`, `V10` | On the command line: `--api-key` and `--symbol-api-key`. They are visible in the OS process table while the push runs. |
+
+The variables are read by every .NET 11 SDK, and by the .NET 10 SDK from 10.0.300. SDK 10.0.1xx and 10.0.2xx ignore them and push without a key, so V10 stays with the command line. For the same reason, **don't drive one of those SDKs with `Tamp.NetCli.V11`**, for example through a `global.json`: a feed that needs a key answers `401`, unless `NuGet.Config` has one.
+
+A key from `SetApiKey` wins over a `NUGET_API_KEY` that is already set. In every package the key is redacted in what Tamp logs, `--dry-run` included.
 
 For CI publishes, **prefer trusted publishing** over long-lived API keys. NuGet's [Trusted Publishing](https://learn.microsoft.com/nuget/nuget-org/trusted-publishing) on GitHub Actions uses OIDC to mint a 1-hour API key per workflow run — no secret in CI configuration, automatic rotation, scoped to a specific workflow file. The same `DotNet.NuGetPush` wrapper handles both modes; only the source of the API key differs.
 
@@ -187,9 +194,9 @@ Target Test => _ => _.Executes(() => DotNet.Test(s => s
     .AddLogger($"console;verbosity={(IsServerBuild ? "minimal" : "normal")}")));
 ```
 
-## V8 / V9 / V10 differences
+## V8 / V9 / V10 / V11 differences
 
-The wrapper surface is identical today — adding `Tamp.NetCli.V8` and `Tamp.NetCli.V9` was a `sed` from V10 modulo namespace. Where the wrapped CLI surface diverges in the future (a new flag in V11, a removed flag in V12), the version-pinned packages will branch independently per [ADR 0002](https://github.com/tamp-build/tamp/blob/main/docs/adr/0002-package-naming-convention.md).
+The wrapper surface is identical today. The one difference in what is run is how V11 passes NuGet API keys (see [Key handling](#key-handling)). Where the wrapped CLI surface diverges in the future (a new flag, a removed flag), the version-pinned packages will branch independently per [ADR 0002](https://github.com/tamp-build/tamp/blob/main/docs/adr/0002-package-naming-convention.md).
 
 Pick the V matching your build script's `<TargetFramework>`. Mixing — e.g., a `net10.0` build script that uses `Tamp.NetCli.V8` to drive `dotnet 8` builds — is also fine; the wrapper just emits commands, it doesn't run them itself.
 

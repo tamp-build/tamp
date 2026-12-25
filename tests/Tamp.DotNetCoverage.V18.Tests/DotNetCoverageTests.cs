@@ -77,13 +77,65 @@ public sealed class DotNetCoverageTests
     [InlineData(CoverageFormat.Coverage, "coverage")]
     [InlineData(CoverageFormat.Xml, "xml")]
     [InlineData(CoverageFormat.Cobertura, "cobertura")]
-    [InlineData(CoverageFormat.Lcov, "lcov")]
     public void Collect_OutputFormat_Maps_To_Flag_Value(CoverageFormat format, string expected)
     {
         var plan = DotNetCoverage.Collect(FakeTool(), FakeInner(),
             c => c.SetOutputFormat(format));
         var args = plan.Arguments;
         Assert.Equal(expected, args[IndexOf(args, "--output-format") + 1]);
+    }
+
+    [Fact]
+    public void Lcov_Is_Refused_By_Both_Verbs()
+    {
+        // #263: `collect` exits 0 for it and writes a binary .coverage file; `merge` fails.
+#pragma warning disable CS0618
+        var collect = Assert.Throws<NotSupportedException>(() => DotNetCoverage.Collect(FakeTool(), FakeInner(), c => c.SetOutputFormat(CoverageFormat.Lcov)));
+        Assert.Throws<NotSupportedException>(() => DotNetCoverage.Merge(FakeTool(), m => m.AddInput("a.coverage").SetOutputFormat(CoverageFormat.Lcov)));
+#pragma warning restore CS0618
+        Assert.Contains("Tamp.ReportGenerator.V5", collect.Message);
+    }
+
+    [Fact]
+    public void Collect_Puts_A_Separator_Before_The_Inner_Command()
+    {
+        var plan = DotNetCoverage.Collect(FakeTool(),
+            FakeInner("dotnet", "test", "--settings", "x.runsettings", "--output", "inner", "--nologo"),
+            c => c.SetOutput("outer.coverage"));
+        Assert.Equal(
+            ["collect", "--output", "outer.coverage", "--nologo", "--", "dotnet", "test", "--settings", "x.runsettings", "--output", "inner", "--nologo"],
+            plan.Arguments);
+    }
+
+    [Theory]
+    [InlineData("plain", "plain")]
+    [InlineData("", "")]
+    [InlineData(@"C:\a\b", @"C:\a\b")]
+    [InlineData(@"C:\out\", @"C:\out\\")]
+    [InlineData("P=\"A;B\"", "P=\\\"A;B\\\"")]
+    [InlineData("a\\\"b", "a\\\\\\\"b")]
+    [InlineData("\"q\\", "\\\"q\\\\")]
+    public void Collect_Escapes_An_Inner_Argument_For_The_Quotes_The_Tool_Puts_Around_It(string inner, string passed) =>
+        Assert.Equal(passed, DotNetCoverage.Collect(FakeTool(), FakeInner("dotnet", inner)).Arguments[^1]);
+
+    [Fact]
+    public void Collect_Refuses_An_Executable_With_A_Space_And_No_Arguments()
+    {
+        var refused = Assert.Throws<InvalidOperationException>(() => DotNetCoverage.Collect(FakeTool(), FakeInner(@"C:\Program Files\x\x.exe")));
+        Assert.Contains(@"C:\Program Files\x\x.exe", refused.Message);
+        Assert.Equal(@"C:\Program Files\x\x.exe", DotNetCoverage.Collect(FakeTool(), FakeInner(@"C:\Program Files\x\x.exe", "one")).Arguments[^2]);
+    }
+
+    [Fact]
+    public void Collect_Also_Redacts_A_Secret_In_Its_Escaped_Form()
+    {
+        var secret = new Secret("Token", "ab\"cd\\");
+        var plan = DotNetCoverage.Collect(FakeTool(), new CommandPlan { Executable = "x", Arguments = ["--token=" + secret.Reveal()], Secrets = [secret] });
+        var table = new RedactionTable();
+        table.RegisterAll(plan);
+
+        Assert.Same(secret, plan.Secrets[0]);
+        Assert.DoesNotContain("cd", table.Redact(plan.Arguments[^1]));
     }
 
     [Fact]

@@ -19,4 +19,9 @@
     <ProjectReference Include="..\..\src\Tamp.NetCli.V11\Tamp.NetCli.V11.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Compile Include="..\Shared\ChildRun.cs" Link="ChildRun.cs" />
+    <Compile Include="..\Shared\TempDirectory.cs" Link="TempDirectory.cs" />
+  </ItemGroup>
+
 </Project>
