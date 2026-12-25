@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using System.Text.Json;
+using Tamp.Cli.Mcp;
 
 namespace Tamp.Migrate.Verify;
 
@@ -25,8 +27,11 @@ internal sealed record ProjectEvaluation
     private static readonly string[] ImportProperties = ["DirectoryBuildPropsPath", "DirectoryBuildTargetsPath", "DirectoryPackagesPropsPath"];
 
     /// <summary><c>dotnet msbuild</c>, evaluation only. The answer is one JSON object on standard output.</summary>
-    internal static IReadOnlyList<string> Arguments(string project) =>
-        ["msbuild", project, "-nologo", "-nodeReuse:false", "-getItem:Compile", "-getProperty:TargetFrameworks", .. ImportProperties.Select(p => "-getProperty:" + p)];
+    /// <param name="project">The build project.</param>
+    /// <param name="framework">For a project with <c>TargetFrameworks</c>: the one to evaluate it for, as MSBuild does to build it.</param>
+    internal static IReadOnlyList<string> Arguments(string project, string? framework = null) =>
+        ["msbuild", project, "-nologo", "-nodeReuse:false", .. framework is null ? [] : new[] { "-p:TargetFramework=" + framework },
+            "-getItem:Compile", "-getProperty:TargetFrameworks", .. ImportProperties.Select(p => "-getProperty:" + p)];
 
     /// <summary>Asks MSBuild.</summary>
     /// <param name="root">The repository root.</param>
@@ -41,23 +46,38 @@ internal sealed record ProjectEvaluation
         if (ExecutableLocator.Current.ResolveDotnet(directory) is not { } dotnet) return new ProjectEvaluation { Problem = "dotnet wasn't found" };
         try
         {
-            var run = (start ?? DotnetBuildCompiler.Run)(dotnet, Arguments(project), directory, Limit, (patience, () => say.WriteLine(
-                $"tamp-migrate: waiting for `dotnet msbuild` to say which files {Path.GetFileName(project)} compiles (it is stopped after {Limit.TotalMinutes:0} minutes, and the run goes on without the answer).")));
+            var clock = Stopwatch.StartNew();
+            var run = Ask(null, patience);
+            // A list of one is built like a <TargetFramework>, but only an evaluation for that one has what depends on it (#352).
+            string? framework = null;
+            if (run is { TimedOut: false, OutputIncomplete: false } && BuildGuard.Frameworks(run.ExitCode, run.StandardOutput) is [var only])
+            {
+                framework = only;
+                run = Ask(only, patience - clock.Elapsed is var left && left > TimeSpan.Zero ? left : Limit); // the line is written once
+            }
             return run.TimedOut ? new ProjectEvaluation { Problem = "it did not answer in time" }
                 : run.OutputIncomplete ? new ProjectEvaluation { Problem = "its answer could not be read to the end" }
                 : run.ExitCode != 0 ? new ProjectEvaluation { Problem = $"dotnet msbuild exited {run.ExitCode}" }
-                : Read(run.StandardOutput, root, project);
+                : Read(run.StandardOutput, root, project, framework);
+
+            DotnetBuildCompiler.Finished Ask(string? target, TimeSpan quiet) => (start ?? DotnetBuildCompiler.Run)(dotnet, Arguments(project, target), directory, Limit, (quiet, () => say.WriteLine(
+                $"tamp-migrate: waiting for `dotnet msbuild` to say which files {Path.GetFileName(project)} compiles (it is stopped after {Limit.TotalMinutes:0} minutes, and the run goes on without the answer).")));
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException) { return new ProjectEvaluation { Problem = "dotnet couldn't be started" }; }
     }
 
-    internal static ProjectEvaluation Read(string answer, string root, string project)
+    /// <param name="answer">What it printed.</param>
+    /// <param name="root">The repository root.</param>
+    /// <param name="project">The build project (absolute).</param>
+    /// <param name="framework">The one it was evaluated for, when it lists that one only.</param>
+    internal static ProjectEvaluation Read(string answer, string root, string project, string? framework = null)
     {
         try
         {
             using var document = JsonDocument.Parse(answer);
             var properties = document.RootElement.GetProperty("Properties");
-            if (properties.GetProperty("TargetFrameworks").GetString() is { Length: > 0 }) return new ProjectEvaluation { Problem = "the project has several target frameworks, and each can compile other files" };
+            if (properties.GetProperty("TargetFrameworks").GetString() is { Length: > 0 } && framework is null)
+                return new ProjectEvaluation { Problem = BuildGuard.Frameworks(0, answer).Count > 1 ? "the project has several target frameworks, and each can compile other files" : "what its <TargetFrameworks> lists could not be read" };
             var directory = Path.GetDirectoryName(project)!;
             return new ProjectEvaluation
             {

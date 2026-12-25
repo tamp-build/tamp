@@ -101,7 +101,8 @@ public sealed class NukeMigrator
         ("entrypoint", "handler", "entrypoint-default") => true,
         ("field_invocation", null or "template", _) => true,
         ("file", null or "handler", _) => true,
-        ("own_attribute", "handler", "own-attribute") => true,
+        ("own_attribute", "handler", "own-attribute") => r.MarkerAtUse is not null,
+        ("own_attribute", null, _) => r.MarkerAtUse is not null,
         ("build_member" or "nuke_name" or "nuke_tool" or "inactive_code" or "outside_file", null, _) => true,
         _ => false,
     };
@@ -423,7 +424,7 @@ internal sealed class BuildIndex
     /// <summary>The build declares the <c>nuke :setup</c> template Configuration, which the migration removes.</summary>
     public required bool TemplateConfiguration { get; init; }
 
-    /// <summary>The attributes the build declares that extend one of NUKE's.</summary>
+    /// <summary>The attributes the build declares that extend one of NUKE's, and the classes that go with one.</summary>
     public OwnAttributes OwnAttributes { get; private set; } = null!;
 
     /// <summary>The names of those that every use was rewritten of, to what they stood for: the classes go.</summary>

@@ -3,6 +3,7 @@ using System.Text.RegularExpressions;
 using Tamp.Components;
 using Tamp.Components.NetCli.V10;
 using Tamp.NetCli.V10;
+using Tamp.Migrate.Rewriting;
 using Xunit;
 using YamlDotNet.Serialization;
 
@@ -119,6 +120,25 @@ public sealed class MappingTests
             Assert.Empty(names.Attributes.Intersect(attributes));
             Assert.All(names.Classes, c => Assert.NotEmpty(c.Value));
         }
+    }
+
+    /// <summary>
+    /// A build can extend any attribute of NUKE's that isn't sealed, and then its own is no attribute any more. So each that the
+    /// mapping knows is in an `own_attribute` rule, and in one only: the rule decides what the marker says (#352).
+    /// </summary>
+    [Fact]
+    public void Each_Attribute_Of_Nukes_Is_In_One_Own_Attribute_Rule()
+    {
+        var mapping = Migrate.Mapping.MigrationMapping.LoadEmbedded();
+        var own = mapping.Rules.Where(r => r.MatchKind == "own_attribute").ToList();
+        Assert.All(own, r => Assert.False(string.IsNullOrWhiteSpace(r.MarkerAtUse), r.Id));
+        Assert.All(own.SelectMany(r => r.Names), n => Assert.True(mapping.IsNukeNamespace(n[..n.LastIndexOf('.')]), n));
+        Assert.Empty(own.SelectMany(r => r.Names).GroupBy(n => n).Where(g => g.Count() > 1).Select(g => g.Key));
+
+        string[] cannotBeExtended = ["GlobbingOptions", "GitLab"]; // sealed; NUKE has no generator for GitLab
+        var listed = own.SelectMany(r => r.Names).Select(OwnAttributes.Simple).ToHashSet();
+        var known = mapping.Rules.Where(r => r.MatchKind == "attribute").SelectMany(r => r.Names).Concat(mapping.NukeNames.Values.SelectMany(n => n.Attributes)).Distinct();
+        Assert.Equal(cannotBeExtended.Order(StringComparer.Ordinal), known.Where(n => !listed.Contains(n)).Order(StringComparer.Ordinal));
     }
 
     [Fact]
