@@ -10,6 +10,12 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
 
 ### Fixed
 
+- **`[Solution]` loads the same solution on every machine** ([#385](https://github.com/tamp-build/tamp/issues/385)). With several solutions in the root and no path on the attribute, Tamp takes the first one. That was the first the file system listed, which on Linux is in no particular order: a build could load `Client.sln` on Windows and `Server.sln` on a Linux runner.
+
+  - The first is now the first by file name, with letter case ignored, and a `.slnx` still comes before a `.sln`. That is the order Windows lists them in on an NTFS drive. **A build on Linux or macOS can load another solution than before**: to be sure of one, give the path, `[Solution("Server.sln")]`.
+  - On Windows the choice can change in two cases: when the names are told apart only by one of the few letters whose upper case .NET and NTFS disagree on (`µ` is the realistic one), and on a drive that is not NTFS. Give the path where it matters.
+  - The solutions in the "found multiple solution files" message, and those that `tamp init` lists, are in the same order everywhere too.
+
 - **`tamp migrate nuke` marks a build's own tool wrappers** ([#356](https://github.com/tamp-build/tamp/issues/356)).
 
   - A class of the build's own that extends NUKE's `ToolTasks` left compiler errors with no marker, and so did its settings classes (`ToolOptions`, or `ToolSettings` in NUKE 8), the extension methods that set those, and calls such as `AcmeTasks.AcmePush(s => s.SetFile("x"))`. `--verify` exited with `4`. The classes and each use now have a marker (`boilerplate.own-tool`).
