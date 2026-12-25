@@ -1,6 +1,6 @@
 # Captured SARIF samples
 
-Real tool output, used by `SarifEffectiveLevelTests`, `SarifLosslessTests`, `SarifSuppressionTests` and
+Real tool output, used by `SarifEffectiveLevelTests`, `SarifLocationIdentityTests`, `SarifLosslessTests`, `SarifSuppressionTests` and
 `Tamp.Security.Pipeline.Tests`.
 
 - `opengrep-1.30.0.sarif`: `opengrep scan --config rules.yml --sarif` (v1.30.0) over one C# file with
