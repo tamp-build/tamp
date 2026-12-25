@@ -92,7 +92,7 @@ The first two can be in code with no marker. The rewriter marks the second, and 
 5. Check that what a target `Produces` shows up in `outputs` of its `target.finished` event.
 6. Do **not** run targets that publish, deploy, sign with a real key or delete. Look at them with `--dry-run`, or read the body where it prints nothing. A NuGet push can be tested against an empty local folder as the source, with a made-up key.
 
-Tamp writes `.tamp/` when it runs. Add it to `.gitignore`. If `tamp.sh` mentions `.tamp-tools-restored` (1.21.2 and earlier), add `.config/.tamp-tools-restored` too.
+Tamp writes `.tamp/` when it runs. Add it to `.gitignore`. If `boilerplate.root-directory` asks for a `.tamp` folder that marks the root, commit a file in it all the same: `git add -f .tamp/.gitkeep`. If `tamp.sh` mentions `.tamp-tools-restored` (1.21.2 and earlier), add `.config/.tamp-tools-restored` too.
 
 ### Reading parity
 

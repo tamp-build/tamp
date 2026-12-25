@@ -52,6 +52,7 @@ public sealed class MappingTests
         ["parameters_key"] = [],
         ["package_name"] = ["names", "members"],
         ["package_logger"] = ["names"],
+        ["root_directory"] = [],
         ["ambiguous_type"] = ["names"],
     };
 

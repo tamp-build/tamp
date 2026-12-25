@@ -24,8 +24,8 @@ internal sealed class SolutionFile(string? path, string? why)
 
     /// <param name="files">NUKE's parameters files.</param>
     /// <param name="exists">Whether a file, by its path from the root directory, is there.</param>
-    /// <param name="sameRoot">Tamp's root directory is the one that has <c>.nuke/</c>.</param>
-    public static SolutionFile Read(IReadOnlyList<(string Path, string Text)> files, Func<string, bool> exists, bool sameRoot)
+    /// <param name="roots">NUKE's root directory and Tamp's. The path is written in only when both are the one with these files.</param>
+    public static SolutionFile Read(IReadOnlyList<(string Path, string Text)> files, Func<string, bool> exists, RootFolders roots)
     {
         string? found = null, why = null;
         foreach (var (path, text) in files)
@@ -42,19 +42,8 @@ internal sealed class SolutionFile(string? path, string? why)
         if (found is null) return new(null, why);
         if (Relative(found, out why) is not { } relative) return new(null, why);
         if (!exists(relative)) return new(null, "the file that it names isn't there now. NUKE had no solution then, unless something makes the file first");
-        return sameRoot ? new(relative, null) : new(null, "the root directory can be another one in Tamp. NUKE's has .nuke/, Tamp's is the nearest one above the build with .git, .tamp or a solution in it");
-    }
-
-    /// <summary>Whether a file or folder of this name makes its folder Tamp's root directory (TampBuild.LocateRootDirectory).</summary>
-    public static bool MarksRoot(string name) => name is ".git" or ".tamp"
-        || name.EndsWith(".sln", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".slnx", StringComparison.OrdinalIgnoreCase);
-
-    /// <summary>Whether Tamp finds the root directory at the top of <paramref name="repositoryFiles"/>, and nothing nearer to the build.</summary>
-    public static bool IsTampsRoot(IEnumerable<string> repositoryFiles, string buildDirectory)
-    {
-        var folders = repositoryFiles.Select(f => f.Replace('\\', '/')).Where(f => MarksRoot(f[(f.LastIndexOf('/') + 1)..])).Select(f => f[..(f.LastIndexOf('/') + 1)]).ToHashSet(StringComparer.Ordinal);
-        var build = buildDirectory.Replace('\\', '/').Trim('/') + "/";
-        return folders.Contains("") && !folders.Any(f => f.Length > 0 && build.StartsWith(f, StringComparison.Ordinal));
+        if (roots.Differ) return new(null, "Tamp's root directory is another folder (boilerplate.root-directory)");
+        return roots.Nuke == "" ? new(relative, null) : new(null, "NUKE's root directory was another folder, with a .nuke of its own");
     }
 
     // NUKE 9.0.4 takes `src\\In.sln`, `./In.sln` and `src/../In.sln` from the root directory, as Tamp does.

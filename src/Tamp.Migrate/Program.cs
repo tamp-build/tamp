@@ -117,7 +117,6 @@ internal static class Program
         var files = SourceFiles(root, buildRoot, TextFile.Read, out var nowhere);
         var repositoryFiles = Directory.EnumerateFileSystemEntries(root, "*", SearchOption.TopDirectoryOnly)
             .Concat(Directory.EnumerateFiles(buildRoot, "*", SearchOption.TopDirectoryOnly))
-            .Concat(RootMarks(root, buildRoot))
             .Concat(Existing(Path.Combine(root, ".config")))
             .Concat(Existing(Path.Combine(root, ".nuke"), SearchOption.AllDirectories))
             .Select(f => Relative(root, f))
@@ -131,6 +130,7 @@ internal static class Program
         {
             LinkedOut = path => LeadsOut(root, buildDir, path),
             LeadNowhere = nowhere,
+            RootMarks = RootMarks(root, buildRoot),
             Evaluate = evaluate is null ? null : () => Verifier.FindProject(buildRoot, out var none) is { } project ? evaluate(root, project) : new ProjectEvaluation { Problem = none },
         }
             .Migrate(files, repositoryFiles, path => new FileInfo(Path.Combine(root, path)) is { Exists: true } file && !BuildInputs.LeadsNowhere(file) ? TextFile.Read(file.FullName) : null);
@@ -354,11 +354,21 @@ internal static class Program
     private static IEnumerable<string> Existing(string dir, SearchOption option = SearchOption.TopDirectoryOnly) =>
         Directory.Exists(dir) ? Directory.EnumerateFiles(dir, "*", option) : [];
 
-    // What makes a folder from the build up to the root, without the root itself, Tamp's root directory.
-    private static IEnumerable<string> RootMarks(string root, string buildRoot)
+    // What marks NUKE's or Tamp's root directory, in the build's folder and all above it, found the way they find it. A folder that
+    // can't be listed has nothing to say.
+    private static List<string> RootMarks(string root, string buildRoot)
     {
-        for (var dir = buildRoot; dir is not null && dir.Length > root.TrimEnd(Path.DirectorySeparatorChar).Length; dir = Path.GetDirectoryName(dir))
-            foreach (var entry in Directory.EnumerateFileSystemEntries(dir).Where(e => SolutionFile.MarksRoot(Path.GetFileName(e)))) yield return entry;
+        var marks = new List<string>();
+        for (var dir = new DirectoryInfo(Path.GetFullPath(buildRoot)); dir is not null; dir = dir.Parent)
+        {
+            // NUKE leaves out the user's own folder: the .nuke there is for its settings.
+            var isHome = dir.FullName == Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            marks.AddRange(new[] { ".git", isHome ? "" : ".nuke" }.Where(n => n.Length > 0).Select(n => Path.Combine(dir.FullName, n)).Where(Path.Exists));
+            if (Directory.Exists(Path.Combine(dir.FullName, ".tamp"))) marks.Add(Path.Combine(dir.FullName, ".tamp"));
+            try { marks.AddRange(dir.GetFiles("*.sln").Concat(dir.GetFiles("*.slnx")).Select(f => f.FullName)); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* nor can Tamp list it */ }
+        }
+        return marks.Select(m => Relative(root, m)).Distinct(StringComparer.Ordinal).ToList();
     }
 
     private static string Relative(string root, string path) => Path.GetRelativePath(root, path).Replace('\\', '/');

@@ -59,6 +59,12 @@ public sealed class NukeMigrator
     /// </summary>
     internal Func<string, bool>? LinkedOut { get; init; }
 
+    /// <summary>
+    /// What can mark a root directory, in the build's folder and in every one above it, by its path from the root of the
+    /// migration. Null to take it from the repository's files.
+    /// </summary>
+    internal IReadOnlyList<string>? RootMarks { get; init; }
+
     /// <summary>The links in the build directory that lead nowhere: what they gave the build was not among the files.</summary>
     internal IReadOnlyList<string> LeadNowhere { get; init; } = [];
 
@@ -102,6 +108,7 @@ public sealed class NukeMigrator
         ("field_invocation", null or "template", _) => true,
         ("file", null or "handler", _) => true,
         ("parameters_key", null, _) => r.Keys.Count > 0,
+        ("root_directory", null, _) => true,
         ("own_attribute", "handler", "own-attribute") => r.MarkerAtUse is not null,
         ("own_attribute" or "secret_use", null, _) => r.MarkerAtUse is not null,
         ("package_name" or "package_logger", null, _) => r.Package is not null,
@@ -129,15 +136,17 @@ public sealed class NukeMigrator
             build.WrittenOut = written.Classes;
         }
         var parametersFiles = ParametersFiles(repositoryFiles, readFile);
+        var roots = RootFolders.Find(RootMarks ?? repositoryFiles ?? [], _options.BuildDirectory);
         build.ParametersFiles = parametersFiles.Select(f => (f.Path, ParametersIn(f.Text))).ToList();
         build.Solution = SolutionFile.Read(parametersFiles, path => readFile?.Invoke(path) is not null,
-            SolutionFile.IsTampsRoot(repositoryFiles ?? [], _options.BuildDirectory));
+            roots);
         var outsideSites = outside.ToDictionary(t => t, _ => new List<MigrationSite>());
         var migrations = trees.Select((t, i) => new FileMigration(_mapping, _options, files[i].Path, t, build, outsideSites.GetValueOrDefault(t) ?? sites)).ToList();
 
         foreach (var m in migrations) m.Analyse();
         EntryPoint(migrations, build);
         UnsetLogger(migrations, build);
+        OtherRoot(migrations, build, roots);
 
         var output = new List<SourceFile>();
         var deleted = new List<string>();
@@ -316,12 +325,27 @@ public sealed class NukeMigrator
             var (logger, sink) = (rule.Names[0], "Serilog.Sinks.Console");
             if (_mapping.Rules.FirstOrDefault(r => r.MatchKind == "package_name" && r.Package == rule.Package) is not { } names
                 || !migrations.Exists(m => m.UsesLogger(names, logger)) || migrations.Exists(m => m.SetsLogger(names, logger))) continue;
-            var classes = migrations.Where(m => !build.Outside.Contains(m.Tree)).SelectMany(m => m.Tree.GetRoot().DescendantNodes().OfType<ClassDeclarationSyntax>(), (m, cls) => (File: m, Class: cls)).ToList();
-            static bool HasMain(ClassDeclarationSyntax cls) => cls.Members.OfType<MethodDeclarationSyntax>().Any(m => m.Identifier.Text == "Main" && m.Modifiers.Any(SyntaxKind.StaticKeyword));
-            var at = classes.Where(c => build.IsBuildClass(c.Class.Identifier.Text)).OrderByDescending(c => HasMain(c.Class)).ThenByDescending(c => c.Class.BaseList is not null)
-                .Concat(classes.OrderByDescending(c => HasMain(c.Class))).FirstOrDefault();
+            var classes = Classes(migrations, build);
+            var at = BuildClasses(classes, build).Concat(classes.OrderByDescending(c => HasMain(c.Class))).FirstOrDefault();
             at.File?.Mark(at.Class, rule, Outcome.Assisted, rule.Marker + (build.References.Packages.Contains(sink) ? "" : $" WriteTo.Console is in the package {sink}: reference that too."));
         }
+    }
+
+    private static List<(FileMigration File, ClassDeclarationSyntax Class)> Classes(List<FileMigration> migrations, BuildIndex build) =>
+        migrations.Where(m => !build.Outside.Contains(m.Tree)).SelectMany(m => m.Tree.GetRoot().DescendantNodes().OfType<ClassDeclarationSyntax>(), (m, cls) => (File: m, Class: cls)).ToList();
+
+    private static bool HasMain(ClassDeclarationSyntax cls) => cls.Members.OfType<MethodDeclarationSyntax>().Any(m => m.Identifier.Text == "Main" && m.Modifiers.Any(SyntaxKind.StaticKeyword));
+
+    // The one that is run comes first.
+    private static IEnumerable<(FileMigration File, ClassDeclarationSyntax Class)> BuildClasses(List<(FileMigration File, ClassDeclarationSyntax Class)> classes, BuildIndex build) =>
+        classes.Where(c => build.IsBuildClass(c.Class.Identifier.Text)).OrderByDescending(c => HasMain(c.Class)).ThenByDescending(c => c.Class.BaseList is not null);
+
+    // `RootDirectory` compiles and runs, and is another folder: said once, for the whole build.
+    private void OtherRoot(List<FileMigration> migrations, BuildIndex build, RootFolders roots)
+    {
+        if (build.Migrated || !roots.Differ || _mapping.Rules.FirstOrDefault(r => r.MatchKind == "root_directory") is not { } rule) return;
+        var at = BuildClasses(Classes(migrations, build), build).FirstOrDefault();
+        at.File?.Mark(at.Class, rule, Outcome.Assisted, $"{rule.Marker} {roots.Text()}");
     }
 
     // `Main() => Execute<Build>(x => x.Compile)` -> `Main(string[] args) => Execute<Build>(args)` plus

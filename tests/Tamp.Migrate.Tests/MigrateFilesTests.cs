@@ -83,8 +83,20 @@ public sealed class MigrateFilesTests : IDisposable
         foreach (var (directory, attribute) in new[] { ("tools/build", "[Solution]"), ("other/build", "[Solution(\"App.sln\")]") })
         {
             var (run, report) = Tool(["nuke", "--allow-dirty", "--build-dir", directory]);
-            Assert.True(run.ExitCode == 0 && Encoding.UTF8.GetString(Bytes($"{directory}/Build.cs")).Contains($"    {attribute} readonly Solution Solution;", StringComparison.Ordinal), report.ToString());
+            var text = Encoding.UTF8.GetString(Bytes($"{directory}/Build.cs"));
+            Assert.True(run.ExitCode == 0 && text.Contains($"    {attribute} readonly Solution Solution;", StringComparison.Ordinal), report.ToString());
+            Assert.Equal(attribute == "[Solution]", text.Contains("move tools/Tools.sln beside .nuke", StringComparison.Ordinal));
         }
+    }
+
+    // What marks Tamp's root directory can be above the folder that is migrated (#382).
+    [Fact]
+    public void A_Root_Above_The_Migrated_Folder_Is_Seen()
+    {
+        foreach (var folder in new[] { "tools/x/build", "tools/x/.nuke", ".git" }) Directory.CreateDirectory(In(folder));
+        Write("tools/x/build/Build.cs", Encoding.UTF8.GetBytes(Build));
+        var (run, report) = Tool(["nuke", "--allow-dirty", "--root", In("tools/x")]);
+        Assert.True(run.ExitCode == 0 && Encoding.UTF8.GetString(Bytes("tools/x/build/Build.cs")).Contains("Here that is ../.. (seen from the folder that was migrated), because of .git.", StringComparison.Ordinal), report.ToString());
     }
 
     // ------------------------------------------------------------------ RollForward

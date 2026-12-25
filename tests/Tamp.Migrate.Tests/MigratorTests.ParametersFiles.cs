@@ -184,7 +184,7 @@ public sealed partial class MigratorTests
     [InlineData("build", ".git", true)]
     [InlineData("build", ".tamp", true)]
     [InlineData("build", "Root.slnx", true)]
-    [InlineData("build", "other/Root.sln", false)]
+    [InlineData("build", "../.git", false)]
     [InlineData("build", ".git build/_build.sln", false)]
     [InlineData("tools/build", ".git tools/Tools.sln", false)]
     [InlineData("tools/build", ".git build/_build.sln", true)]
@@ -197,7 +197,8 @@ public sealed partial class MigratorTests
             [new SourceFile($"{directory}/Build.cs", NukeHeader + "    [Solution] readonly Solution Solution;\n}\n")], files.Keys, files.GetValueOrDefault);
 
         Assert.Equal(written, result.Files[0].Text.Contains("[Solution(\"src/In.sln\")]", StringComparison.Ordinal));
-        if (!written) Assert.Contains(" Not written in: the root directory can be another one in Tamp. ", One(result, SolutionRule), StringComparison.Ordinal);
+        Assert.Equal(!written, result.Report.Sites.Any(s => s.RuleId == RootRule));
+        if (!written) Assert.Contains(" Not written in: Tamp's root directory is another folder (boilerplate.root-directory).", One(result, SolutionRule), StringComparison.Ordinal);
     }
 
     // The member that the tool adds for IHazSolution has the same rule, and says it once.
