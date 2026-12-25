@@ -75,15 +75,20 @@ jobs:
         if: runner.os == 'Linux'
         run: bash .github/scripts/sast-scan.tests.sh
 
+      - name: Test the merge-coverage script
+        if: runner.os == 'Linux'
+        run: bash .github/scripts/merge-coverage.tests.sh
+
       - name: Restore
         run: dotnet restore Tamp.slnx
 
       - name: Build
         run: dotnet build Tamp.slnx --no-restore --configuration Release
 
+      # `--logger trx` names every file by itself. With a LogFileName, all test assemblies write the same one (#373).
       - name: Test
         if: runner.os != 'Windows'
-        run: dotnet test Tamp.slnx --no-build --configuration Release --logger "trx;LogFileName=test-results.trx" --results-directory ./TestResults --collect "XPlat Code Coverage" --settings build/coverlet.runsettings
+        run: dotnet test Tamp.slnx --no-build --configuration Release --logger trx --results-directory ./TestResults --collect "XPlat Code Coverage" --settings build/coverlet.runsettings
 
       # On the Windows runner (4 processors) the migration tests run real builds for minutes and
       # took the processors from the tests beside them, which then hit their 180 s hang guards
@@ -96,13 +101,13 @@ jobs:
         if: runner.os == 'Windows'
         env:
           VSTEST_CONNECTION_TIMEOUT: '300'
-        run: dotnet test Tamp.slnx --no-build --configuration Release --logger "trx;LogFileName=test-results.trx" --results-directory ./TestResults --collect "XPlat Code Coverage" --settings build/coverlet.runsettings --filter "FullyQualifiedName!~Tamp.Migrate.Tests." -m:2
+        run: dotnet test Tamp.slnx --no-build --configuration Release --logger trx --results-directory ./TestResults --collect "XPlat Code Coverage" --settings build/coverlet.runsettings --filter "FullyQualifiedName!~Tamp.Migrate.Tests." -m:2
 
       - name: Test (the migration tests)
         if: runner.os == 'Windows'
         env:
           VSTEST_CONNECTION_TIMEOUT: '300'
-        run: dotnet test tests/Tamp.Migrate.Tests/Tamp.Migrate.Tests.csproj --no-build --configuration Release --logger "trx;LogFileName=test-results-migrate.trx" --results-directory ./TestResults --collect "XPlat Code Coverage" --settings build/coverlet.runsettings
+        run: dotnet test tests/Tamp.Migrate.Tests/Tamp.Migrate.Tests.csproj --no-build --configuration Release --logger trx --results-directory ./TestResults --collect "XPlat Code Coverage" --settings build/coverlet.runsettings
 
       - name: Upload test results
         if: always()
@@ -155,10 +160,7 @@ jobs:
           export PATH="$PATH:$HOME/.dotnet/tools"
           # Merge every OS leg's opencover into one Cobertura + text summary. OS-specific
           # stores are only covered on their own leg; merging unions those hits.
-          reportgenerator \
-            "-reports:./coverage-in/**/coverage.opencover.xml" \
-            "-targetdir:./coverage-report" \
-            "-reporttypes:Cobertura;TextSummary;Html"
+          bash .github/scripts/merge-coverage.sh ./coverage-in ./coverage-report "Cobertura;TextSummary;Html"
           echo '### Cross-OS coverage' >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
           sed -n '1,20p' ./coverage-report/Summary.txt >> "$GITHUB_STEP_SUMMARY"

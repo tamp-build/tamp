@@ -176,7 +176,7 @@ jobs:
           find ./_trx -name '*.trx' -exec cp {} "$EVIDENCE_DIR/trx/" \;
           dotnet tool install --global dotnet-reportgenerator-globaltool --version 5.5.1
           export PATH="$PATH:$HOME/.dotnet/tools"
-          reportgenerator "-reports:./_cov/**/coverage.opencover.xml" "-targetdir:$EVIDENCE_DIR/coverage" "-reporttypes:Cobertura"
+          bash .github/scripts/merge-coverage.sh ./_cov "$EVIDENCE_DIR/coverage" "Cobertura"
 
       # Dogfood: drive CycloneDX through the Tamp.CycloneDx.V6 wrapper (build target EvidenceSbom)
       # instead of inline `dotnet CycloneDX`. The dotnet-CycloneDX global tool is still installed —
