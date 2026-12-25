@@ -80,6 +80,13 @@ public static class InitCommand
             return ExitNotImplemented;
         }
 
+        // Not created: a directory that isn't there is more likely a typing mistake than a repository to scaffold.
+        if (!Directory.Exists(repoRoot.Value))
+        {
+            stderr.WriteLine($"tamp init: there is no directory '{repoRoot.Value}'.");
+            return ExitUsage;
+        }
+
         // Pre-flight refusal: if Build.cs already exists AND --force is not set, refuse
         // (before any network lookup).
         var buildCsAlreadyPresent = File.Exists(Path.Combine(repoRoot.Value, "build", "Build.cs"));
@@ -421,7 +428,7 @@ public static class InitCommand
         w.WriteLine("  (all Tamp pins use one version: the newest stable Tamp.Core on NuGet, never older");
         w.WriteLine("   than this CLI; this CLI's own version if NuGet can't be reached within 5s)");
         w.WriteLine("  .config/dotnet-tools.json    registers dotnet-tamp as a local tool (if absent)");
-        w.WriteLine("  tamp.sh + tamp.cmd           shims that `dotnet tool restore` on first run");
+        w.WriteLine("  tamp.sh + tamp.cmd           shims that run `dotnet tool restore`, then `dotnet tamp`");
         w.WriteLine();
         w.WriteLine("A PROJECT BESIDE build/:");
         w.WriteLine("  A .csproj in the directory that gets build/, or in a parent directory, also compiles build/Build.cs");

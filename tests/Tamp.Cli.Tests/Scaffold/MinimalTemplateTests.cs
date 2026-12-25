@@ -64,6 +64,16 @@ public sealed class MinimalTemplateTests
         Assert.Contains("setlocal", rendered);
     }
 
+    // #242: a marker file in the repository can't tell what is restored for this user, or for this manifest.
+    [Fact]
+    public void Tamp_Cmd_Shim_Restores_Every_Time_And_Keeps_It_Off_Standard_Output()
+    {
+        var rendered = MinimalTemplate.RenderTampCmd();
+        Assert.Contains("dotnet tool restore >nul || exit /b 1", rendered);
+        Assert.Single(rendered.Split("\r\n"), line => line.Contains("if exist", System.StringComparison.Ordinal));
+        Assert.DoesNotContain("not exist", rendered);
+    }
+
     // tamp#120: cmd.exe misparses LF-only batch files (worst under OEM code
     // pages like 437 with multi-byte characters present), running a fragment
     // of a later line ("'m' is not recognized"). The shim must be CRLF and

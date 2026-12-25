@@ -43,6 +43,20 @@ public sealed class ScaffoldRunnerTests : IDisposable
     }
 
     [Fact]
+    public void A_Refusal_Names_Every_File_In_The_Way_And_Writes_None()
+    {
+        File.WriteAllText(P("b.txt").Value, "b");
+        File.WriteAllText(P("c.txt").Value, "c");
+
+        var refusal = Assert.Throws<IOException>(() => new ScaffoldRunner().Run(
+            [.. new[] { "a.txt", "b.txt", "c.txt" }.Select(f => new FileSpec(P(f), "new", WriteMode.Create))]));
+
+        Assert.Contains(P("b.txt").Value, refusal.Message);
+        Assert.Contains(P("c.txt").Value, refusal.Message);
+        Assert.False(File.Exists(P("a.txt").Value));
+    }
+
+    [Fact]
     public void SkipIfExists_Mode_Leaves_Existing_File_Alone_And_Reports_Skipped()
     {
         File.WriteAllText(P("tools.json").Value, "{\"existing\":true}");

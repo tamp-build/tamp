@@ -22,6 +22,30 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
 
   **If you use `Tamp.NetCli.V11` with an SDK 10.0.1xx or 10.0.2xx**, for example because of a `global.json`, change to `Tamp.NetCli.V10`: those SDKs ignore the variables, and the push fails with `401`, or uses a key from `NuGet.Config` if there is one. `V8`, `V9` and `V10` are unchanged. [Details](https://github.com/tamp-build/tamp/blob/main/docs/wiki/Tamp-NetCli.md#key-handling).
 
+- **`tamp` no longer writes a line of its own to standard output** ([#238](https://github.com/tamp-build/tamp/issues/238)). Every build started with `tamp: dispatching to …/Build.csproj`, so `tamp --list --format json | jq .` and `tamp Ci --reporter json` failed on the first line. The line is now written to standard error, and only if that is a terminal. In CI logs and in captured output it is gone.
+
+  **If a script skips the first line of what `tamp` prints**, remove that. A warning from compiling the build project can still come before the JSON, because `dotnet run` prints it to standard output: fix the warning, or compile first with `dotnet build build`.
+
+- **`tamp migrate` works on its first run in CI, and `--help` and `--version` are its own** ([#239](https://github.com/tamp-build/tamp/issues/239)).
+
+  - With an SDK 10.0.1xx or 10.0.2xx and nobody to answer, the first run stopped with "Tool package download needs confirmation". `tamp` now confirms the download itself if its input or output is redirected or `CI` is set. At a terminal, those SDKs still ask.
+  - `tamp migrate --help` printed the help of `dotnet tool execute`, and `--version` was an error. All arguments now reach the migration tool.
+  - Any failure was blamed on the SDK: "needs the .NET 10 SDK", also on that SDK, for example without a network. This is now said only on an older SDK. The advice there, to install `Tamp.Migrate` with the older SDK, never worked and is gone. If a `global.json` chooses the older SDK, run `tamp migrate nuke --root <repository>` from a directory outside the repository.
+
+- **A build from `tamp init` runs where only the .NET 11 SDK is installed** ([#240](https://github.com/tamp-build/tamp/issues/240)). `build/Build.csproj` targets `net10.0`, so on such a machine it compiled and then stopped with "You must install or update .NET to run this application", exit code 150. `tamp init` now adds `<RollForward>Major</RollForward>`. Where .NET 10 is installed, the build still runs on it. **Existing repositories are not changed**: add that line to the `<PropertyGroup>` with `<TargetFramework>` in `build/Build.csproj`, also after `tamp migrate nuke`.
+
+- **`tamp.sh` and `tamp.cmd` restore the tool manifest on every run** ([#242](https://github.com/tamp-build/tamp/issues/242)). They restored once and left a file, `.config/.tamp-tools-restored`. After that, a new `dotnet-tamp` version in `.config/dotnet-tools.json`, another user, or WSL beside Windows on the same checkout got `Run "dotnet tool restore"`. Restoring again takes a few tenths of a second and no network. Its report no longer goes to standard output.
+
+  **Existing scripts are not changed.** To get the new ones, delete `tamp.sh`, `tamp.cmd` and `.config/.tamp-tools-restored`, run `tamp init` in an empty directory and copy the two scripts from there.
+
+- **Smaller fixes to the `tamp` command** ([#242](https://github.com/tamp-build/tamp/issues/242)):
+
+  - `tamp init` checks for every file in the way before it writes one. It could write `build/Build.cs` and then refuse because of `build/Build.csproj`.
+  - `tamp init <directory>` with a directory that does not exist, and an invalid address in `TAMP_INIT_FEED_URL`, ended in an unhandled exception. The first is now an error with exit code 64, the second a note, and the version of the CLI is used.
+  - `tamp --help` is about the command you installed, `tamp` or `dotnet tamp`, with its own package name. It said that `-v` means verbose; that is `--verbose`.
+  - **`tamp --version` prints the package's version**: `tamp 1.21.2`, not `tamp 1.21.2.0`.
+  - When a package needs a newer Tamp (NU1605), the message names the Tamp packages your build project references. It always said `Tamp.NetCli.V10`.
+
 - **`--enforce=agent` also covers failure handlers and commands a target starts itself** ([#245](https://github.com/tamp-build/tamp/issues/245)). Without `--allow-side-effects`, side-effectful work is denied. Two kinds were not: the `OnFailureOf` handlers of a failed target, which also ran when that target had itself been denied, and commands that a target's code started with `ProcessRunner.Execute`, `Run` or `Capture`, or with `ManagedProcess`. They are now denied like a command the target returns, with a `gate.evaluated` event. `tamp mcp`'s `run_target` uses the same enforcement. Without `--enforce=agent` nothing changes.
 
   - **If a target now stops with `BLOCKED`**, it was running a command that publishes, deploys or uses a secret. Pass `--allow-side-effects` (`allowSideEffects` in `run_target`) if that is intended.

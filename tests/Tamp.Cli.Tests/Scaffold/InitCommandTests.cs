@@ -69,6 +69,43 @@ public sealed class InitCommandTests : IDisposable
         Assert.Equal("// preexisting", File.ReadAllText(Path.Combine(_root, "build", "Build.cs")));
     }
 
+    /// <summary>#242: Build.cs was written before the project file was found to be in the way.</summary>
+    [Fact]
+    public void Init_That_Refuses_Has_Written_Nothing()
+    {
+        Directory.CreateDirectory(Path.Combine(_root, "build"));
+        File.WriteAllText(Path.Combine(_root, "build", "Build.csproj"), "<Project />");
+
+        Assert.Equal(InitCommand.ExitFileExists, Run());
+
+        Assert.Equal([Path.Combine(_root, "build", "Build.csproj")], Directory.GetFiles(_root, "*", SearchOption.AllDirectories));
+        Assert.Contains("Build.csproj", _stderr.ToString());
+    }
+
+    /// <summary>#242: both ended in an unhandled exception.</summary>
+    [Fact]
+    public void Init_In_A_Directory_That_Is_Not_There_Is_An_Error()
+    {
+        var missing = Path.Combine(_root, "typo");
+
+        Assert.Equal(InitCommand.ExitUsage, InitCommand.Run([missing], _stdout, _stderr, _feed));
+
+        Assert.Contains($"there is no directory '{missing}'", _stderr.ToString());
+        Assert.False(Directory.Exists(missing));
+    }
+
+    [Theory]
+    [InlineData(null, "couldn't check not a url/")]
+    [InlineData("1.21.2", "pinned with --tamp-version")]
+    public void A_Feed_Address_That_Is_None_Does_Not_Stop_Init(string? pinned, string says)
+    {
+        string[] args = pinned is null ? [_root] : ["--tamp-version", pinned, _root];
+
+        Assert.Equal(InitCommand.ExitOk, InitCommand.Run(args, _stdout, _stderr, new Tamp.Cli.Scaffold.NuGetFlatContainerVersionFeed("not a url")));
+
+        Assert.Contains(says, _stdout.ToString());
+    }
+
     [Fact]
     public void Init_DryRun_Writes_Nothing_But_Lists_Planned_Files()
     {
