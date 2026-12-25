@@ -48,7 +48,15 @@ jobs:
       - name: Build
         run: dotnet build Tamp.slnx --no-restore --configuration Release
       - name: Test + coverage
+        if: runner.os != 'Windows'
         run: dotnet test Tamp.slnx --no-build --configuration Release --logger trx --results-directory ./TestResults --collect "XPlat Code Coverage" --settings build/coverlet.runsettings
+      # Windows: the migration tests by themselves, after the rest (#341; see ci.yml).
+      - name: Test + coverage (all but the migration tests)
+        if: runner.os == 'Windows'
+        run: dotnet test Tamp.slnx --no-build --configuration Release --logger trx --results-directory ./TestResults --collect "XPlat Code Coverage" --settings build/coverlet.runsettings --filter "FullyQualifiedName!~Tamp.Migrate.Tests."
+      - name: Test + coverage (the migration tests)
+        if: runner.os == 'Windows'
+        run: dotnet test tests/Tamp.Migrate.Tests/Tamp.Migrate.Tests.csproj --no-build --configuration Release --logger trx --results-directory ./TestResults --collect "XPlat Code Coverage" --settings build/coverlet.runsettings
       - name: Upload coverage
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
