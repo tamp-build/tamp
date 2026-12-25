@@ -17,7 +17,7 @@ internal sealed record RuleScope(IReadOnlyCollection<string> Names, bool NamesOn
 {
     public static readonly RuleScope None = new([]);
 
-    /// <summary>For a rule about the build's own attributes that extend one of NUKE's: the members they had from it. Null for any other.</summary>
+    /// <summary>For a rule about the build's own classes that extend one of NUKE's: the members they had from it. Null for any other.</summary>
     public IReadOnlyCollection<string>? Inherited { get; init; }
 }
 
@@ -273,7 +273,7 @@ internal sealed class ErrorAttributor
                 // Above a `}` or the end of the file: the code it was written for is gone.
                 if (leading && (token.IsKind(SyntaxKind.CloseBraceToken) || token.IsKind(SyntaxKind.EndOfFileToken))) continue;
                 var anchor = token.Parent?.AncestorsAndSelf().FirstOrDefault(n =>
-                    n is (StatementSyntax and not BlockSyntax) or MemberDeclarationSyntax or UsingDirectiveSyntax);
+                    n is (StatementSyntax and not BlockSyntax) or MemberDeclarationSyntax or UsingDirectiveSyntax or AttributeListSyntax { Parent: CompilationUnitSyntax });
                 if (anchor is null) continue;
 
                 var line = model.Text.Lines.GetLineFromPosition(trivia.SpanStart).LineNumber + 1;
@@ -402,6 +402,7 @@ internal sealed class ErrorAttributor
                         foreach (var set in a.ArgumentList?.Arguments.Select(x => x.NameEquals).OfType<NameEqualsSyntax>() ?? []) yield return set.Span;
                         break;
                     case GenericNameSyntax g when g.TypeArgumentList.Arguments.Any(IsIt): yield return g.Span; break;
+                    case ObjectCreationExpressionSyntax n when IsIt(n.Type): yield return TextSpan.FromBounds(n.SpanStart, n.Type.Span.End); break;
                     case CastExpressionSyntax c when IsIt(c.Type): yield return TextSpan.FromBounds(c.SpanStart, c.CloseParenToken.Span.End); break;
                     case DeclarationPatternSyntax d when IsIt(d.Type): yield return d.Type.Span; break;
                 }

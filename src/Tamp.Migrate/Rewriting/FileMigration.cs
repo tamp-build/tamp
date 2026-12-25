@@ -405,6 +405,7 @@ internal sealed partial class FileMigration
 
         foreach (var rule in Rules("identifier").Where(r => r.Names.Contains(id.Identifier.Text)))
         {
+            if (IsOfAnAttribute(id)) continue;
             if (IsOwnComponentName(id, rule)) continue; // the build's own interface that shares a NUKE component's name
             if (!IsNukesByName(id, rule, id.Identifier.Text)) continue;
             if (rule.RewriteKind is null && !_migrated && IsBuildsOwn(id, rule)) continue;
@@ -1198,8 +1199,8 @@ internal sealed partial class FileMigration
         _sites.Add(new MigrationSite(_path, node.GetLocation().GetLineSpan().StartLinePosition.Line + 1, id, outcome, marker));
 
     private static SyntaxNode Anchor(SyntaxNode node) =>
-        node.AncestorsAndSelf().FirstOrDefault(n => n is (StatementSyntax and not BlockSyntax) or MemberDeclarationSyntax or UsingDirectiveSyntax)
-        ?? node;
+        node.AncestorsAndSelf().FirstOrDefault(n => n is (StatementSyntax and not BlockSyntax) or MemberDeclarationSyntax or UsingDirectiveSyntax or AttributeListSyntax { Parent: CompilationUnitSyntax })
+        ?? node; // the last: `[assembly: X]`
 
     private IEnumerable<MappingRule> Rules(string kind) => _mapping.Rules.Where(r => r.MatchKind == kind && InBuild(r));
 

@@ -558,8 +558,36 @@ public sealed class TargetGraphTests : IDisposable
         Assert.Equal([("after.targets", "<Project />"), ("build/_build.csproj.user", "<Project/>")], read.Imports);
 
         Assert.Contains("several target frameworks", ProjectEvaluation.Read(Answer("net10.0;net11.0"), _root, project).Problem, StringComparison.Ordinal);
+        Assert.Contains("<TargetFrameworks> lists could not be read", ProjectEvaluation.Read(Answer("net 10"), _root, project).Problem, StringComparison.Ordinal);
+        Assert.Null(ProjectEvaluation.Read(Answer("net10.0"), _root, project, "net10.0").Problem);
         foreach (var other in new[] { "", "a line\n" + Answer(""), "[]", "{}", "{\"Properties\":{},\"Items\":{}}" })
             Assert.Contains("could not be read", ProjectEvaluation.Read(other, _root, project).Problem, StringComparison.Ordinal);
+    }
+
+    /// <summary>#352: a list of one is no gap. What the project compiles for that framework is only known when it is evaluated for it.</summary>
+    [Theory]
+    [InlineData("net10.0", "net10.0")]
+    [InlineData(" net10.0; ", "net10.0")]
+    [InlineData("", null)]
+    [InlineData("net10.0;net11.0", null)]
+    public void A_List_Of_One_Framework_Is_Evaluated_For_It(string listed, string? evaluatedFor)
+    {
+        Directory.CreateDirectory(Path.Combine(_root, "build"));
+        var asked = new List<string?>();
+
+        var answer = ProjectEvaluation.Of(_root, Path.Combine(_root, "build", "_build.csproj"), TimeSpan.FromMinutes(1), TextWriter.Null, (_, arguments, _, _, _) =>
+        {
+            asked.Add(arguments.SingleOrDefault(a => a.StartsWith("-p:", StringComparison.Ordinal)));
+            return new DotnetBuildCompiler.Finished(0, JsonSerializer.Serialize(new
+            {
+                Properties = new { TargetFrameworks = listed, DirectoryBuildPropsPath = "", DirectoryBuildTargetsPath = "", DirectoryPackagesPropsPath = "" },
+                Items = new { Compile = new[] { new { FullPath = Path.Combine(_root, "build", asked[^1] is null ? "Any.cs" : "Net10.cs") } } },
+            }), "", TimedOut: false);
+        });
+
+        Assert.Equal(evaluatedFor is null ? [null] : [null, "-p:TargetFramework=" + evaluatedFor], asked);
+        if (listed.Contains("net11.0", StringComparison.Ordinal)) Assert.Contains("several target frameworks", answer.Problem, StringComparison.Ordinal);
+        else Assert.Equal([evaluatedFor is null ? "build/Any.cs" : "build/Net10.cs"], answer.Compiled);
     }
 
     /// <summary>The SDK leaves out the project's own bin and obj. A folder of that name further down is compiled.</summary>

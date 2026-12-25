@@ -10,6 +10,8 @@ namespace Tamp.Migrate.Rewriting;
 /// (#346). NUKE finds a member by the base class of its attribute and reads name, description and value through the attribute, so
 /// such a class can change any of them. Tamp's attributes are sealed. One that changes nothing is written out as NUKE's where it
 /// is used (<see cref="Inline"/>), and goes the way of any other from there; every other one is marked.
+/// <para>So is one that extends another attribute of NUKE's, a CI generator or a build extension, and a class that is part of a
+/// generated pipeline file (#352). Tamp has nothing in place of those.</para>
 /// </summary>
 internal sealed class OwnAttributes
 {
@@ -19,14 +21,14 @@ internal sealed class OwnAttributes
     private static readonly HashSet<string> WithoutEffect = new(StringComparer.Ordinal) { "AttributeUsage", "UsedImplicitly", "MeansImplicitUse", "PublicAPI" };
 
     private readonly BuildIndex _build;
-    private readonly MappingRule? _rule;
+    private readonly Dictionary<string, MappingRule> _rules;
     private readonly Dictionary<ISymbol, string> _classes = new(SymbolEqualityComparer.Default);
 
     public OwnAttributes(MigrationMapping mapping, BuildIndex build)
     {
         _build = build;
-        _rule = mapping.Rules.FirstOrDefault(r => r.MatchKind == "own_attribute");
-        if (_rule is null || !_rule.Names.Any(n => build.Identifiers.Contains(n[(n.LastIndexOf('.') + 1)..]))) return;
+        _rules = mapping.Rules.Where(r => r.MatchKind == "own_attribute").SelectMany(r => r.Names, (r, n) => (r, n)).ToDictionary(x => x.n, x => x.r, StringComparer.Ordinal);
+        if (!_rules.Keys.Any(n => build.Identifiers.Contains(n[(n.LastIndexOf('.') + 1)..]))) return;
         foreach (var tree in build.Declarations.SyntaxTrees)
         {
             foreach (var cls in tree.GetRoot().DescendantNodes().OfType<ClassDeclarationSyntax>().Where(c => c.BaseList is not null))
@@ -38,8 +40,11 @@ internal sealed class OwnAttributes
 
     public bool Any => _classes.Count > 0;
 
-    /// <summary>The full name of NUKE's attribute that the class extends, itself or through others of the build's; null for any other type.</summary>
+    /// <summary>The full name of NUKE's class that the class extends, itself or through others of the build's; null for any other type.</summary>
     public string? BaseOf(ITypeSymbol? type) => type is null ? null : _classes.GetValueOrDefault(type.OriginalDefinition);
+
+    /// <summary>The rule for that class of NUKE's; null for a type that extends none.</summary>
+    public MappingRule? RuleOf(ITypeSymbol? type) => BaseOf(type) is { } nuke ? _rules[nuke] : null;
 
     /// <summary>The type an attribute names, as C# binds it with .NET referenced and NUKE not.</summary>
     public ITypeSymbol? TypeOf(AttributeSyntax attribute)
@@ -64,13 +69,16 @@ internal sealed class OwnAttributes
     // The base as the rule has it: written in full, through an alias, or by its name where the namespace is imported.
     private string? NukeName(TypeSyntax type)
     {
-        var name = Syntax.WithoutGlobal(type.ToString()).Replace("::", ".", StringComparison.Ordinal);
+        // `RequiresAttribute<DockerTasks>` is listed as RequiresAttribute.
+        var written = type.ToString();
+        if ((type is QualifiedNameSyntax qualified ? qualified.Right : type) is GenericNameSyntax { TypeArgumentList: var arguments }) written = written[..^arguments.ToString().Length];
+        var name = Syntax.WithoutGlobal(written).Replace("::", ".", StringComparison.Ordinal);
         var usings = UsingsAt(type).ToList();
         var first = name.Split('.')[0];
         if (usings.Find(u => u.Alias == first) is { } alias) name = alias.Name + name[first.Length..];
         return name.Contains('.', StringComparison.Ordinal)
-            ? _rule!.Names.FirstOrDefault(n => n == name)
-            : usings.Where(u => u is { Alias: null, Static: false }).Select(u => $"{u.Name}.{name}").FirstOrDefault(_rule!.Names.Contains);
+            ? _rules.ContainsKey(name) ? name : null
+            : usings.Where(u => u is { Alias: null, Static: false }).Select(u => $"{u.Name}.{name}").FirstOrDefault(_rules.ContainsKey);
     }
 
     private IEnumerable<GlobalUsing> UsingsAt(SyntaxNode node) => node.Ancestors().SelectMany(n => Syntax.UsingsOf(n)).Where(u => u.Name is not null)

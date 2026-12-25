@@ -65,7 +65,7 @@ internal sealed partial class FileMigration
         if (access?.Name == name)
             return BuildMember(name, access);
         if (name.Parent is QualifiedNameSyntax qualified && qualified.Left != name || name.Parent is AliasQualifiedNameSyntax or MemberBindingExpressionSyntax) return null;
-        if (IsTheBuilds(name)) return null;
+        if (IsTheBuilds(name) || IsExtendedByOwn(name)) return null;
 
         foreach (var (ns, type) in _usings.Where(u => u is { Static: true, Alias: null } && u.Name.Contains('.', StringComparison.Ordinal))
             .Select(u => (u.Name[..u.Name.LastIndexOf('.')], u.Name[(u.Name.LastIndexOf('.') + 1)..])))

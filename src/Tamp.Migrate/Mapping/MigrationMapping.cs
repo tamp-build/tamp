@@ -56,6 +56,9 @@ public sealed record MappingRule(
     /// <summary><c>match.members</c>: what a class that extends one of <see cref="Names"/> has from it.</summary>
     public IReadOnlyList<string> Members { get; init; } = [];
 
+    /// <summary><c>marker_at_use</c>: for a class of the build's own, what to say where it is used; <see cref="Marker"/> is for the class.</summary>
+    public string? MarkerAtUse { get; init; }
+
     /// <summary><c>match.positional_over</c>: beside <see cref="Arguments"/>, an attribute with more positional arguments than this matches.</summary>
     public int? PositionalOver { get; init; }
 
@@ -253,6 +256,7 @@ public sealed class MigrationMapping
             BuildNames = Strings(match, "build_names"),
             Arguments = Strings(match, "arguments"),
             Members = Strings(match, "members"),
+            MarkerAtUse = Str(r, "marker_at_use"),
             PositionalOver = Str(match, "positional_over") is { } over ? int.Parse(over, System.Globalization.CultureInfo.InvariantCulture) : null,
             OnDefinition = Str(match, "on") switch
             {

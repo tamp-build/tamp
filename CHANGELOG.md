@@ -10,6 +10,12 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
 
 ### Fixed
 
+- **`tamp migrate nuke` marks a build's own CI generators and build attributes** ([#352](https://github.com/tamp-build/tamp/issues/352)).
+
+  - A class of the build's own that extends one of NUKE's CI generators (`class MyActionsAttribute : GitHubActionsAttribute`), or a step, job or trigger of one, left compiler errors with no marker, and `--verify` exited with `4`. The class and each use now have one (`boilerplate.own-ci-generator`). Tamp doesn't generate CI configuration, so what the class changed, such as an overridden `GetJobs`, is no longer applied: keep the pipeline file NUKE wrote and make such changes there.
+  - The same goes for a class that extends any other attribute of NUKE's, such as `BuildExtensionAttributeBase` with `IOnBuildCreated`, or `ShutdownDotNetAfterServerBuildAttribute` (`boilerplate.own-build-attribute`). Tamp calls no such hook: move what the build needs into a target or the constructor.
+  - For a build project with one entry in `<TargetFrameworks>`, the report said that it has several target frameworks and that its source is therefore not known for certain. The project is now evaluated for that one framework, so a comparison of the target graphs is no longer held up by this.
+
 - **Merging SARIF keeps findings whose file is given by `index` only** ([#343](https://github.com/tamp-build/tamp/issues/343)). A scanner may write a location as a position in the run's `artifacts`, without a `uri`. `SarifMerge.CombineDistinct` and `SarifDedup.Distinct` took all such files for the same one, so of two findings with the same rule, line and column in different files, only one was left. They now look up the file. `SarifDiagnostics.Map`, which left out the location of such a finding, does the same.
 
   **If you merge the SARIF of a scanner that writes locations this way**, expect more findings after upgrading, in `sast.sarif` and in what is sent to DefectDojo. They were there before and were not counted. OpenGrep and Roslyn, the two that `SecurityScan` merges by default, write the `uri` and are not affected.

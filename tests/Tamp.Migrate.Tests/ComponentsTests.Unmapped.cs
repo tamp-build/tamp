@@ -74,7 +74,7 @@ public sealed partial class ComponentsTests
     public void A_Class_Derived_From_A_Nuke_Attribute_Is_Marked()
     {
         var (output, _) = Checked("using Nuke.Common;\nusing Nuke.Common.CI.GitHubActions;\n\nclass MineAttribute : GitHubActionsAttribute { }\n\nclass Build : NukeBuild { }\n");
-        MarkerIsAbove(output, "boilerplate.ci-generation", "class MineAttribute");
+        MarkerIsAbove(output, "boilerplate.own-ci-generator", "class MineAttribute");
     }
 
     [Theory] // the call has a marker that says all of it
