@@ -68,6 +68,7 @@
 #                                                build's extension methods on its own settings classes.
 #                                                converts_to = a value of the class turned into this type by itself. Its uses
 #                                                are then those that do (`string s = Level.High`, `$"{level}"`), not each mention
+#               secret_use {}                    a use of a `[Secret]` field that was of another type than string
 #               tool_call  {}                    a call of a value declared as NUKE's delegate `Tool` (`Acme("push")`) that no
 #                                                field_invocation rule is for
 #               package_name {package, names, members}
@@ -170,7 +171,7 @@ handlers:
   scaffold-bootstrap: "Generate tamp.sh / tamp.cmd and the dotnet-tamp tool-manifest entry (the `tamp init` scaffold); NUKE's scripts and .nuke/ are left for the user to delete."
   configuration-class: "Remove the `nuke :setup` template's `class Configuration : Enumeration` (just Debug and Release) so the build uses Tamp's built-in Configuration; any other Enumeration is marked. One that extends an Enumeration of the build's own, or of another project, is not the template's and stays as it is."
   build-project: "Rewrite the NUKE build project in place: drop Nuke.* references and Nuke* properties, add Tamp.Core plus one package per wrapper family the build uses; keep everything else. The Tamp references get their version the way NUKE's had it: on the reference, as a VersionOverride, or in a PackageVersion item (Central Package Management). That item goes where NUKE's was when it was in the build project or in a Directory.Packages.props in its directory. A Directory.Packages.props above the build directory can serve other projects and is never written: then the items go into the build project, and the marker names the file and what is left in it of NUKE's. A build for `net10.0` gets `<RollForward>Major</RollForward>`, so that it also starts where only a newer .NET is installed; not when the project or a file it imports says something about `RollForward`, and not for `net11.0`."
-  secret-field: "`[Secret] [Parameter] readonly string X;` -> `[Secret] readonly Secret X;`; uses that need the value become `X.Reveal()` (marked)."
+  secret-field: "`[Secret] [Parameter] readonly string X;` -> `[Secret] readonly Secret X;`; uses that need the value become `X.Reveal()` (marked). A field of another type becomes a Secret too: its marker says how to convert the value, and `injection.secret-use` marks each use. A property is left, with a marker that says so."
   from-path: "`[PathExecutable] readonly Tool X;` -> `[FromPath(\"<name>\")] readonly Tool X;`; name = the attribute's argument, else the field name lower-cased."
   components-namespace: "`using Nuke.Components;` -> `using Tamp.Components;` (an alias is kept), plus the Tamp.Components package. A written-out `Nuke.Components.I` is requalified for an interface Tamp ships and marked otherwise."
   component-bodies: "In a base list, NUKE's IRestore / ICompile / ITest / IPack become `components.interfaces.<I>.to` (the IDotNet* bodies), with the bodies package and its using. Shipped interfaces the class implemented only through NUKE's inheritance (ITest's IHazArtifacts, an unshipped IPublish's IPack and ITest) are added to the base list."
@@ -1042,6 +1043,15 @@ rules:
     marker: "The field is now a Secret: pass it where a Secret is accepted, or call .Reveal() where the plain value is needed (TAMP004)."
     note: "The marker goes on with where the value comes from: the exact environment variable Tamp reads, NUKE's name for it when that differs, and that it is no longer taken from the command line."
     verify: [Tamp.SecretAttribute, Tamp.SecretAttribute.EnvironmentVariable, Tamp.Secret.Reveal]
+  - id: injection.secret-use
+    category: injection
+    tier: assisted
+    nuke: "[Secret] [Parameter] readonly int Pin; / Connect(Pin)"
+    tamp: "Connect(int.Parse(Pin.Reveal()))"
+    match: { kind: secret_use }
+    marker: "It is a Secret now. Where its value is needed, convert it as the marker on the field says. In text ($\"..\", +, ToString) and where an object is taken it compiles, and gives <Secret:..> in place of the value: leave it so where it is printed or logged."
+    note: "On each use of a [Secret] field that wasn't a string, but for a comparison with null, nameof and Requires(() => Pin). A use that doesn't compile any more is the field's marker's as well."
+    verify: [Tamp.Secret.Reveal]
   - id: injection.path-executable
     category: injection
     tier: auto

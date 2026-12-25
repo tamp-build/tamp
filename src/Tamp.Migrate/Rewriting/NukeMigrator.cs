@@ -104,7 +104,7 @@ public sealed class NukeMigrator
         ("own_attribute", "handler", "own-attribute") => r.MarkerAtUse is not null,
         ("own_attribute", null, _) => r.MarkerAtUse is not null,
         ("package_name" or "package_logger", null, _) => r.Package is not null,
-        ("ambiguous_type" or "tool_call" or "build_member" or "nuke_name" or "nuke_tool" or "inactive_code" or "outside_file", null, _) => true,
+        ("ambiguous_type" or "tool_call" or "secret_use" or "build_member" or "nuke_name" or "nuke_tool" or "inactive_code" or "outside_file", null, _) => true,
         _ => false,
     };
 
@@ -490,6 +490,12 @@ internal sealed class BuildIndex
     /// resolve, by C#'s own scoping, is what the build declares.
     /// </summary>
     public required CSharpCompilation Declarations { get; init; }
+
+    /// <summary>The names of the fields with a <c>[Secret]</c>.</summary>
+    public IReadOnlySet<string> SecretFields => _secretFields ??= Declarations.SyntaxTrees.SelectMany(t => t.GetRoot().DescendantNodes().OfType<FieldDeclarationSyntax>())
+        .Where(f => f.AttributeLists.SelectMany(l => l.Attributes).Any(a => Syntax.AttributeName(a) == "Secret")).SelectMany(f => f.Declaration.Variables).Select(v => v.Identifier.Text).ToHashSet(StringComparer.Ordinal);
+
+    private IReadOnlySet<string>? _secretFields;
 
     /// <summary>
     /// <see cref="Declarations"/> with .NET referenced and the project's global usings in it, and still nothing of NUKE's: what

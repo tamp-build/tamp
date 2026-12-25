@@ -707,6 +707,34 @@ public sealed class VerifyAttributionTests
         Assert.All(errors, e => Assert.Null(e.FlaggedBy));
     }
 
+    /// <summary>#369: a use of a field that became a Secret has the errors at its name, and what is assigned to it. Nothing else in the statement.</summary>
+    [Fact]
+    public void A_Use_Of_A_Secret_Has_Its_Own_Errors_Only()
+    {
+        const string use = "        // TAMP-MIGRATE(injection.secret-use): Pin: It is a Secret now.";
+        var source = Lines(
+            "class Other : Common",
+            "{",
+            "    void X()",
+            "    {",
+            use,
+            "        Pin = 5;",
+            use,
+            "        Take(Pin, Missing);",
+            use,
+            "        Key = 7;",
+            "        Pin = 9;",
+            "    }",
+            "}");
+        const string toSecret = "Cannot implicitly convert type 'int' to 'Tamp.Secret'";
+
+        var errors = Attribute(source, Error(source, "5", "CS0029") with { Message = toSecret }, Error(source, "Pin", "CS1503", occurrence: 4),
+            Error(source, "Missing", "CS0103"), Error(source, "7", "CS0029") with { Message = toSecret }, Error(source, "5", "CS0029") with { Message = "Cannot implicitly convert type 'int' to 'string'" }, Error(source, "9", "CS0029") with { Message = toSecret });
+
+        Assert.All(errors.Take(2), e => Assert.Equal("injection.secret-use", e.FlaggedBy?.RuleId));
+        Assert.All(errors.Skip(2), e => Assert.Null(e.FlaggedBy));
+    }
+
     private static string Lines(params string[] lines) => string.Join("\n", lines) + "\n";
 
     private static IReadOnlyList<VerifiedError> Attribute(string source, params CompilerError[] errors) => Attribute(source, null, errors);
