@@ -298,6 +298,8 @@ or after it is left out. When there is no such JSON, they return an error object
   when it is longer than 4,000, with a note of how many were left out.
 - **When the build was not run**, or was stopped, there is only `error`, with the reason (see above). `describe_target` for
   a target that is not in the list, and `get_result` and `get_log` without a run to read from, have only `error` too.
+- **A `target` that starts with `-`** (or is `/?`) would be an option on the build's command line. `plan` and `run_target`
+  refuse it, with only `error`, and start nothing. To permit side effects use `allowSideEffects`.
 
 Every answer with an `error` is also marked `isError: true` in the MCP result. A failed build is not an error of
 `run_target`: read its `exitCode` and `status`. Its `stdout` field is null unless the build failed without a single event,

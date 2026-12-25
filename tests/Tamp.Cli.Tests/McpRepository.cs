@@ -79,6 +79,10 @@ public sealed class McpRepository : IDisposable
                     Leave("cleaned-up");
                 });
 
+                Target Greet => _ => _.Executes(() => new CommandPlan { Executable = "dotnet", Arguments = ["--version"] });
+
+                Target Publish => _ => _.Default().Capability(CapabilityTier.SideEffectful).Executes(() => Leave("published"));
+
                 // Takes no notice of an interrupt.
                 Target Stubborn => _ => _.Executes(() =>
                 {
@@ -106,7 +110,12 @@ public sealed class McpRepository : IDisposable
         catch (ArgumentException) { return true; }
     }
 
+    public string Read(string file) => File.ReadAllText(_root.File(file));
+
     internal McpServerProcess Serve(params (string Name, string Value)[] environment) => new(_root.Path, environment);
+
+    /// <summary>The server started in a directory of the repository that is not its root.</summary>
+    internal McpServerProcess ServeInSubdirectory() => new(Directory.CreateDirectory(_root.File("src")).FullName, []);
 
     /// <summary>The server in a session, and so a process group, of its own; its pid is the group's id.</summary>
     internal McpServerProcess ServeInOwnGroup() => new(_root.Path, [], "/usr/bin/setsid");

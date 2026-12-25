@@ -2,6 +2,7 @@ using System.IO;
 using System.Text.Json;
 using Tamp;
 using Tamp.Cli.Mcp;
+using Tamp.Tests;
 using Xunit;
 
 namespace Tamp.Cli.Tests;
@@ -89,44 +90,62 @@ public sealed class McpToolsTests
     {
         // #23: run_target opts into --capture-logs; get_log prefers the full per-target log file
         // (addressed by target.finished.logPath) over the event tail.
+        // The build's root is neither this assembly's nor the current directory (#242).
+        using var root = new TempDirectory();
         var buildId = Guid.NewGuid().ToString("N");
         var rel = $".tamp/logs/{buildId}/Push.log";
-        var full = Path.Combine(TampBuild.RootDirectory.Value, rel);
+        var full = root.File(rel);
         Directory.CreateDirectory(Path.GetDirectoryName(full)!);
         File.WriteAllText(full, "COMPILER-OUTPUT-LINE-1\nCOMPILER-OUTPUT-LINE-2\n");
 
-        try
+        var sawCaptureFlag = false;
+        var inv = new FakeInvoker
         {
-            var sawCaptureFlag = false;
-            var inv = new FakeInvoker
+            Handler = args =>
             {
-                Handler = args =>
-                {
-                    var list = args.ToList();
-                    sawCaptureFlag = list.Contains("--capture-logs");
-                    var ei = list.IndexOf("--events");
-                    if (ei >= 0 && ei + 1 < list.Count)
-                        File.WriteAllLines(list[ei + 1], new[]
-                        {
-                            BuildEventJson.Serialize(Ev(BuildEventTypes.TargetFinished, "Push",
-                                new TargetFinishedPayload { Target = "Push", Status = BuildEventStatus.Success, LogPath = rel })),
-                        });
-                    return (0, "", "");
-                },
-            };
-            var tools = new TampMcpTools(inv);
+                var list = args.ToList();
+                sawCaptureFlag = list.Contains("--capture-logs");
+                var ei = list.IndexOf("--events");
+                if (ei >= 0 && ei + 1 < list.Count)
+                    File.WriteAllLines(list[ei + 1], new[]
+                    {
+                        BuildEventJson.Serialize(Ev(BuildEventTypes.BuildStarted, "Push",
+                            new BuildStartedPayload { RequestedTargets = ["Push"], ExecutionClosure = ["Push"], Worktree = root.Path })),
+                        BuildEventJson.Serialize(Ev(BuildEventTypes.TargetFinished, "Push",
+                            new TargetFinishedPayload { Target = "Push", Status = BuildEventStatus.Success, LogPath = rel })),
+                    });
+                return (0, "", "");
+            },
+        };
+        var tools = new TampMcpTools(inv);
 
-            tools.RunTarget("Push", allowSideEffects: true);
-            Assert.True(sawCaptureFlag);   // run_target requested log capture
+        tools.RunTarget("Push", allowSideEffects: true);
+        Assert.True(sawCaptureFlag);   // run_target requested log capture
 
-            var log = tools.GetLog("Push");
-            Assert.Contains("COMPILER-OUTPUT-LINE-1", log);   // the full file, not just the tail
-            Assert.Contains(buildId, log);                    // logPath echoed
-        }
-        finally
+        var log = tools.GetLog("Push");
+        Assert.Contains("COMPILER-OUTPUT-LINE-1", log);   // the full file, not just the tail
+        Assert.Contains(buildId, log);                    // logPath echoed
+    }
+
+    /// <summary>On the build's command line it would be an option: <c>--allow-side-effects</c> elevated the default target (#242).</summary>
+    [Theory]
+    [InlineData("--allow-side-effects")]
+    [InlineData("--dry-run")]
+    [InlineData("-h")]
+    [InlineData("-")]
+    [InlineData("/?")]
+    public void A_Target_That_Would_Be_An_Option_Is_Refused_And_Nothing_Is_Started(string target)
+    {
+        var started = 0;
+        var tools = new TampMcpTools(new FakeInvoker { Handler = _ => { started++; return (0, "", ""); } });
+
+        foreach (var answer in new[] { tools.RunTarget(target), tools.RunTarget(target, allowSideEffects: true), tools.Plan(target) })
         {
-            try { Directory.Delete(Path.GetDirectoryName(full)!, recursive: true); } catch { }
+            Assert.True(TampMcpTools.IsError(answer), answer);
+            using var error = JsonDocument.Parse(answer);
+            Assert.Contains($"'{target}'", error.RootElement.GetProperty("error").GetString(), StringComparison.Ordinal);
         }
+        Assert.Equal(0, started);
     }
 
     // ------------------------------------------------------------------ a build that fails, or answers something else (#322)
