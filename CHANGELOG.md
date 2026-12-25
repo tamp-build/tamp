@@ -33,6 +33,11 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
   - NUKE set Serilog's `Log.Logger`; Tamp doesn't. A build with a reference to Serilog of its own compiled, `--verify` exited with `0`, and nothing it logged was printed. Such a build now has one marker on its class (`logging.serilog-logger`), in place of one at each call. **If you migrated such a build with an earlier version**, add `Log.Logger = new LoggerConfiguration().WriteTo.Console().CreateLogger();` to its constructor, and a reference to `Serilog.Sinks.Console`.
   - In a build without such a reference, only calls such as `Log.Information("...")` were marked. `Log.Write`, `Log.Logger`, `ILogger`, `LogEventLevel` and Serilog's other names were left as errors with no marker, and `--verify` exited with `4`. They now have one (`logging.serilog-names`).
 
+- **`tamp migrate nuke` makes a `[Secret]` of any type a `Secret`** ([#369](https://github.com/tamp-build/tamp/issues/369)). A `[Parameter] [Secret] readonly int Pin` kept its type under a marker that said "The field is now a Secret", and the migrated build didn't start.
+
+  - The field is a `Secret` now, and its marker says how to make the type from it (`int.Parse(Pin.Reveal())`). Each use has a marker of its own (`injection.secret-use`), because some uses still compile and then get `<Secret:Pin>` in place of the value.
+  - For a `[Secret]` property, which is left as written, the marker no longer says that it is a `Secret`. It says that the build doesn't start until the property is changed.
+
 - **`tamp migrate nuke` marks a `[Parameter]` whose type Tamp can't make from text** ([#366](https://github.com/tamp-build/tamp/issues/366)). NUKE converted a value with the type's `TypeConverter`. Tamp takes strings, bools, numbers, `DateTime` and enums. A migrated build with another type compiled, `--verify` exited with `0`, and the build stopped with "No conversion from string to .." as soon as somebody gave the parameter a value.
 
   - Such a parameter now has a marker (`injection.parameter-type`) that says what to write. That goes for `AbsolutePath`, `Uri`, `Guid`, `TimeSpan`, `Version` and a few more of .NET's types, for a class of the build's own with a `[TypeConverter]`, and for arrays (`string[]`).

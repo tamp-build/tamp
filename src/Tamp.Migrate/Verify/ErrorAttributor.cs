@@ -38,8 +38,11 @@ internal sealed record RuleScope(IReadOnlyCollection<string> Names, bool NamesOn
     /// <summary>The rule is about a type of the build's whose name is ambiguous with one of Tamp's, and about that error only.</summary>
     public bool Ambiguous { get; init; }
 
+    /// <summary>The rule is about uses of a field that became a <c>Secret</c>: also what is assigned to one, where the compiler puts the error at the value.</summary>
+    public bool Secrets { get; init; }
+
     /// <summary>It claims some errors by what the compiler says, besides those at a name.</summary>
-    public bool ByMessage => Ambiguous || Extensions is not null || ConvertsTo is not null || OnSettings is not null || ToolCalls;
+    public bool ByMessage => Ambiguous || Secrets || Extensions is not null || ConvertsTo is not null || OnSettings is not null || ToolCalls;
 }
 
 /// <summary>
@@ -78,7 +81,7 @@ internal sealed record RuleScope(IReadOnlyCollection<string> Names, bool NamesOn
 /// extends one of NUKE's attributes (<see cref="RuleScope.Inherited"/>) claims what the class has from it: the base, the call of
 /// its constructor, and the members it overrides or reads. One about a tool wrapper (<see cref="RuleScope.Extensions"/>) also claims,
 /// by what the compiler says is missing, what a value of such a class had from NUKE, and an argument that only NUKE's types took. So do those about an own enumeration
-/// (its text), a call of a <c>Tool</c>, and a method for the settings of any tool.
+/// (its text), a call of a <c>Tool</c>, a value assigned to a field that is a Secret now, and a method for the settings of any tool.
 /// What it deliberately doesn't do: guess where a name that can't be found came from. A missing
 /// <c>ForEach</c> could belong to a kept, marked <c>using Nuke.Common.Utilities.Collections</c> or to a
 /// namespace the rewriter mapped and dropped; nothing in the source says which, so it stays unflagged.
@@ -182,6 +185,9 @@ internal sealed class ErrorAttributor
         var quoted = Quoted.Matches(e.Message).Select(m => m.Groups["name"].Value).ToList();
         // 'Configuration' is an ambiguous reference between 'Acme.Configuration' and 'Tamp.Configuration'
         if (scope.Ambiguous) return e.Id == "CS0104" && quoted is [var name, var one, var other] && names.Contains(name) && (one == "Tamp." + name || other == "Tamp." + name);
+        // `Pin = 5`: Cannot implicitly convert type 'int' to 'Tamp.Secret'
+        if (scope.Secrets) return e.Id == "CS0029" && quoted is [_, "Tamp.Secret"] && node.FirstAncestorOrSelf<AssignmentExpressionSyntax>() is { } set && set.Right.Span.Contains(node.Span)
+            && set.Left is IdentifierNameSyntax or MemberAccessExpressionSyntax { Expression: ThisExpressionSyntax } && names.Contains((set.Left as MemberAccessExpressionSyntax)?.Name.Identifier.Text ?? set.Left.ToString());
         if (scope.ConvertsTo is { } text)
         {
             bool IsOne(string type) => type.Split('.')[^1] is var simple && _enumerations.Contains(simple) && names.Contains(simple);
