@@ -346,7 +346,11 @@ public sealed class DotNetTests
             .SetApiKey(key));
         var args = plan.Arguments;
         Assert.Equal("https://api.nuget.org/v3/index.json", args[IndexOf(args, "--source") + 1]);
-        Assert.Equal("p4tt3rn-key", args[IndexOf(args, "--api-key") + 1]);
+        // #259: SDK 11 reads the key from its environment, so it stays off the command line.
+        Assert.Equal("p4tt3rn-key", plan.Environment["NUGET_API_KEY"]);
+        Assert.False(plan.Environment.ContainsKey("NUGET_SYMBOL_API_KEY"));
+        Assert.DoesNotContain("--api-key", args);
+        Assert.DoesNotContain("p4tt3rn-key", args);
     }
 
     [Fact]
@@ -372,7 +376,10 @@ public sealed class DotNetTests
             .SetSymbolApiKey(symbolKey));
         var args = plan.Arguments;
         Assert.Equal("https://nuget.smbsrc.net/", args[IndexOf(args, "--symbol-source") + 1]);
-        Assert.Equal("v2", args[IndexOf(args, "--symbol-api-key") + 1]);
+        Assert.Equal("v1", plan.Environment["NUGET_API_KEY"]);
+        Assert.Equal("v2", plan.Environment["NUGET_SYMBOL_API_KEY"]);
+        Assert.DoesNotContain("--symbol-api-key", args);
+        Assert.DoesNotContain("v2", args);
         Assert.Equal(2, plan.Secrets.Count);
     }
 
@@ -417,6 +424,24 @@ public sealed class DotNetTests
         var plan = DotNet.NuGetPush(s => s.SetPackagePath("a.nupkg"));
         Assert.Equal(["nuget", "push", "a.nupkg"], plan.Arguments);
         Assert.Empty(plan.Secrets);
+        Assert.False(plan.Environment.ContainsKey("NUGET_API_KEY"));
+    }
+
+    [Fact]
+    public void NuGetPush_Dry_Run_Shows_Neither_Key()
+    {
+        var plan = DotNet.NuGetPush(s => s
+            .SetPackagePath("a.nupkg")
+            .SetApiKey(new Secret("Key", "first-value"))
+            .SetSymbolApiKey(new Secret("SymKey", "second-value")));
+        var table = new RedactionTable();
+        table.RegisterAll(plan);
+        var printed = new StringWriter();
+        using (var redacted = new RedactingTextWriter(printed, table)) ProcessRunner.Print(plan, "Push", null, redacted);
+
+        Assert.Contains("NUGET_API_KEY=<Secret:Key>", printed.ToString());
+        Assert.Contains("NUGET_SYMBOL_API_KEY=<Secret:SymKey>", printed.ToString());
+        Assert.DoesNotContain("-value", printed.ToString());
     }
 
     // ---- format ----
