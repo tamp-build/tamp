@@ -82,7 +82,19 @@ jobs:
         run: dotnet build Tamp.slnx --no-restore --configuration Release
 
       - name: Test
+        if: runner.os != 'Windows'
         run: dotnet test Tamp.slnx --no-build --configuration Release --logger "trx;LogFileName=test-results.trx" --results-directory ./TestResults --collect "XPlat Code Coverage" --settings build/coverlet.runsettings
+
+      # On the Windows runner (4 processors) the migration tests run real builds for minutes and
+      # took the processors from the tests beside them, which then hit their 180 s hang guards
+      # (#341). So there they run by themselves, after the rest. Every test still runs once.
+      - name: Test (all but the migration tests)
+        if: runner.os == 'Windows'
+        run: dotnet test Tamp.slnx --no-build --configuration Release --logger "trx;LogFileName=test-results.trx" --results-directory ./TestResults --collect "XPlat Code Coverage" --settings build/coverlet.runsettings --filter "FullyQualifiedName!~Tamp.Migrate.Tests."
+
+      - name: Test (the migration tests)
+        if: runner.os == 'Windows'
+        run: dotnet test tests/Tamp.Migrate.Tests/Tamp.Migrate.Tests.csproj --no-build --configuration Release --logger "trx;LogFileName=test-results-migrate.trx" --results-directory ./TestResults --collect "XPlat Code Coverage" --settings build/coverlet.runsettings
 
       - name: Upload test results
         if: always()
