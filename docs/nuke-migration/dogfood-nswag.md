@@ -94,10 +94,12 @@ The first three are code the migration left broken without saying so at the site
 
 ("Before" is the last version without it; it differs from the table above by what other changes did since.) The four errors listed above are all accounted for: `NuGetPack`, `ChocolateyPush` and `OutputType.Std` have a marker at the line, and `ProjectOptions`, like `MSBuildLocator` and `ProjectCollection`, goes to the build project's marker, because the file imports `Microsoft.Build.*` and that package came with NUKE's. The 22 that are left are all in `Build.CI.GitHubActions.cs`. 17 are the uses of the build's own `[CustomGitHubActions]` and the properties they set. Five are in the class itself, which is marked now because it derives from NUKE's `GitHubActionsAttribute`: the call of the base constructor, the inherited `PublishArtifacts`, and the build's own step classes where NUKE's base type is gone. A marker accounts for the names it lists and for nothing that follows from them.
 
+**After [#352](https://github.com/tamp-build/tamp/issues/352)**, which marks the build's own classes that extend NUKE's CI generation, and their uses, the same commit has no unflagged error: of 116, 107 are under a marker and 9 at a flagged declaration. The 22 are all in the first group. The file still doesn't compile, and still has to be deleted by hand once what its `GetJobs` changed is in the workflow files.
+
 Two more things the tool's count makes visible:
 
 - **A plain `dotnet build` of the migrated build shows 65 errors, not 118.** The compiler stops at declaration errors and never binds the method bodies. `--verify` counts every stage; the hand count did too, because it called Roslyn directly.
-- **The 45 in `Build.CI.GitHubActions.cs` were unflagged at the site** (22 are now, see above). The file had three markers, all on its `Nuke.*` usings. `boilerplate.ci-generation` matches NUKE's own `[GitHubActions]`, not this build's `[CustomGitHubActions]` subclass, so the sentence above about a marker on that usage describes the intent, not what the tool emits. The report still says to delete the file.
+- **The 45 in `Build.CI.GitHubActions.cs` were unflagged at the site** (none is now, see above). The file had three markers, all on its `Nuke.*` usings. `boilerplate.ci-generation` matches NUKE's own `[GitHubActions]`, not this build's `[CustomGitHubActions]` subclass, so the sentence above about a marker on that usage described the intent, not what the tool emitted then. `boilerplate.own-ci-generator` is there now. The report still says to delete the file.
 
 ## What the run changed
 
