@@ -160,6 +160,47 @@ public sealed class RestoreDowngradeDiagnosticTests
         finally { Directory.Delete(Path.GetDirectoryName(csproj)!, recursive: true); }
     }
 
+    /// <summary>#242: the advice named Tamp.NetCli.V10, which this project does not have, and not the V11 it has.</summary>
+    [Fact]
+    public void The_Fix_Names_The_Packages_The_Project_References()
+    {
+        var csproj = WriteBuildProject($$$"""
+            {"version":3,
+             "logs":[{"code":"NU1605","level":"Error","message":{{{System.Text.Json.JsonSerializer.Serialize(AssetsMessage)}}}}],
+             "project":{"frameworks":{"net10.0":{"dependencies":{
+               "Tamp.Core":{"target":"Package","version":"[1.17.3, )"},
+               "Tamp.NetCli.V11":{"target":"Package","version":"[1.17.3, )"},
+               "Tamp.Components":{"target":"Package","version":"[1.17.5, )"},
+               "Tamp.Heft.V1":{"target":"Package","version":"[0.1.0, )"}
+             } } } } }
+            """);
+        try
+        {
+            // Not Tamp.Components, which has the version already, nor a package that is released on its own.
+            Assert.Contains("Fix: raise Tamp.Core and Tamp.NetCli.V11 in ", RestoreDowngradeDiagnostic.TryDescribe(csproj));
+        }
+        finally { Directory.Delete(Path.GetDirectoryName(csproj)!, recursive: true); }
+    }
+
+    /// <summary>The set is what this repository packs at one version, the two tools apart.</summary>
+    [Fact]
+    public void Every_Package_Released_With_Tamp_Core_Is_Raised_With_It()
+    {
+        var source = new DirectoryInfo(AppContext.BaseDirectory);
+        while (source is not null && !File.Exists(Path.Combine(source.FullName, "Tamp.slnx"))) source = source.Parent;
+        Assert.NotNull(source);
+        var packages = Directory.GetFiles(Path.Combine(source.FullName, "src"), "*.csproj", SearchOption.AllDirectories)
+            .Where(p => File.ReadAllText(p).Contains("<IsPackable>true</IsPackable>", StringComparison.Ordinal))
+            .Select(p => Path.GetFileNameWithoutExtension(p)!)
+            .Except(["Tamp.Cli", "Tamp.Migrate"]).ToList();
+        Assert.Contains("Tamp.Core", packages);
+
+        var message = RestoreDowngradeDiagnostic.Format([new("Tamp.Core", "1.17.5", "1.17.3", "Tamp.Heft.V1 0.1.0")], "build/Build.csproj",
+            packages.ToDictionary(p => p, _ => "1.17.3"));
+
+        Assert.All(packages, p => Assert.Matches($@"raise .*\b{System.Text.RegularExpressions.Regex.Escape(p)}(,| and| in )", message));
+    }
+
     [Fact]
     public void TryDescribe_Uses_Captured_Output_When_There_Is_No_Assets_File()
     {

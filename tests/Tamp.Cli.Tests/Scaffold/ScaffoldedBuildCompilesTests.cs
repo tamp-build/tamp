@@ -179,7 +179,11 @@ public sealed class ScaffoldedBuildCompilesTests : IDisposable
 
         BuildWithMSBuild();
 
-        Assert.True(File.Exists(Path.Combine(_root, "build", "bin", "Debug", Framework, "Build.dll")));
+        var output = Path.Combine(_root, "build", "bin", "Debug", Framework);
+        Assert.True(File.Exists(Path.Combine(output, "Build.dll")));
+        // #240: what lets the host start it on a newer .NET, when only that is installed.
+        using var runtime = JsonDocument.Parse(File.ReadAllText(Path.Combine(output, "Build.runtimeconfig.json")));
+        Assert.Equal("Major", runtime.RootElement.GetProperty("runtimeOptions").GetProperty("rollForward").GetString());
     }
 
     /// <summary>

@@ -53,6 +53,11 @@ public sealed class MinimalTemplate : IScaffoldTemplate
     /// restore with NU1015.
     /// </para>
     /// <para>
+    /// <c>RollForward</c> as in the tools themselves (#240): <c>dotnet run</c> starts a net10.0 program on .NET 10 only,
+    /// so on a machine with nothing but the .NET 11 SDK the build compiled and did not start. With .NET 10 installed, it
+    /// still runs on that.
+    /// </para>
+    /// <para>
     /// Deliberately NOT retrofitted to existing repos: this file is
     /// <see cref="WriteMode.Create"/>, so an already-scaffolded build keeps its own csproj.
     /// </para>
@@ -75,6 +80,8 @@ public sealed class MinimalTemplate : IScaffoldTemplate
           <PropertyGroup>
             <OutputType>Exe</OutputType>
             <TargetFramework>net10.0</TargetFramework>
+            <!-- Run on a newer .NET where .NET 10 is not installed. -->
+            <RollForward>Major</RollForward>
             <Nullable>enable</Nullable>
             <ImplicitUsings>enable</ImplicitUsings>
             <IsPackable>false</IsPackable>

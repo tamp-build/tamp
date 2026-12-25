@@ -25,7 +25,12 @@ internal static class RestoreDowngradeDiagnostic
     internal sealed record Downgrade(string Package, string Required, string Pinned, string? RequiredBy);
 
     /// <summary>Packages released together from this repo's single version (RELEASING.md); fix them as a set.</summary>
-    private static readonly string[] CorePackages = ["Tamp.Core", "Tamp.NetCli.V10"];
+    private static readonly string[] CorePackages =
+    [
+        "Tamp.Core", "Tamp.NetCli.V8", "Tamp.NetCli.V9", "Tamp.NetCli.V10", "Tamp.NetCli.V11",
+        "Tamp.Components", "Tamp.Components.NetCli.V10", "Tamp.Components.NetCli.V11",
+        "Tamp.DotNetCoverage.V18", "Tamp.Sarif", "Tamp.Sbom", "Tamp.Security.Pipeline",
+    ];
 
     // Bounded so a pathological log line can't stall the CLI (Sonar S6444); a timeout makes
     // TryDescribe return null instead of a diagnostic.
@@ -84,7 +89,10 @@ internal static class RestoreDowngradeDiagnostic
     /// Build the user-facing message for the <c>Tamp.*</c> downgrades in
     /// <paramref name="downgrades"/>; null if none involve a Tamp package.
     /// </summary>
-    internal static string? Format(IReadOnlyList<Downgrade> downgrades, string buildProjectDisplay)
+    /// <param name="downgrades">What NuGet reported.</param>
+    /// <param name="buildProjectDisplay">The build project, as the message names it.</param>
+    /// <param name="references">The packages the build project references itself, with their versions; null or empty when not known.</param>
+    internal static string? Format(IReadOnlyList<Downgrade> downgrades, string buildProjectDisplay, IReadOnlyDictionary<string, string>? references = null)
     {
         var tamp = downgrades.Where(IsTamp).ToList();
         if (tamp.Count == 0) return null;
@@ -101,7 +109,7 @@ internal static class RestoreDowngradeDiagnostic
         if (core.Count > 0)
         {
             var target = core.Select(d => d.Required).OrderByDescending(ParseOrZero).First();
-            sb.AppendLine($"  Fix: raise Tamp.Core and Tamp.NetCli.V10 in {buildProjectDisplay}, and dotnet-tamp in .config/dotnet-tools.json, to {target}");
+            sb.AppendLine($"  Fix: raise {ToRaise(core, references, target)} in {buildProjectDisplay}, and dotnet-tamp in .config/dotnet-tools.json, to {target}");
             sb.Append("       (they release together), then run `dotnet tool restore`.");
         }
         foreach (var d in tamp.Where(d => !CorePackages.Contains(d.Package, StringComparer.OrdinalIgnoreCase))
@@ -115,6 +123,19 @@ internal static class RestoreDowngradeDiagnostic
     }
 
     /// <summary>
+    /// The packages of the set that the project references at a lower version than <paramref name="target"/>. Raising only
+    /// the one NuGet named would leave the set half raised (#242).
+    /// </summary>
+    private static string ToRaise(IEnumerable<Downgrade> core, IReadOnlyDictionary<string, string>? references, string target)
+    {
+        // Not known: what `tamp init` writes.
+        IEnumerable<string> referenced = references is not { Count: > 0 } ? ["Tamp.Core", "Tamp.NetCli.V10"]
+            : references.Where(r => ParseOrZero(r.Value) < ParseOrZero(target)).Select(r => r.Key);
+        var names = CorePackages.Where(p => referenced.Concat(core.Select(d => d.Package)).Contains(p, StringComparer.OrdinalIgnoreCase)).ToList();
+        return names.Count == 1 ? names[0] : $"{string.Join(", ", names[..^1])} and {names[^1]}";
+    }
+
+    /// <summary>
     /// Look for NU1605 entries in the build project's <c>obj/project.assets.json</c>
     /// (NuGet writes restore errors there even when restore fails) and format them.
     /// Null when there's nothing Tamp-related to say or the file isn't where we expect.
@@ -124,16 +145,21 @@ internal static class RestoreDowngradeDiagnostic
         try
         {
             var downgrades = new List<Downgrade>();
+            var references = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             if (!string.IsNullOrEmpty(capturedOutput)) downgrades.AddRange(Parse(capturedOutput));
 
             var assets = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(buildProject) ?? ".", "obj", "project.assets.json");
             if (File.Exists(assets))
-                foreach (var message in ReadAssetsLogMessages(File.ReadAllText(assets), "NU1605"))
+            {
+                var json = File.ReadAllText(assets);
+                foreach (var message in ReadAssetsLogMessages(json, "NU1605"))
                     foreach (var d in Parse(message))
                         if (!downgrades.Contains(d)) downgrades.Add(d);
+                references = ReadAssetsReferences(json);
+            }
 
             var display = DisplayPath(buildProject);
-            return Format(downgrades, display);
+            return Format(downgrades, display, references);
         }
         catch (Exception)
         {
@@ -155,6 +181,22 @@ internal static class RestoreDowngradeDiagnostic
             if (entry.TryGetProperty("message", out var m) && m.GetString() is { } s) list.Add(s);
         }
         return list;
+    }
+
+    /// <summary>The packages the project itself references, from <c>project.frameworks.*.dependencies</c>, each with its lowest version.</summary>
+    internal static Dictionary<string, string> ReadAssetsReferences(string assetsJson)
+    {
+        var found = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        using var doc = JsonDocument.Parse(assetsJson);
+        if (!doc.RootElement.TryGetProperty("project", out var project) || !project.TryGetProperty("frameworks", out var frameworks)) return found;
+        foreach (var framework in frameworks.EnumerateObject())
+        {
+            if (!framework.Value.TryGetProperty("dependencies", out var dependencies)) continue;
+            foreach (var package in dependencies.EnumerateObject())
+                if (package.Value.TryGetProperty("version", out var range) && range.GetString() is { } version)
+                    found[package.Name] = version.TrimStart('[', '(').Split(',')[0].TrimEnd(']', ')').Trim(); // "[1.21.1, )"
+        }
+        return found;
     }
 
     private static bool IsTamp(Downgrade d)

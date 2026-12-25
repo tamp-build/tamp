@@ -6,7 +6,7 @@ namespace Tamp.Cli;
 /// <summary>
 /// <c>tamp migrate &lt;source&gt; …</c> (ADR 0021): runs the <c>Tamp.Migrate</c> tool at this CLI's own version
 /// through <c>dotnet tool execute</c>, so the <c>tamp</c> tool every CI run installs doesn't carry Roslyn for a
-/// one-off job. Everything after <c>migrate</c> is passed through unchanged.
+/// one-off job. Everything after <c>migrate</c> is the tool's, <c>--help</c> and <c>--version</c> too.
 /// </summary>
 internal static class MigrateForwarder
 {
@@ -16,8 +16,8 @@ internal static class MigrateForwarder
     /// <summary>
     /// Whether a <c>dotnet tool execute</c> exit code means the tool itself never ran. Tamp.Migrate's own codes
     /// (<see cref="Tamp.Migrate.MigrateExitCodes"/>: success, usage, a dirty working tree, and <c>--verify</c>'s
-    /// unflagged errors / could not be verified) mean it ran and has already said what it found, so the "needs the
-    /// .NET 10 SDK" hint below would be noise under a correct message. That file is the tool's own, linked into
+    /// unflagged errors / could not be verified) mean it ran and has already said what it found, so
+    /// <see cref="WhyItDidNotRun"/> would be noise under a correct message. That file is the tool's own, linked into
     /// this project, so a code added there is recognised here without a second edit.
     /// </summary>
     internal static bool DispatchFailed(int exitCode) => !Tamp.Migrate.MigrateExitCodes.All.Contains(exitCode);
@@ -33,12 +33,9 @@ internal static class MigrateForwarder
             return ExitDispatchFailed;
         }
 
-        var psi = new ProcessStartInfo(dotnet) { UseShellExecute = false };
-        foreach (var a in Arguments(PackageVersion, args)) psi.ArgumentList.Add(a);
-
         try
         {
-            if (ForegroundProcess.Run(psi) is not { } tool)
+            if (ForegroundProcess.Run(StartInfo(dotnet, args)) is not { } tool)
             {
                 Console.Error.WriteLine("tamp: failed to start dotnet.");
                 return ExitDispatchFailed;
@@ -46,9 +43,7 @@ internal static class MigrateForwarder
             if (DispatchFailed(tool))
             {
                 Console.Error.WriteLine();
-                Console.Error.WriteLine($"tamp: `tamp migrate` runs {PackageId} {PackageVersion} with `dotnet tool execute`, which needs the .NET 10 SDK.");
-                Console.Error.WriteLine($"  On an older SDK, install it instead: dotnet tool install -g {PackageId} --version {PackageVersion}");
-                Console.Error.WriteLine("  and run: tamp-migrate " + string.Join(' ', args));
+                Console.Error.WriteLine(WhyItDidNotRun(tool.ExitCode, SdkVersion(dotnet)));
             }
             return tool.ExitCode;
         }
@@ -58,6 +53,34 @@ internal static class MigrateForwarder
             return ExitDispatchFailed;
         }
     }
+
+    /// <summary>The run on this process's own console, or on what it has instead of one.</summary>
+    internal static ProcessStartInfo StartInfo(string dotnet, IReadOnlyList<string> args) =>
+        new(dotnet, Arguments(PackageVersion, args, confirmed: NobodyToAsk)) { UseShellExecute = false };
+
+    /// <summary>
+    /// Whether nobody would see or answer the question the SDK may ask before the download (<see cref="Arguments"/>). In
+    /// that case the SDK does not ask, and exits 1.
+    /// </summary>
+    private static bool NobodyToAsk =>
+        Console.IsOutputRedirected || Console.IsInputRedirected || !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("CI"));
+
+    /// <summary>The SDK that <c>dotnet</c> uses in this directory, which global.json may have chosen; null when there is none.</summary>
+    private static string? SdkVersion(string dotnet) =>
+        CaptureProcess(dotnet, ["--version"], TimeSpan.FromSeconds(30)) is { ExitCode: 0 } run ? run.Stdout.Trim() : null;
+
+    /// <summary>
+    /// What to add to the message <c>dotnet tool execute</c> has printed. An SDK before 10 does not have the command, and
+    /// cannot install the tool either: the package has no files for its framework.
+    /// </summary>
+    internal static string WhyItDidNotRun(int exitCode, string? sdkVersion) =>
+        int.TryParse(sdkVersion?.Split('.')[0], out var major) && major < 10
+            ? $"""
+              tamp: `tamp migrate` runs {PackageId} {PackageVersion} with `dotnet tool execute`, which needs the .NET 10 SDK or newer. The SDK used here is {sdkVersion}.
+                If a newer one is installed too, a global.json chose this one. Then run it from a directory outside the repository:
+                tamp migrate nuke --root <the repository>
+              """
+            : $"tamp: {PackageId} {PackageVersion} could not be downloaded or started (`dotnet tool execute` exited {exitCode}), or it crashed. The message above says why.";
 
     /// <summary>This tool's own version, with the commit it was built from when that is recorded.</summary>
     internal static string CliVersion =>
@@ -178,17 +201,20 @@ internal static class MigrateForwarder
     }
 
     /// <summary>
-    /// The <c>dotnet</c> arguments: <c>tool execute --allow-roll-forward Tamp.Migrate@&lt;v&gt; &lt;args…&gt;</c>.
-    /// SDK options go before the package id; everything after it goes to the tool unchanged.
+    /// The <c>dotnet</c> arguments: <c>tool execute --allow-roll-forward Tamp.Migrate@&lt;v&gt; -- &lt;args…&gt;</c>.
+    /// Without the <c>--</c>, <c>dotnet tool execute</c> takes every option it knows for its own, such as
+    /// <c>--help</c>, <c>--version</c> and <c>-v</c>, wherever it is (#239).
     /// </summary>
     /// <param name="version">The version of Tamp.Migrate to run.</param>
     /// <param name="args">The tool's own arguments.</param>
     /// <param name="confirmed">
-    /// Pass <c>--yes</c>. The .NET 10 SDK asks before it downloads a package, and with nobody to answer it exits 1.
-    /// A person at a console is still asked.
+    /// Pass <c>--yes</c>. The first .NET 10 SDKs (10.0.1xx, 10.0.2xx) ask before they download a package, and with nobody
+    /// to answer they exit 1. A person at a console is still asked. Newer SDKs never ask, and accept the option.
     /// </param>
     internal static IReadOnlyList<string> Arguments(string version, IReadOnlyList<string> args, bool confirmed = false) =>
-        ["tool", "execute", .. confirmed ? new[] { "--yes" } : [], "--allow-roll-forward", $"{PackageId}@{version}", .. args];
+        ["tool", "execute", .. confirmed ? new[] { "--yes" } : [], "--allow-roll-forward", $"{PackageId}@{version}",
+         // Whoever has typed the separator, which was the way around #239, needs no second one.
+         .. args is ["--", ..] ? [] : new[] { "--" }, .. args];
 
     /// <summary>This CLI's package version: Tamp.Migrate ships on the same release train.</summary>
     internal static string PackageVersion
