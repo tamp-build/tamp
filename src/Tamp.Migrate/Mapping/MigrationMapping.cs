@@ -59,6 +59,9 @@ public sealed record MappingRule(
     /// <summary><c>match.arguments</c>: an attribute matches only when it sets one of these properties. Empty = any.</summary>
     public IReadOnlyList<string> Arguments { get; init; } = [];
 
+    /// <summary><c>match.types</c>: for the rule about parameters, the types (full names) that NUKE made from text and Tamp doesn't.</summary>
+    public IReadOnlyList<string> Types { get; init; } = [];
+
     /// <summary><c>match.members</c>: what a class that extends one of <see cref="Names"/> has from it.</summary>
     public IReadOnlyList<string> Members { get; init; } = [];
 
@@ -269,6 +272,7 @@ public sealed class MigrationMapping
             Package = Str(match, "package"),
             Arguments = Strings(match, "arguments"),
             Members = Strings(match, "members"),
+            Types = Strings(match, "types"),
             Extensions = Strings(match, "extensions"),
             ConvertsTo = Str(match, "converts_to"),
             MarkerAtUse = Str(r, "marker_at_use"),

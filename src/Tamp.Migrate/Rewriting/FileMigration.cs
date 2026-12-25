@@ -218,6 +218,9 @@ internal sealed partial class FileMigration
             else Resolve(a, rule, rewritten: false);
         }
 
+        // Beside whatever else is said about the parameter: the type stays a problem when that is settled.
+        if (Rules("attribute").FirstOrDefault(r => r.Handler == "parameter-type" && r.Names.Contains(name)) is { } typing) ParameterType(a, member, typing);
+
         if (Rules("attribute").FirstOrDefault(r => r.Handler == "parameter-unbound" && r.Names.Contains(name)) is { } binding && ParameterUnbound(a, member, binding) is { } unbound)
         {
             Mark(a, binding.Id, Outcome.Manual, unbound);
@@ -237,7 +240,7 @@ internal sealed partial class FileMigration
             if (arguments.Count > 0 && rule.Tier == Tier.Auto) continue;
             switch (rule.RewriteKind, rule.Handler)
             {
-                case ("handler", "parameter-name" or "parameter-unbound"):
+                case ("handler", "parameter-name" or "parameter-unbound" or "parameter-type"):
                     break;
                 case ("keep", _):
                     Resolve(a, rule); // auto: applied; assisted (valid as written, but check): marker

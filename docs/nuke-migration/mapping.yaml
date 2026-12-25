@@ -80,6 +80,7 @@
 #                                                and Tamp's are both imported. {type} in the marker is its full name
 #               outside_file {}                  a file of the build that a link leads out of the build directory
 #               inactive_code {}                 an #if branch that isn't compiled and has a name the mapping knows
+#             kind attribute may add `types: [Full.Name]`: the types of a parameter that NUKE made from text and Tamp doesn't.
 #             any kind may add `package: Name`: what the rule matches came with NUKE's packages, so the rule is not for a build
 #             that references that package, or one named after it (`Name.X`), itself: in the build project or an MSBuild file it
 #             takes in, whatever the condition.
@@ -175,6 +176,7 @@ handlers:
   component-bodies: "In a base list, NUKE's IRestore / ICompile / ITest / IPack become `components.interfaces.<I>.to` (the IDotNet* bodies), with the bodies package and its using. Shipped interfaces the class implemented only through NUKE's inheritance (ITest's IHazArtifacts, an unshipped IPublish's IPack and ITest) are added to the base list."
   component-contracts: "For each `supply` member of an interface the class implements, directly or through another component: generate the declaration when the class has no such member; forward to the build's own member when it has one that can't implement the interface (a field, or not public); mark it when its type differs. A public property of the right type is left alone."
   component-target-override: "`Target I.X => ...` on a build class, where X is the component's target, becomes `[OverridesComponent] public Target X => ...`; a public `Target X` gets the attribute. A body that calls Inherit is left as written under a manual marker: Tamp has no Inherit, and the override would replace what Inherit kept."
+  parameter-type: "A `[Parameter]` whose type NUKE made from text with its TypeConverter and ParameterBinder does not make gets a marker that says how to take the text and convert it. Decided by the type itself: `types` for .NET's and AbsolutePath, the `[TypeConverter]` for a class of the build's own, and the element type for an array. A class of the build's own under one of those names is judged as what it is."
   parameter-unbound: "A `[Parameter]` that Tamp doesn't bind gets a marker instead of a name: a member of an interface, a static one, a property without a setter, and what is private in a base class. ParameterBinder takes the instance fields (readonly and private ones too) and the properties with a setter that reflection finds on the build class."
   executes-order: "A target with several `Executes` whose bodies Tamp runs in another order than they are written gets one marker. Tamp runs plain code first, then async code, then the commands bodies return; NUKE runs them as written. Bodies added by a method of the build that takes a definition and returns one count where it is called. A body that is a tool call (`() => DotNetBuild(...)`) returns a command; one that is a block with tool calls as statements is code. Bodies in branches that exclude each other are not compared."
   produces-outside-root: "`Produces(RootDirectory.Parent / ...)`, `Produces(RootDirectory / \"..\" / ...)` and `Produces(Path.GetTempPath() ...)` get a marker: Tamp records outputs under the repository root only. A path the call itself doesn't show to be outside is left alone; Tamp warns about it when the target runs."
@@ -932,6 +934,16 @@ rules:
     marker: "It keeps its default: Tamp ignores its environment variable, and its switch is an unknown argument. Declare it on the build class, as a field or a property with a setter (an interface can declare the property for the class to implement)."
     note: "Left as written."
     verify: [Tamp.ParameterAttribute, Tamp.ParameterBinder.Bind]
+  - id: injection.parameter-type
+    category: injection
+    tier: assisted
+    nuke: "[Parameter] readonly AbsolutePath Output; / string[] Feeds; / Level Level, a class with a [TypeConverter]"
+    tamp: "[Parameter] readonly string OutputText; AbsolutePath Output => OutputText is null ? null : AbsolutePath.Create(OutputText);"
+    match: { kind: attribute, names: [Parameter], types: [Nuke.Common.IO.AbsolutePath, System.DateOnly, System.DateTimeOffset, System.Drawing.Color, System.Drawing.Point, System.Drawing.Rectangle, System.Drawing.Size, System.Drawing.SizeF, System.Globalization.CultureInfo, System.Guid, System.Half, System.Int128, System.Object, System.TimeOnly, System.TimeSpan, System.UInt128, System.Uri, System.Version] }
+    rewrite: { kind: handler, name: parameter-type }
+    marker: "NUKE made a value of type {type} from text, and Tamp doesn't. The build works until a value is given, on the command line or in the environment, and then stops: \"No conversion from string to ..\"."
+    note: "Left as written. NUKE converts with the type's TypeConverter, so also a class of the build's own that has one, and an array of anything it converts. `types` are .NET's (and AbsolutePath); a test compares them with ParameterBinder and with TypeDescriptor, for every type of .NET. Not marked: a type that NUKE couldn't convert either (List<T>, FileInfo, a class without a converter), and one whose source the tool doesn't read. It compiles, so --verify ties no compiler error to the marker."
+    verify: [Tamp.ParameterAttribute, Tamp.ParameterBinder.Bind, Tamp.AbsolutePath.Create]
   - id: injection.parameter-name
     category: injection
     tier: assisted
