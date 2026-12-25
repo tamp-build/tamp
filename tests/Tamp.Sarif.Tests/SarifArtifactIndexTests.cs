@@ -64,8 +64,8 @@ public sealed class SarifArtifactIndexTests
     [InlineData("[]")]
     [InlineData("null")]
     [InlineData("{}")]
-    // Paths inside two archives: the same path is not the same file.
-    [InlineData("""[{ "location": { "uri": "/a.txt" }, "parentIndex": 2 }, { "location": { "uri": "/a.txt" }, "parentIndex": 3 }, { "location": { "uri": "x.zip" } }, { "location": { "uri": "y.zip" } }]""")]
+    // Files inside two archives that have no uri: the same path is not the same file.
+    [InlineData("""[{ "location": { "uri": "/a.txt" }, "parentIndex": 2 }, { "location": { "uri": "/a.txt" }, "parentIndex": 3 }, {}, {}]""")]
     public void An_Index_That_Leads_To_No_Uri_Identifies_The_File_Within_Its_Run(string artifacts)
     {
         var log = Log(artifacts, """{ "index": 0 }""", """{ "index": 1 }""", """{ "index": 1 }""");

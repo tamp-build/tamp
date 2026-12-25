@@ -562,7 +562,10 @@ public sealed record SarifLogicalLocation : SarifObject
     /// <summary>A decorated (e.g. mangled) form of the name, when the tool has one.</summary>
     public string? DecoratedName { get; init; }
 
-    /// <summary>Index into run.logicalLocations when the element is cached at the run level.</summary>
+    /// <summary>
+    /// Index into run.logicalLocations when the element is cached at the run level. A location may have only this
+    /// (§3.33.3); <see cref="SarifDedup.Distinct(SarifLog)"/> looks up the name.
+    /// </summary>
     public int? Index { get; init; }
 
     /// <summary>Index of the parent logical location in run.logicalLocations, for nesting.</summary>
@@ -605,6 +608,10 @@ public sealed record SarifArtifactLocation : SarifObject
         init => _uri = value;
     }
 
+    /// <summary>
+    /// What a relative <see cref="Uri"/> is relative to (§3.4.4): a name the tool chose, which the run's
+    /// <c>originalUriBaseIds</c> may give a uri. <see cref="SarifDedup.Distinct(SarifLog)"/> compares those.
+    /// </summary>
     public string? UriBaseId { get; init; }
 }
 

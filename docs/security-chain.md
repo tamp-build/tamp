@@ -451,8 +451,15 @@ every tool that ran, and duplicate results are collapsed. That dedup is the poin
 leg emits one copy of each source-level finding per target framework via `ErrorLog`, and
 `CombineDistinct` folds those back to one entry. If a finding is suppressed in one copy and active in
 another, the active copy is the one kept. A location that names its file by `index` into the run's
-`artifacts`, without a uri, is looked up there first; an index that leads to no uri never matches
-one of another run.
+`artifacts`, or its logical location by `index` into `logicalLocations`, is looked up there first; an
+index that leads to no name never matches one of another run.
+
+The same relative uri in two reports is one file, unless the reports show that it is not: their
+`originalUriBaseIds` put it in different places, or one tool uses two `uriBaseId`s. OpenGrep and
+Semgrep write only the name `%SRCROOT%`, so **their reports from two directories cannot be told
+apart**: scan from the root of the repository. Reports from checkouts at different paths are kept
+apart if the scanner writes `originalUriBaseIds`, as Trivy does; remove it before merging to match
+them.
 
 > **Only code-scanner SARIF goes through this merge** ([#155](https://github.com/tamp-build/tamp/issues/155)).
 > The dedup key is `(ruleId, URI, line, column, logical fullyQualifiedName)` — it has no component or
