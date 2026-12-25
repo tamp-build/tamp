@@ -8,7 +8,7 @@ name: Nightly Findings Ingest
 
 on:
   schedule:
-    - cron: '0 7 * * *'   # 07:00 UTC ≈ 02:00–03:00 America/New_York
+    - cron: '17 7 * * *'  # 07:17 UTC ≈ 02:17–03:17 America/New_York. Not on the hour: GitHub started the 07:00 one 5 to 9 hours late
   workflow_dispatch:
 
 permissions:
@@ -53,9 +53,13 @@ jobs:
       # Windows: the migration tests by themselves, after the rest (#341; see ci.yml).
       - name: Test + coverage (all but the migration tests)
         if: runner.os == 'Windows'
-        run: dotnet test Tamp.slnx --no-build --configuration Release --logger trx --results-directory ./TestResults --collect "XPlat Code Coverage" --settings build/coverlet.runsettings --filter "FullyQualifiedName!~Tamp.Migrate.Tests."
+        env:
+          VSTEST_CONNECTION_TIMEOUT: '300'
+        run: dotnet test Tamp.slnx --no-build --configuration Release --logger trx --results-directory ./TestResults --collect "XPlat Code Coverage" --settings build/coverlet.runsettings --filter "FullyQualifiedName!~Tamp.Migrate.Tests." -m:2
       - name: Test + coverage (the migration tests)
         if: runner.os == 'Windows'
+        env:
+          VSTEST_CONNECTION_TIMEOUT: '300'
         run: dotnet test tests/Tamp.Migrate.Tests/Tamp.Migrate.Tests.csproj --no-build --configuration Release --logger trx --results-directory ./TestResults --collect "XPlat Code Coverage" --settings build/coverlet.runsettings
       - name: Upload coverage
         if: always()

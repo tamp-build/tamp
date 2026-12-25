@@ -88,12 +88,20 @@ jobs:
       # On the Windows runner (4 processors) the migration tests run real builds for minutes and
       # took the processors from the tests beside them, which then hit their 180 s hang guards
       # (#341). So there they run by themselves, after the rest. Every test still runs once.
+      # That was not enough: with four test assemblies at a time (MSBuild's default there), the two
+      # frameworks of Tamp.Cli.Tests together left a test host of another assembly unable to connect
+      # within vstest's 90 s. So the rest runs two assemblies at a time (-m:2), and a slow start of a
+      # test host is given 300 s.
       - name: Test (all but the migration tests)
         if: runner.os == 'Windows'
-        run: dotnet test Tamp.slnx --no-build --configuration Release --logger "trx;LogFileName=test-results.trx" --results-directory ./TestResults --collect "XPlat Code Coverage" --settings build/coverlet.runsettings --filter "FullyQualifiedName!~Tamp.Migrate.Tests."
+        env:
+          VSTEST_CONNECTION_TIMEOUT: '300'
+        run: dotnet test Tamp.slnx --no-build --configuration Release --logger "trx;LogFileName=test-results.trx" --results-directory ./TestResults --collect "XPlat Code Coverage" --settings build/coverlet.runsettings --filter "FullyQualifiedName!~Tamp.Migrate.Tests." -m:2
 
       - name: Test (the migration tests)
         if: runner.os == 'Windows'
+        env:
+          VSTEST_CONNECTION_TIMEOUT: '300'
         run: dotnet test tests/Tamp.Migrate.Tests/Tamp.Migrate.Tests.csproj --no-build --configuration Release --logger "trx;LogFileName=test-results-migrate.trx" --results-directory ./TestResults --collect "XPlat Code Coverage" --settings build/coverlet.runsettings
 
       - name: Upload test results
