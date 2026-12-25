@@ -34,6 +34,11 @@
     <Description>Tamp global tool, dotnet-verb flavor. Install via `dotnet tool install -g dotnet-tamp`; invoke as `dotnet tamp &lt;target&gt;`. For the bare `tamp &lt;target&gt;` form, install the sibling `Tamp.Cli` package instead.</Description>
   </PropertyGroup>
 
+  <!-- For the help text: the two packages have different commands (#242). -->
+  <ItemGroup>
+    <AssemblyMetadata Include="ToolCommandName" Value="$(ToolCommandName)" />
+  </ItemGroup>
+
   <ItemGroup>
     <ProjectReference Include="..\Tamp.Core\Tamp.Core.csproj" />
     <PackageReference Include="Microsoft.SourceLink.GitHub" PrivateAssets="All" />

@@ -34,14 +34,8 @@ internal sealed class NuGetFlatContainerVersionFeed : ITampVersionFeed
     public const string DefaultBaseUrl = "https://api.nuget.org/v3-flatcontainer/";
     public const string FeedUrlEnvironmentVariable = "TAMP_INIT_FEED_URL";
 
-    private readonly Uri _indexUri;
-
-    public NuGetFlatContainerVersionFeed(string baseUrl)
-    {
-        var b = baseUrl.EndsWith('/') ? baseUrl : baseUrl + "/";
-        BaseUrl = b;
-        _indexUri = new Uri(new Uri(b, UriKind.Absolute), "tamp.core/index.json");
-    }
+    /// <param name="baseUrl">Not checked here: an address that is none is a feed that can't be read, and only matters when it is (#242).</param>
+    public NuGetFlatContainerVersionFeed(string baseUrl) => BaseUrl = baseUrl.EndsWith('/') ? baseUrl : baseUrl + "/";
 
     public string BaseUrl { get; }
 
@@ -58,7 +52,8 @@ internal sealed class NuGetFlatContainerVersionFeed : ITampVersionFeed
     {
         // The caller bounds the whole call with a token; HttpClient.Timeout is a backstop.
         using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
-        using var response = await http.GetAsync(_indexUri, ct).ConfigureAwait(false);
+        var index = new Uri(new Uri(BaseUrl, UriKind.Absolute), "tamp.core/index.json");
+        using var response = await http.GetAsync(index, ct).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
         var json = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
         return ParseIndex(json);

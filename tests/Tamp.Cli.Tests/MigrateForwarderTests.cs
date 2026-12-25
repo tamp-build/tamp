@@ -11,8 +11,25 @@ public sealed class MigrateForwarderTests
     {
         var args = MigrateForwarder.Arguments("1.19.0", ["nuke", "--dry-run", "--root", "../repo"]);
 
-        // SDK options before the package id: anything after it reaches the tool, not `dotnet tool execute`.
-        Assert.Equal(["tool", "execute", "--allow-roll-forward", "Tamp.Migrate@1.19.0", "nuke", "--dry-run", "--root", "../repo"], args);
+        // After "--", so that `dotnet tool execute` takes none of them for its own (#239).
+        Assert.Equal(["tool", "execute", "--allow-roll-forward", "Tamp.Migrate@1.19.0", "--", "nuke", "--dry-run", "--root", "../repo"], args);
+        Assert.Equal(["tool", "execute", "--allow-roll-forward", "Tamp.Migrate@1.19.0", "--", "--help"], MigrateForwarder.Arguments("1.19.0", ["--", "--help"]));
+    }
+
+    /// <summary>#239: "needs the .NET 10 SDK" was printed on that SDK too, whatever had failed.</summary>
+    [Theory]
+    [InlineData("8.0.428", true)]
+    [InlineData("9.0.300", true)]
+    [InlineData("10.0.100", false)]
+    [InlineData("11.0.101", false)]
+    [InlineData(null, false)] // global.json names one that is not installed: dotnet has said so
+    public void Only_An_Older_Sdk_Is_Blamed(string? sdk, bool older)
+    {
+        var why = MigrateForwarder.WhyItDidNotRun(1, sdk);
+        Assert.Equal(older, why.Contains("needs the .NET 10 SDK", StringComparison.Ordinal));
+        Assert.Equal(!older, why.Contains("could not be downloaded or started", StringComparison.Ordinal));
+        Assert.DoesNotContain("tool install", why); // an older SDK can't install the tool either
+        if (older) Assert.Contains(sdk!, why);
     }
 
     [Theory]
@@ -205,12 +222,16 @@ public sealed class MigrateForwarderTests
     /// so before the package id: after it, it would be the tool's.
     /// </summary>
     [Fact]
-    public void Only_The_Captured_Run_Confirms_The_Download()
+    public void A_Run_With_Nobody_To_Ask_Confirms_The_Download()
     {
         Assert.Equal(
-            ["tool", "execute", "--yes", "--allow-roll-forward", "Tamp.Migrate@1.22.0", "nuke", "--dry-run"],
+            ["tool", "execute", "--yes", "--allow-roll-forward", "Tamp.Migrate@1.22.0", "--", "nuke", "--dry-run"],
             MigrateForwarder.Arguments("1.22.0", ["nuke", "--dry-run"], confirmed: true));
         Assert.DoesNotContain("--yes", MigrateForwarder.Arguments("1.22.0", ["nuke"]));
+
+        // The host that runs the tests has no terminal, like a CI job (#239).
+        Assert.True(Console.IsOutputRedirected || Console.IsInputRedirected);
+        Assert.Contains("--yes", MigrateForwarder.StartInfo("dotnet", ["nuke"]).ArgumentList);
 
         IReadOnlyList<string>? asked = null;
         MigrateForwarder.CaptureWith((_, arguments, _) => { asked = arguments; return MigrateRun.NotStarted("test"); }, ["nuke"], TimeSpan.FromMinutes(1));

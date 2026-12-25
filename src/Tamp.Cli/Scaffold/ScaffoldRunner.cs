@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using Tamp.Scaffold;
 
 namespace Tamp.Cli.Scaffold;
@@ -38,18 +39,13 @@ public sealed class ScaffoldRunner
 
     public IReadOnlyList<FileWriteResult> Run(IEnumerable<FileSpec> specs)
     {
+        var files = specs.ToList();
+        Check(files);
+
         var results = new List<FileWriteResult>();
-        foreach (var spec in specs)
+        foreach (var spec in files)
         {
-            if (spec.Mode == WriteMode.Merge)
-                throw new System.NotSupportedException(
-                    $"FileSpec.Mode = Merge is reserved for v0.2.0+; spec at '{spec.Path}' cannot be applied by v0.1.0.");
-
             var exists = File.Exists(spec.Path.Value);
-
-            if (exists && spec.Mode == WriteMode.Create && !_force)
-                throw new System.IO.IOException(
-                    $"Refusing to overwrite existing file '{spec.Path.Value}'. Pass --force to override.");
 
             if (exists && spec.Mode == WriteMode.SkipIfExists)
             {
@@ -83,5 +79,18 @@ public sealed class ScaffoldRunner
                 exists && _force ? FileWriteOutcome.Overwritten : FileWriteOutcome.Written));
         }
         return results;
+    }
+
+    // All of them before the first is written: a refusal leaves nothing behind (#242).
+    private void Check(List<FileSpec> files)
+    {
+        if (files.Find(f => f.Mode == WriteMode.Merge) is { } merge)
+            throw new System.NotSupportedException(
+                $"FileSpec.Mode = Merge is reserved for v0.2.0+; spec at '{merge.Path}' cannot be applied by v0.1.0.");
+
+        var inTheWay = files.Where(f => f.Mode == WriteMode.Create && !_force && File.Exists(f.Path.Value)).Select(f => $"'{f.Path.Value}'").ToList();
+        if (inTheWay.Count > 0)
+            throw new System.IO.IOException(
+                $"Refusing to overwrite existing file{(inTheWay.Count > 1 ? "s" : "")} {string.Join(", ", inTheWay)}. Nothing was written. Pass --force to override.");
     }
 }

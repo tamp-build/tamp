@@ -4,7 +4,7 @@ Three commands from zero to running your first target.
 
 ## Prerequisites
 
-- **The .NET 10 SDK or newer.** Tamp's first-party assemblies multi-target `net10.0;net11.0` as of Tamp 1.21.0 — .NET 11 shipped 2026-11-10 and .NET 8 and .NET 9 reached end of support the same day. The scaffolded `build/Build.csproj` targets `net10.0`, so SDK 10 is enough to run a Tamp build; you only need **SDK 11** if your *own* projects target `net11.0`. (See [ADR 0015](https://github.com/tamp-build/tamp/blob/main/docs/adr/0015-target-framework-strategy.md) for the rule.)
+- **The .NET 10 SDK or newer.** Tamp's first-party assemblies multi-target `net10.0;net11.0` as of Tamp 1.21.0 — .NET 11 shipped 2026-11-10 and .NET 8 and .NET 9 reached end of support the same day. The scaffolded `build/Build.csproj` targets `net10.0`, so SDK 10 is enough to run a Tamp build; you only need **SDK 11** if your *own* projects target `net11.0`. With only SDK 11 installed, the build runs on .NET 11, because `Build.csproj` has `<RollForward>Major</RollForward>`; Tamp 1.21.2 and earlier did not write that line, so [add it](#you-must-install-or-update-net) if yours is older. (See [ADR 0015](https://github.com/tamp-build/tamp/blob/main/docs/adr/0015-target-framework-strategy.md) for the rule.)
 - **Still on `net8.0` or `net9.0`?** Pin Tamp **1.20.1**, the last line carrying `net8.0;net9.0;net10.0` assets. 1.21.0 has nothing your project can resolve and fails restore with NU1202 rather than falling back. Use 1.20.1 and not 1.20.0: it carries the SARIF absent-`level` fix ([tamp#166](https://github.com/tamp-build/tamp/issues/166)), which is security-relevant.
 - `git` (for repository discovery — Tamp walks up looking for `.git` to find the project root).
 
@@ -24,7 +24,7 @@ That's it. `tamp init` writes five files into the current directory:
 | `build/Build.cs` | Build script (shape varies by template) with Clean / Restore / Compile / Test / Default targets |
 | `build/Build.csproj` | Pins `Tamp.Core` and `Tamp.NetCli.V10` at the version of the CLI that scaffolded you; independent of your repo's `Directory.*` files (see [below](#the-build-project-stands-apart-from-your-repos-msbuild-settings)) |
 | `.config/dotnet-tools.json` | Registers `dotnet-tamp` as a local tool (only if absent — your existing manifest is preserved) |
-| `tamp.sh` | POSIX entry-point shim that auto-restores the tool manifest on first run, then forwards to `dotnet tamp` |
+| `tamp.sh` | POSIX entry-point shim that restores the tool manifest (a few tenths of a second when there is nothing to do), then forwards to `dotnet tamp` |
 | `tamp.cmd` | Windows entry-point shim (same behavior as `tamp.sh`) |
 
 The scaffold is **embedded in the CLI binary**, so `tamp init` works offline. It refuses to overwrite an existing `build/Build.cs` unless `--force` is passed; re-running it on a tamped repo without `--force` is a clean no-op.
@@ -153,7 +153,7 @@ Which solution the build uses:
 
 If you run `tamp init` in a subdirectory of a repository and the solution is further down, `Build.cs` gets the path from the repository root, because that is where a bare `[Solution]` starts to search.
 
-Versions in the generated `build/Build.csproj` are **pinned, never floating** — floating versions in build scripts have caused enough pain that we don't generate them. The pin is resolved at scaffold time: `tamp init` looks up the newest stable `Tamp.Core` on nuget.org and uses that, never anything older than the CLI doing the scaffolding. If NuGet can't be reached inside 5 seconds it falls back to the CLI's own version, so the on-ramp still works offline. `--tamp-version <x>` pins an explicit version and skips the lookup entirely; `TAMP_NUGET_FLAT_CONTAINER_URL` points the lookup at a different v3 feed.
+Versions in the generated `build/Build.csproj` are **pinned, never floating** — floating versions in build scripts have caused enough pain that we don't generate them. The pin is resolved at scaffold time: `tamp init` looks up the newest stable `Tamp.Core` on nuget.org and uses that, never anything older than the CLI doing the scaffolding. If NuGet can't be reached inside 5 seconds it falls back to the CLI's own version, so the on-ramp still works offline. `--tamp-version <x>` pins an explicit version and skips the lookup entirely; `TAMP_INIT_FEED_URL` points the lookup at a different v3 feed.
 
 All three Tamp pins — `Tamp.Core`, `Tamp.NetCli.V10` and `dotnet-tamp` in the tool manifest — get the same version. To upgrade later, edit those references (there is no `tamp upgrade` yet).
 
@@ -164,6 +164,20 @@ All three Tamp pins — `Tamp.Core`, `Tamp.NetCli.V10` and `dotnet-tamp` in the 
 - **The build project manages its own package versions**, also when the rest of the repository uses Central Package Management. `dotnet add build/Build.csproj package <id>` writes the version into `Build.csproj`.
 - To share one of those files with the build project after all, remove its `<ImportDirectory…>false</…>` line at the top of `Build.csproj`.
 - `nuget.config`, `global.json` and `.editorconfig` still apply. An `.editorconfig` that raises analyzer rules to `error` therefore applies to the code you add to `Build.cs`.
+
+### "You must install or update .NET"
+
+The build compiles and then stops with this message, exit code 150, if `build/Build.csproj` targets `net10.0` and only a newer .NET is installed. Add this to its `<PropertyGroup>`, as `tamp init` has done since the version after 1.21.2:
+
+```xml
+<RollForward>Major</RollForward>
+```
+
+Where .NET 10 is installed, the build still runs on it.
+
+### What to ignore in git
+
+Tamp writes logs and state to `.tamp/` when a feature needs it, for example `--capture-logs` or `tamp mcp`. Add `.tamp/` to `.gitignore`. `tamp.sh` and `tamp.cmd` from Tamp 1.21.2 or earlier also write `.config/.tamp-tools-restored`: ignore it too, or [replace the scripts](https://github.com/tamp-build/tamp/blob/main/CHANGELOG.md).
 
 ### A project at the root of the repository
 

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Reflection;
 using Tamp.Cli.Scaffold.Commands;
 
 namespace Tamp.Cli;
@@ -21,12 +22,12 @@ internal static class Program
         // Built-in informational flags handled here, not delegated.
         if (args.Length == 1 && (args[0] == "--version" || args[0] == "-v"))
         {
-            Console.WriteLine($"tamp {Version}");
+            Console.WriteLine($"tamp {MigrateForwarder.PackageVersion}");
             return 0;
         }
         if (args.Length == 1 && (args[0] == "--help" || args[0] == "-h"))
         {
-            PrintHelp();
+            PrintHelp(Console.Out, ToolCommandName);
             return 0;
         }
 
@@ -74,7 +75,9 @@ internal static class Program
             return ExitNoBuildProject;
         }
 
-        Console.WriteLine($"tamp: dispatching to {buildProject}");
+        // For a person who waits while the build compiles, and never in what a program reads (#238): stdout is the
+        // build's, JSON perhaps, and some callers take any text on stderr for a failure.
+        if (!Console.IsErrorRedirected) Console.Error.WriteLine($"tamp: dispatching to {buildProject}");
 
         if (ExecutableLocator.Current.ResolveDotnet() is not { } dotnet)
         {
@@ -118,35 +121,39 @@ internal static class Program
         }
     }
 
-    private static string Version
-        => typeof(Program).Assembly.GetName().Version?.ToString() ?? "0.0.0";
+    /// <summary>The command of the package this was built for (CliFlavor in the project file): <c>tamp</c> or <c>dotnet-tamp</c>.</summary>
+    private static string ToolCommandName
+        => typeof(Program).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>().Single(a => a.Key == "ToolCommandName").Value!;
 
-    private static void PrintHelp()
+    internal static void PrintHelp(TextWriter writer, string toolCommandName)
     {
-        Console.WriteLine("tamp — small-core, plugin-driven build automation framework");
-        Console.WriteLine();
-        Console.WriteLine("USAGE:");
-        Console.WriteLine("  dotnet tamp init [--solution <path>] [--dry-run]    scaffold Build.cs into the current dir");
-        Console.WriteLine("  dotnet tamp mcp                                     start the MCP control-surface server (stdio)");
-        Console.WriteLine("  dotnet tamp migrate nuke [--dry-run] [--verify]     convert a NUKE build to Tamp (preview; runs Tamp.Migrate)");
-        Console.WriteLine("  dotnet tamp <target> [--dry-run | --plan | --list | --list-tree] [--<param> <value>]");
-        Console.WriteLine("  dotnet tamp --version | --help");
-        Console.WriteLine();
-        Console.WriteLine("INSTALL:");
-        Console.WriteLine("  dotnet tool install --global Tamp.Cli            (or --local, with a tool manifest)");
-        Console.WriteLine();
-        Console.WriteLine("FLAGS:");
-        Console.WriteLine("  --dry-run            Print every CommandPlan that would run; execute nothing.");
-        Console.WriteLine("  --plan               Render the target dependency graph; execute nothing.");
-        Console.WriteLine("  --list               List top-level targets (or all, if none are marked).");
-        Console.WriteLine("  --list-tree          List targets with their dependencies.");
-        Console.WriteLine("  --all                Used with --list / --list-tree: show internal targets too.");
-        Console.WriteLine("  --verbosity <level>  quiet | minimal | normal | verbose | diagnostic");
-        Console.WriteLine("  --quiet | -v         Shortcuts for --verbosity quiet | --verbosity verbose");
-        Console.WriteLine();
-        Console.WriteLine("Tamp locates a build project under build/, _build/, or .tamp/build/ in the");
-        Console.WriteLine("current working tree (or an ancestor) and forwards the invocation to it.");
-        Console.WriteLine();
-        Console.WriteLine("Documentation: https://github.com/tamp-build/tamp");
+        var (tamp, package) = toolCommandName == "dotnet-tamp" ? ("dotnet tamp", "dotnet-tamp") : ("tamp", "Tamp.Cli");
+        void Usage(string arguments, string what) => writer.WriteLine($"  {$"{tamp} {arguments}",-50}  {what}");
+
+        writer.WriteLine("tamp — small-core, plugin-driven build automation framework");
+        writer.WriteLine();
+        writer.WriteLine("USAGE:");
+        Usage("init [--solution <path>] [--dry-run]", "scaffold Build.cs into the current dir");
+        Usage("mcp", "start the MCP control-surface server (stdio)");
+        Usage("migrate nuke [--dry-run] [--verify]", "convert a NUKE build to Tamp (preview; downloads and runs Tamp.Migrate)");
+        writer.WriteLine($"  {tamp} <target> [--dry-run | --plan | --list | --list-tree] [--<param> <value>]");
+        writer.WriteLine($"  {tamp} --version | --help");
+        writer.WriteLine();
+        writer.WriteLine("INSTALL:");
+        writer.WriteLine($"  dotnet tool install --global {package}         (or --local, with a tool manifest)");
+        writer.WriteLine();
+        writer.WriteLine("FLAGS:");
+        writer.WriteLine("  --dry-run            Print every CommandPlan that would run; execute nothing.");
+        writer.WriteLine("  --plan               Render the target dependency graph; execute nothing.");
+        writer.WriteLine("  --list               List top-level targets (or all, if none are marked).");
+        writer.WriteLine("  --list-tree          List targets with their dependencies.");
+        writer.WriteLine("  --all                Used with --list / --list-tree: show internal targets too.");
+        writer.WriteLine("  --verbosity <level>  quiet | minimal | normal | verbose | diagnostic");
+        writer.WriteLine("  --quiet | --verbose  Shortcuts for --verbosity quiet | --verbosity verbose");
+        writer.WriteLine();
+        writer.WriteLine("Tamp locates a build project under build/, _build/, or .tamp/build/ in the");
+        writer.WriteLine("current working tree (or an ancestor) and forwards the invocation to it.");
+        writer.WriteLine();
+        writer.WriteLine("Documentation: https://github.com/tamp-build/tamp");
     }
 }

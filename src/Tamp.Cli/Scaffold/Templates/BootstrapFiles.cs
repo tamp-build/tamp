@@ -24,10 +24,12 @@ internal static class BootstrapFiles
         """;
 
     /// <summary>
-    /// POSIX shim. Restores the local tool manifest on first run so a fresh
+    /// POSIX shim. Restores the local tool manifest so a fresh
     /// clone works without an explicit `dotnet tool restore`, then forwards
-    /// args verbatim to <c>dotnet tamp</c>. Marker file under <c>.config/</c>
-    /// avoids re-running restore on every invocation.
+    /// args verbatim to <c>dotnet tamp</c>. It restores on every run: what is restored is kept per user, outside the
+    /// repository, so no file in the repository can tell whether it is done (#242). When it is, restoring takes a few
+    /// tenths of a second and no network. Its report goes nowhere, because standard output is the build's; errors are on
+    /// standard error.
     /// </summary>
     /// <remarks>
     /// Always LF, whatever line endings this source file had when the CLI was
@@ -38,17 +40,17 @@ internal static class BootstrapFiles
         => """
         #!/usr/bin/env bash
         # Tamp build-script entry point. Scaffolded by `tamp init` — safe to edit; safe to delete.
-        # Restores the local tool manifest on first run, then forwards to `dotnet tamp <args>`.
+        # Restores the local tool manifest (quick when there is nothing to do), then forwards to `dotnet tamp <args>`.
         set -euo pipefail
 
         SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-        STAMP="$SCRIPT_DIR/.config/.tamp-tools-restored"
+        cd "$SCRIPT_DIR"
 
-        if [ -f "$SCRIPT_DIR/.config/dotnet-tools.json" ] && [ ! -f "$STAMP" ]; then
-            (cd "$SCRIPT_DIR" && dotnet tool restore) && mkdir -p "$SCRIPT_DIR/.config" && touch "$STAMP"
+        if [ -f .config/dotnet-tools.json ]; then
+            dotnet tool restore >/dev/null
         fi
 
-        cd "$SCRIPT_DIR" && exec dotnet tamp "$@"
+        exec dotnet tamp "$@"
         """.ReplaceLineEndings("\n");
 
     /// <summary>
@@ -69,21 +71,15 @@ internal static class BootstrapFiles
         => """
         @echo off
         rem Tamp build-script entry point. Scaffolded by `tamp init` - safe to edit; safe to delete.
-        rem Restores the local tool manifest on first run, then forwards to `dotnet tamp <args>`.
+        rem Restores the local tool manifest (quick when there is nothing to do), then forwards to `dotnet tamp <args>`.
         setlocal
 
         set "SCRIPT_DIR=%~dp0"
-        set "STAMP=%SCRIPT_DIR%.config\.tamp-tools-restored"
-
-        if exist "%SCRIPT_DIR%.config\dotnet-tools.json" if not exist "%STAMP%" (
-            pushd "%SCRIPT_DIR%" >nul
-            dotnet tool restore || exit /b 1
-            popd >nul
-            if not exist "%SCRIPT_DIR%.config" mkdir "%SCRIPT_DIR%.config"
-            type nul > "%STAMP%"
-        )
 
         pushd "%SCRIPT_DIR%" >nul
+        if exist "%SCRIPT_DIR%.config\dotnet-tools.json" (
+            dotnet tool restore >nul || exit /b 1
+        )
         dotnet tamp %*
         set "EXIT=%ERRORLEVEL%"
         popd >nul
