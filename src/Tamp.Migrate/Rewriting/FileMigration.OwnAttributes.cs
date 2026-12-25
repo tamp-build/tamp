@@ -34,7 +34,7 @@ internal sealed partial class FileMigration
             {
                 case ClassDeclarationSyntax cls when own.RuleOf(Typed.GetDeclaredSymbol(cls)) is { } rule && !IsWrittenOut(cls):
                     var first = rule == own.Wrapper ? TampsWrapper(cls)
-                        : rule.ConvertsTo is not null && cls.Identifier.Text == "Configuration" ? "It has values beyond Debug/Release, so Tamp's built-in Configuration isn't put in its place; give it another name, as here it hides that. " : "";
+                        : rule.ConvertsTo is not null && cls.Identifier.Text == "Configuration" && !Syntax.HasTemplateConfigurationsShape(cls) ? "It has values beyond Debug/Release, so Tamp's built-in Configuration isn't put in its place; give it another name, as here it hides that. " : "";
                     Mark(cls, rule.Id, Outcome.Manual, $"{cls.Identifier.Text}: {first}{rule.Marker}");
                     break;
                 case ClassDeclarationSyntax setters when wrappers.Contains(setters):

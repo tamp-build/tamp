@@ -784,8 +784,11 @@ internal sealed partial class FileMigration
     // With the template Configuration removed, `Configuration` means Tamp's enum: flag where it's declared.
     private void ConfigurationMember(MemberDeclarationSyntax member, TypeSyntax type)
     {
-        if (!_build.TemplateConfiguration || type is not IdentifierNameSyntax { Identifier.Text: "Configuration" }) return;
-        if (member.FirstAncestorOrSelf<ClassDeclarationSyntax>() is { } cls && Syntax.IsTemplateConfiguration(cls)) return;
+        if (type is not IdentifierNameSyntax { Identifier.Text: "Configuration" }) return;
+        // The one that this name means here: the build can have another Configuration, in another namespace. One that a link leads to stays.
+        if (Typed.GetSymbolInfo(type).Symbol is not INamedTypeSymbol named || !_build.OwnAttributes.IsTemplateConfiguration(named)
+            || named.DeclaringSyntaxReferences.All(r => _build.Outside.Contains(r.SyntaxTree))) return;
+        if (member.FirstAncestorOrSelf<ClassDeclarationSyntax>() is { } cls && SymbolEqualityComparer.Default.Equals(Typed.GetDeclaredSymbol(cls), named)) return;
         var rule = _mapping.Rules.First(r => r.Handler == "configuration-class");
         Mark(member, rule.Id, Outcome.Assisted, rule.Marker!);
     }
@@ -797,12 +800,12 @@ internal sealed partial class FileMigration
     private void ConfigurationClass(SimpleBaseTypeSyntax b, MappingRule rule)
     {
         if (b.FirstAncestorOrSelf<ClassDeclarationSyntax>() is not { } cls) return;
-        var isTemplate = Syntax.IsTemplateConfiguration(cls);
-        // An own_attribute rule marks it, with what uses it (ExtendedAttributes); or the Enumeration is the build's.
-        if (!isTemplate && (OwnRule(cls) is not null || Typed.GetDeclaredSymbol(cls)?.BaseType is { TypeKind: not TypeKind.Error, SpecialType: not SpecialType.System_Object })) return;
+        var isTemplate = _build.OwnAttributes.IsTemplateConfiguration(Typed.GetDeclaredSymbol(cls));
+        // An own_attribute rule marks it, with what uses it (ExtendedAttributes); or the Enumeration is the build's, or another project's.
+        if (!isTemplate && (OwnRule(cls) is not null || !IsMarked(cls, rule.Id))) return;
         if (!isTemplate)
         {
-            // Only a class that an earlier version of this tool marked, or one written since.
+            // Only a class that an earlier version of this tool marked.
             Mark(cls, rule.Id, Outcome.Manual, cls.Identifier.Text == "Configuration"
                 ? "This Configuration has values beyond Debug/Release, so it isn't replaced by Tamp's built-in Configuration. Keep it as a string parameter, or as an enum named differently: a build-declared Configuration hides Tamp's."
                 : "NUKE's Enumeration has no Tamp equivalent. Make this an enum, or a string with the allowed values checked in a target.");

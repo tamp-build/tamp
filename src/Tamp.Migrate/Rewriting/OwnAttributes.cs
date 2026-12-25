@@ -30,6 +30,7 @@ internal sealed class OwnAttributes
     private readonly Dictionary<string, MappingRule> _rules;
     private readonly MappingRule? _wrapper;
     private readonly Dictionary<ISymbol, string> _classes = new(SymbolEqualityComparer.Default);
+    private readonly HashSet<ISymbol> _templates = new(SymbolEqualityComparer.Default);
 
     public OwnAttributes(MigrationMapping mapping, BuildIndex build)
     {
@@ -40,14 +41,22 @@ internal sealed class OwnAttributes
         if (!_rules.Keys.Any(n => build.Identifiers.Contains(n[(n.LastIndexOf('.') + 1)..])) && !build.Identifiers.Any(IsNamedLikeAToolClass)) return;
         foreach (var tree in build.Declarations.SyntaxTrees)
         {
-            foreach (var cls in tree.GetRoot().DescendantNodes().OfType<ClassDeclarationSyntax>().Where(c => c.BaseList is not null && !Syntax.IsTemplateConfiguration(c)))
+            foreach (var cls in tree.GetRoot().DescendantNodes().OfType<ClassDeclarationSyntax>().Where(c => c.BaseList is not null))
             {
-                if (build.Typed.GetSemanticModel(tree).GetDeclaredSymbol(cls) is { } symbol && !_classes.ContainsKey(symbol) && NukeBase(symbol) is { } nuke) _classes[symbol] = nuke;
+                if (build.Typed.GetSemanticModel(tree).GetDeclaredSymbol(cls) is not { } symbol || _classes.ContainsKey(symbol) || NukeBase(symbol) is not { } nuke) continue;
+                if (Syntax.HasTemplateConfigurationsShape(cls) && symbol.BaseType is { TypeKind: TypeKind.Error }) _templates.Add(symbol);
+                else _classes[symbol] = nuke;
             }
         }
     }
 
     public bool Any => _classes.Count > 0;
+
+    /// <summary>
+    /// The class of the <c>nuke :setup</c> template, which Tamp's own Configuration takes the place of. It has the template's shape, and
+    /// its base is NUKE's <c>Enumeration</c>: the build declares no such type there, and the name is NUKE's in full or by an import.
+    /// </summary>
+    public bool IsTemplateConfiguration(ITypeSymbol? type) => type is not null && _templates.Contains(type);
 
     /// <summary>The full name of NUKE's class that the class extends, itself or through others of the build's; null for any other type.</summary>
     public string? BaseOf(ITypeSymbol? type) => type is null ? null : _classes.GetValueOrDefault(type.OriginalDefinition);

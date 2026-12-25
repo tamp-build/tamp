@@ -21,6 +21,11 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
   - A call of a `Tool` that came from `ToolResolver` (`injection.tool-call`): write `Acme.Plan("push")`.
   - A method for the settings of any tool (`where T : ToolOptions`), and Serilog's levels in `[LogLevelPattern]` and `[DefaultLogLevel]`. The markers that were there now say what to do instead.
 
+- **`tamp migrate nuke` no longer deletes a `Configuration` class of the build's own** ([#363](https://github.com/tamp-build/tamp/issues/363)). A class `Configuration : Enumeration` with only `Debug` and `Release` was taken for the one that `nuke :setup` writes, and replaced with Tamp's, also when `Enumeration` was a class of the build itself.
+
+  - `--verify` could still exit with `0`: a build that only printed the value, or passed it on, compiled with Tamp's `Configuration` and gave another text. **If you migrated such a build with an earlier version**, put the class back.
+  - Such a class now stays as it is, with everything that uses it. Where Tamp needs its own type, as in `SetConfiguration(Configuration.Debug)`, the compiler says so: write `Tamp.Configuration.Debug`.
+
 - **`tamp mcp` on Windows: a build that is stopped gets its whole grace period on a busy machine too** ([#358](https://github.com/tamp-build/tamp/issues/358)). When a `run_target` was cancelled, or the client went away, `tamp mcp` had 5 seconds to send Ctrl+C to the build, through a second process. If that process took longer to start, the build was killed at once and its cleanup targets did not run.
 
   - The grace period now begins when Ctrl+C has been sent. Sending it may take as long as the grace period does (15 seconds by default). Only after that is the build killed without it. So on Windows a stop can take up to twice as long as before, if the build does not react.
