@@ -78,7 +78,7 @@ public sealed class OlderSdkTests(OlderSdkTests.Repository repository) : IClassF
                     <UseAppHost>false</UseAppHost>
                     <UseSharedCompilation>false</UseSharedCompilation>
                   </PropertyGroup>
-                  <ItemGroup><Reference Include="{typeof(TampBuild).Assembly.Location}" /></ItemGroup>
+                  <ItemGroup><Reference Include="{ForChildProcesses.File("Tamp.Core")}" /></ItemGroup>
                 </Project>
                 """);
             // The build is its own child: the program that prints what it was given.
@@ -135,7 +135,7 @@ public sealed class OlderSdkTests(OlderSdkTests.Repository repository) : IClassF
         public string NewestSdks { get; }
 
         internal InterruptedBuild.Run Tamp(string target, params (string Name, string Value)[] environment) =>
-            new(StartInfo(_root.Path, [Path.Combine(AppContext.BaseDirectory, "Tamp.Cli.dll"), target], environment));
+            new(StartInfo(_root.Path, [ForChildProcesses.File("Tamp.Cli"), target], environment));
 
         private static ProcessStartInfo StartInfo(string directory, string[] arguments, params (string Name, string Value)[] environment)
         {

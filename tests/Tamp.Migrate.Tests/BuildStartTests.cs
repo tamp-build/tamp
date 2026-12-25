@@ -32,7 +32,8 @@ public sealed class BuildStartTests : IDisposable
         Write("repo/build/_build.csproj", Project());
         Directory.CreateDirectory(Path.Combine(_root, ".git")); // what Tamp finds the root by
         var from = Path.GetDirectoryName(typeof(TampBuild).Assembly.Location)!;
-        Pack("Tamp.Core", Path.Combine(from, "Tamp.Core.dll"), Path.Combine(from, "Microsoft.Extensions.FileSystemGlobbing.dll"));
+        // The build is started.
+        Pack("Tamp.Core", ForChildProcesses.File("Tamp.Core"), Path.Combine(from, "Microsoft.Extensions.FileSystemGlobbing.dll"));
     }
 
     public void Dispose()

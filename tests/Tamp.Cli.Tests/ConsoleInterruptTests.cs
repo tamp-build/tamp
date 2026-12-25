@@ -55,18 +55,22 @@ public sealed class ConsoleInterruptTests
         Assert.Equal(Limit, _clock.Elapsed);
     }
 
+    /// <summary>One that has pressed Ctrl+C has only its own end left, and is let go. Any other could still do it, on a console that is not the build's any more.</summary>
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void Nobody_Waits_For_The_Sender_When_The_Process_Has_Ended(bool pressing)
+    [InlineData(true, "asked")]
+    [InlineData(false, "asked", "killed", "asked")]
+    public void Nobody_Waits_For_The_Sender_When_The_Process_Has_Ended(bool pressing, params string[] steps)
     {
         Assert.Equal(pressing, WaitFor(TimeSpan.MaxValue, TimeSpan.FromSeconds(3), pressing));
 
-        Assert.Equal(["killed", "asked"], _steps);
+        Assert.Equal(steps, _steps);
         Assert.Equal(TimeSpan.FromSeconds(3), _clock.Elapsed);
     }
 
-    /// <summary>With no time at all the real one is killed before it can do anything, and the process does not notice.</summary>
+    /// <summary>
+    /// With no time at all the real one is killed, nearly always before it can do anything. On a busy machine it can still have
+    /// got there, and then the answer says so.
+    /// </summary>
     [WindowsFact]
     public void A_Process_Whose_Interrupt_Was_Not_Sent_Goes_On()
     {
@@ -78,12 +82,11 @@ public sealed class ConsoleInterruptTests
         })!;
         try
         {
-            Assert.False(ConsoleInterrupt.Send(process, TimeSpan.Zero));
-            Assert.False(process.HasExited);
+            if (!ConsoleInterrupt.Send(process, TimeSpan.Zero, ForChildProcesses.File("Tamp.Cli"))) Assert.False(process.HasExited);
         }
         finally { process.Kill(); }
 
         Assert.True(process.WaitForExit(HangWatch.Guard));
-        Assert.False(ConsoleInterrupt.Send(process, HangWatch.Guard)); // and one that has ended has no console to press it on
+        Assert.False(ConsoleInterrupt.Send(process, HangWatch.Guard, ForChildProcesses.File("Tamp.Cli"))); // and one that has ended has no console to press it on
     }
 }

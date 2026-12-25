@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Xml.Linq;
 using Tamp.Migrate.Report;
 using Tamp.Migrate.Verify;
+using Tamp.Tests;
 using Xunit;
 
 namespace Tamp.Migrate.Tests;
@@ -58,7 +59,7 @@ public sealed class MigrateFilesTests : IDisposable
     private (DotnetBuildCompiler.Finished Run, RunReport Report) Tool(string[] arguments)
     {
         var report = new RunReport();
-        return (report.Run("dotnet", [typeof(Program).Assembly.Location, .. arguments], _root, TimeSpan.FromMinutes(5)), report);
+        return (report.Run("dotnet", [ForChildProcesses.File("Tamp.Migrate"), .. arguments], _root, TimeSpan.FromMinutes(5)), report);
     }
 
     private void Unchanged()

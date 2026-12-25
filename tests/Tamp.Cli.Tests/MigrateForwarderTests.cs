@@ -313,7 +313,9 @@ public sealed class MigrateForwarderTests
     {
         if (OperatingSystem.IsWindows()) Assert.True(SetConsoleCtrlHandler(0, false)); // "ignore Ctrl+C" is inherited
 
-        var (run, report) = StopOnceItRuns(deaf: false, HangWatch.Guard);
+        // On Windows with the plain `tamp`: the one beside this test may be Coverlet's (#370).
+        var (run, report) = StopOnceItRuns(deaf: false, HangWatch.Guard,
+            OperatingSystem.IsWindows() ? (process, limit) => ConsoleInterrupt.Send(process, limit, ForChildProcesses.File("Tamp.Cli")) : null);
 
         Assert.True(run is { Stopped: true, Interrupted: true, Killed: false }, report);
     }

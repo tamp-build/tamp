@@ -336,10 +336,10 @@ public sealed class ScaffoldedBuildCompilesTests : IDisposable
     private void WritePackages(string framework)
     {
         var feed = Directory.CreateDirectory(Path.Combine(_root, "feed")).FullName;
-        foreach (var (id, assembly) in InTreePackages)
+        foreach (var id in InTreePackages.Keys)
         {
             using var package = ZipFile.Open(Path.Combine(feed, $"{id}.{InitCommand.ResolveCliVersion()}.nupkg"), ZipArchiveMode.Create);
-            package.CreateEntryFromFile(assembly.Location, $"lib/{framework}/{id}.dll");
+            package.CreateEntryFromFile(ForChildProcesses.File(id), $"lib/{framework}/{id}.dll");
             using var nuspec = new StreamWriter(package.CreateEntry($"{id}.nuspec").Open());
             nuspec.Write($"""
                 <package>
@@ -407,7 +407,8 @@ public sealed class ScaffoldedBuildCompilesTests : IDisposable
         foreach (var file in Directory.GetFiles(AppContext.BaseDirectory, "*.dll")
                      .Where(f => Path.GetFileName(f).StartsWith("Tamp.", StringComparison.Ordinal)
                               || Path.GetFileName(f).StartsWith("Microsoft.Extensions.", StringComparison.Ordinal)))
-            File.Copy(file, Path.Combine(bin, Path.GetFileName(file)));
+            File.Copy(InTreePackages.ContainsKey(Path.GetFileNameWithoutExtension(file)) ? ForChildProcesses.File(Path.GetFileNameWithoutExtension(file)) : file,
+                Path.Combine(bin, Path.GetFileName(file)));
         File.WriteAllText(Path.Combine(bin, "Build.runtimeconfig.json"),
             JsonSerializer.Serialize(new
             {

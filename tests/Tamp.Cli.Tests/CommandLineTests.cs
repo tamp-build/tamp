@@ -11,7 +11,7 @@ namespace Tamp.Cli.Tests;
 public sealed class CommandLineTests : IDisposable
 {
     private static readonly TimeSpan Limit = HangWatch.Guard;
-    private static readonly string Tamp = Path.Combine(AppContext.BaseDirectory, "Tamp.Cli.dll");
+    private static readonly string Tamp = ForChildProcesses.File("Tamp.Cli");
 
     private readonly TempDirectory _root = new();
 
@@ -218,7 +218,7 @@ public sealed class CommandLineTests : IDisposable
                 <UseAppHost>false</UseAppHost>
                 <UseSharedCompilation>false</UseSharedCompilation>
               </PropertyGroup>
-              <ItemGroup><Reference Include="{typeof(TampBuild).Assembly.Location}" /></ItemGroup>
+              <ItemGroup><Reference Include="{ForChildProcesses.File("Tamp.Core")}" /></ItemGroup>
             </Project>
             """);
         File.WriteAllText(_root.File("build/Build.cs"), """

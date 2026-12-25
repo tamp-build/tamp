@@ -26,9 +26,12 @@ internal static class ConsoleInterrupt
     /// ended first, or the second <c>tamp</c> had not got that far after <paramref name="limit"/>. True does not mean that the
     /// process will stop: a program may ignore it.
     /// </summary>
-    internal static bool Send(Process process, TimeSpan limit)
+    /// <param name="process">Any process on that console.</param>
+    /// <param name="limit">How long the second <c>tamp</c> may take.</param>
+    /// <param name="tamp">Its assembly, when it is not to be this one (tests).</param>
+    internal static bool Send(Process process, TimeSpan limit, string? tamp = null)
     {
-        var tamp = typeof(ConsoleInterrupt).Assembly.Location;
+        tamp ??= typeof(ConsoleInterrupt).Assembly.Location;
         if (tamp.Length == 0 || ExecutableLocator.Current.ResolveDotnet() is not { } dotnet) return false;
         try
         {
@@ -52,7 +55,7 @@ internal static class ConsoleInterrupt
 
     /// <summary>
     /// Wait for the second <c>tamp</c>. Null when it has ended by itself, and so has an answer. Otherwise it was not needed any
-    /// more or took too long, and this is whether it may have pressed Ctrl+C before it was killed.
+    /// more or took too long, and this is whether it may have pressed Ctrl+C. It is killed, unless it has and the process has ended.
     /// </summary>
     /// <param name="senderEnded">Waits for the end of the second <c>tamp</c>, for a time.</param>
     /// <param name="giveUp">Kills it. Afterwards it does nothing more.</param>
@@ -67,7 +70,11 @@ internal static class ConsoleInterrupt
         {
             var left = limit - time.GetElapsedTime(start);
             if (senderEnded(left < TimeSpan.Zero ? TimeSpan.Zero : left < Look ? left : Look)) return null;
-            if (!processEnded() && time.GetElapsedTime(start) < limit) continue;
+            if (processEnded())
+            {
+                if (pressing()) return true; // its work is done: it ends by itself, and must not be killed while it does
+            }
+            else if (time.GetElapsedTime(start) < limit) continue;
             giveUp();
             return pressing(); // only now: until it was killed it could still get there
         }
