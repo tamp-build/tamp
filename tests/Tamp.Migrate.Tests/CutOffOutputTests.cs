@@ -137,6 +137,38 @@ public sealed class CutOffOutputTests : IDisposable
         Assert.Contains(CutOff, Assert.Single(verify.BuildErrors), StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// MSBuild that can't evaluate the project has not said which targets the repository adds to it (tamp-build/tamp#326).
+    /// The compile went on without them, and its verdict was on another build.
+    /// </summary>
+    [Theory]
+    [InlineData("evaluate", "MSB4019")]
+    [InlineData("preprocess", "MSB4019")]
+    [InlineData("evaluate", null)]
+    [InlineData("preprocess", null)]
+    public void A_Project_That_Does_Not_Evaluate_Is_Not_Verified(string fails, string? error)
+    {
+        var root = Path.Combine(_temp, "repo");
+        Directory.CreateDirectory(Path.Combine(root, "build"));
+        File.WriteAllText(Path.Combine(root, "build", "_build.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\" />");
+        File.WriteAllText(Path.Combine(root, "build", "Build.cs"), "class Build { }\n");
+        var steps = new List<string>();
+        DotnetBuildCompiler.Finished Run(string dotnet, IReadOnlyList<string> arguments, string directory, TimeSpan limit)
+        {
+            var (step, exit, stdout) = Canned(arguments, compiles: true);
+            steps.Add(step);
+            return step != fails ? new(exit, stdout, "", TimedOut: false)
+                : new(1, error is null ? "" : $"{Path.Combine(root, "eng", "after.targets")}(2,3): error {error}: The imported project \"nope.targets\" was not found.\n", "", TimedOut: false);
+        }
+
+        var exit = Program.Run(["nuke", "--root", root, "--dry-run", "--verify"], new DotnetBuildCompiler(Directory.CreateDirectory(Path.Combine(_temp, "scratch")).FullName, Run));
+
+        var verify = VerifyReport.Read(File.ReadAllText(Path.Combine(root, "tamp-migration.json")))!;
+        Assert.Equal((MigrateExitCodes.NotVerified, VerifyStatus.NotCompiled, 0), (exit, verify.Status, verify.Errors));
+        Assert.Equal(fails, steps[^1]); // and nothing was compiled
+        Assert.Contains(error ?? "The evaluation of the build project exited 1", Assert.Single(verify.BuildErrors), StringComparison.Ordinal);
+    }
+
     // What each of the processes leaves behind, and prints.
     private (string Step, int Exit, string Stdout) Canned(IReadOnlyList<string> arguments, bool compiles)
     {

@@ -47,6 +47,8 @@ public sealed class BuildScaffolderTests
           <PropertyGroup>
             <OutputType>Exe</OutputType>
             <TargetFramework>net10.0</TargetFramework>
+            <!-- Run on a newer .NET where .NET 10 is not installed. -->
+            <RollForward>Major</RollForward>
             <RootNamespace></RootNamespace>
             <NoWarn>CS0649;CS0169;CA1050;CA1822;CA2211;IDE1006</NoWarn>
             <IsPackable>false</IsPackable>

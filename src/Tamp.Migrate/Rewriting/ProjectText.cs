@@ -23,7 +23,7 @@ internal static class ProjectText
         var written = Pieces(original[start..end]);
         var before = Pieces(Write(XDocument.Parse(original, LoadOptions.PreserveWhitespace)));
         var after = Pieces(Write(changed));
-        var eol = original.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
+        var eol = TextFile.LineEnd(original);
         // Piece for piece the same document; a document type with a subset is the one thing that isn't, and then it is written as new.
         var kept = written.Count == before.Count ? Kept(before, after) : new int[after.Count].Select(_ => -1).ToArray();
         return original[..start] + string.Concat(after.Select((p, i) => kept[i] >= 0 ? written[kept[i]] : p.ReplaceLineEndings(eol))) + original[end..];
