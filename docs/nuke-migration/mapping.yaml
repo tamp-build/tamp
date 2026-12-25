@@ -68,7 +68,8 @@
 #                                                build's extension methods on its own settings classes.
 #                                                converts_to = a value of the class turned into this type by itself. Its uses
 #                                                are then those that do (`string s = Level.High`, `$"{level}"`), not each mention
-#               secret_use {}                    a use of a `[Secret]` field that was of another type than string
+#               secret_use {}                    a use of a `[Secret]` field: `marker` where it was of another type than string,
+#                                                `marker_at_use` where it was a string, and the use compiles without its value
 #               tool_call  {}                    a call of a value declared as NUKE's delegate `Tool` (`Acme("push")`) that no
 #                                                field_invocation rule is for
 #               package_name {package, names, members}
@@ -1041,7 +1042,7 @@ rules:
     match: { kind: attribute, names: [Secret] }
     rewrite: { kind: handler, name: secret-field }
     marker: "The field is now a Secret: pass it where a Secret is accepted, or call .Reveal() where the plain value is needed (TAMP004)."
-    note: "The marker goes on with where the value comes from: the exact environment variable Tamp reads, NUKE's name for it when that differs, and that it is no longer taken from the command line."
+    note: "The marker goes on with where the value comes from: the exact environment variable Tamp reads, NUKE's name for it when that differs, that it is no longer taken from the command line, and that Tamp doesn't read the value that .nuke/parameters.json or a profile's file has for it, when one has."
     verify: [Tamp.SecretAttribute, Tamp.SecretAttribute.EnvironmentVariable, Tamp.Secret.Reveal]
   - id: injection.secret-use
     category: injection
@@ -1050,7 +1051,8 @@ rules:
     tamp: "Connect(int.Parse(Pin.Reveal()))"
     match: { kind: secret_use }
     marker: "It is a Secret now. Where its value is needed, convert it as the marker on the field says. In text ($\"..\", +, ToString) and where an object is taken it compiles, and gives <Secret:..> in place of the value: leave it so where it is printed or logged."
-    note: "On each use of a [Secret] field that wasn't a string, but for a comparison with null, nameof and Requires(() => Pin). A use that doesn't compile any more is the field's marker's as well."
+    marker_at_use: "A Secret now. This compiles, and gets the Secret (<Secret:..> as text), not its value. Write .Reveal() where the value is needed, and leave it as it is where it is printed or logged."
+    note: "`marker_at_use` is for a field that was a string, on each use that still compiles and no longer gets the value: text, an argument that takes an object, Equals. The rest are compile errors, or take a Secret (SetApiKey). `marker` is on each use of a [Secret] field that wasn't a string, but for a comparison with null, nameof and Requires(() => Pin). A use that doesn't compile any more is the field's marker's as well."
     verify: [Tamp.Secret.Reveal]
   - id: injection.path-executable
     category: injection

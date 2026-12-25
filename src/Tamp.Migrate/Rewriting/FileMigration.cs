@@ -957,7 +957,7 @@ internal sealed partial class FileMigration
     }
 
     // What a secret's marker says about its name. Always something: the switch is gone whatever it was called.
-    private static string SecretNames(MemberDeclarationSyntax? member)
+    private string SecretNames(MemberDeclarationSyntax? member)
     {
         var attributes = member?.AttributeLists.SelectMany(l => l.Attributes).ToList() ?? [];
         var parameter = attributes.FirstOrDefault(x => Syntax.AttributeName(x) == "Parameter");
@@ -973,6 +973,9 @@ internal sealed partial class FileMigration
             text.Append(names is null ? "." : $" (NUKE's --{names.NukeSwitch}).");
             if (names is not null && !explicitly.Set && names.NukeVariable != names.TampVariable)
                 text.Append(System.Globalization.CultureInfo.InvariantCulture, $" NUKE's variable was {names.NukeVariable}: to keep it, write [Secret(..., EnvironmentVariable = \"{names.NukeVariable}\")].");
+            // NUKE's `:secrets` puts it there, encrypted. The name of the file is all that is said of it.
+            if (parameter is not null && names is not null && _build.ParametersFiles.Where(f => f.Names.Contains(names.NukeKey)).Select(f => f.Path).ToList() is { Count: > 0 } files)
+                text.Append(System.Globalization.CultureInfo.InvariantCulture, $" {string.Join(" and ", files)} {(files.Count == 1 ? "has" : "have")} a value for {name}, which Tamp doesn't read: put the secret itself, not the encrypted text, in the variable {variable} or in the OS keychain (service tamp, account {variable}).");
         }
         return text.Length == 0 ? "" : text.Append(" The migration doesn't read CI files or scripts: update what passes this value.").ToString();
     }

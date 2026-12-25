@@ -26,6 +26,9 @@ internal sealed record ParameterNames(string NukeSwitch, string NukeVariable, st
     private static readonly string[] KnownWords =
         ["DotNet", "GitHub", "GitVersion", "MSBuild", "NuGet", "ReSharper", "AppVeyor", "TeamCity", "GitLab", "SignPath", "JetBrains"];
 
+    /// <summary>What it is called in NUKE's <c>.nuke/parameters.json</c>, to the letter.</summary>
+    public string NukeKey { get; private init; } = "";
+
     /// <summary>The names of a member; <paramref name="name"/> is its attribute's <c>Name</c>, null when it has none.</summary>
     public static ParameterNames Of(string member, string? name, string prefix = "")
     {
@@ -35,7 +38,7 @@ internal sealed record ParameterNames(string NukeSwitch, string NukeVariable, st
             nuke,
             nuke.Replace('-', '_').ToUpperInvariant(),
             name ?? ParameterBinder.ToKebabCase(member),
-            ParameterBinder.ToUpperSnakeCase(member));
+            ParameterBinder.ToUpperSnakeCase(member)) { NukeKey = prefix + (name ?? member) };
     }
 
     /// <summary>True when what NUKE documents for the switch, or the matching variable, isn't what Tamp reads.</summary>

@@ -64,23 +64,28 @@ internal sealed partial class FileMigration
     {
         // Also in a migrated build: one the tool left as an int before it knew better. Once it is a Secret nothing here is about it.
         if (Rules("secret_use").FirstOrDefault() is not { } rule) return;
-        var found = new List<(IdentifierNameSyntax Node, string Name)>();
+        var found = new List<(IdentifierNameSyntax Node, string Name, bool Text)>();
         foreach (var id in Root.DescendantNodes(n => !IsWrittenOut(n)).OfType<IdentifierNameSyntax>())
-            if (_build.SecretFields.Contains(id.Identifier.Text) && IsRetyped(id) && !IsNullCheck(id)) found.Add((id, id.Identifier.Text));
+        {
+            if (!_build.SecretFields.Contains(id.Identifier.Text) || IsNullCheck(id) || SecretField(id) is not { } field) continue;
+            // Of a string, only those that nothing else tells about.
+            var text = field.Type.SpecialType == SpecialType.System_String;
+            if (!text || LosesItsValue(Whole(id))) found.Add((id, id.Identifier.Text, text));
+        }
 
-        foreach (var at in found.GroupBy(f => (Anchor(f.Node), f.Name)))
+        foreach (var at in found.GroupBy(f => (Anchor(f.Node), f.Name, f.Text)))
         {
             var assigned = at.Any(f => Whole(f.Node).Parent is AssignmentExpressionSyntax to && to.Left == Whole(f.Node));
-            Mark(at.First().Node, rule.Id, Outcome.Assisted, $"{at.Key.Name}: {rule.Marker}"
+            Mark(at.First().Node, rule.Id, Outcome.Assisted, $"{at.Key.Name}: {(at.Key.Text ? rule.MarkerAtUse : rule.Marker)}"
                 + (assigned ? $" To set it, assign a new {InScope("Secret")}(\"{at.Key.Name}\", text)." : ""));
         }
     }
 
-    // It is a [Secret] field of the build, of another type than string, that this run makes a Secret.
-    private bool IsRetyped(IdentifierNameSyntax id) =>
+    // The [Secret] field of the build that this names, when this run makes it a Secret; else null.
+    private IFieldSymbol? SecretField(IdentifierNameSyntax id) =>
         Typed.GetSymbolInfo(id).Symbol is IFieldSymbol { DeclaringSyntaxReferences: [var declared] } field && !_build.Outside.Contains(declared.SyntaxTree)
-        && field.Type.SpecialType != SpecialType.System_String && !(field.Type is { TypeKind: TypeKind.Error, Name: "Secret" })
-        && field.GetAttributes().Any(a => a.AttributeClass is { TypeKind: TypeKind.Error, Name: "Secret" or "SecretAttribute" });
+        && !(field.Type is { TypeKind: TypeKind.Error, Name: "Secret" })
+        && field.GetAttributes().Any(a => a.AttributeClass is { TypeKind: TypeKind.Error, Name: "Secret" or "SecretAttribute" }) ? field : null;
 
     // `this.Pin` for `Pin`.
     private static ExpressionSyntax Whole(IdentifierNameSyntax id) => id.Parent is MemberAccessExpressionSyntax access && access.Name == id ? access : id;
