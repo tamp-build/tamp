@@ -35,8 +35,11 @@ internal sealed record RuleScope(IReadOnlyCollection<string> Names, bool NamesOn
     /// <summary>The rule is about calls of NUKE's delegate <c>Tool</c>.</summary>
     public bool ToolCalls { get; init; }
 
+    /// <summary>The rule is about a type of the build's whose name is ambiguous with one of Tamp's, and about that error only.</summary>
+    public bool Ambiguous { get; init; }
+
     /// <summary>It claims some errors by what the compiler says, besides those at a name.</summary>
-    public bool ByMessage => Extensions is not null || ConvertsTo is not null || OnSettings is not null || ToolCalls;
+    public bool ByMessage => Ambiguous || Extensions is not null || ConvertsTo is not null || OnSettings is not null || ToolCalls;
 }
 
 /// <summary>
@@ -87,7 +90,7 @@ internal sealed class ErrorAttributor
 
     // Markers about what happens when the build runs (what a parameter is called, the order of a target's bodies).
     // The code under one compiles as it stands, so no compiler error is ever its doing.
-    private static readonly HashSet<string> AboutNoCode = new(StringComparer.Ordinal) { "injection.parameter-name", "injection.parameter-unbound", "target_dsl.executes-order", "target_dsl.produces-outside-root" };
+    private static readonly HashSet<string> AboutNoCode = new(StringComparer.Ordinal) { "injection.parameter-name", "injection.parameter-unbound", "target_dsl.executes-order", "target_dsl.produces-outside-root", "logging.serilog-logger" };
 
     private readonly Dictionary<string, FileModel> _files = new(StringComparer.Ordinal);
     private readonly Dictionary<(string Type, string Member), FlaggedBy> _declarations = [];
@@ -177,6 +180,8 @@ internal sealed class ErrorAttributor
     {
         if (scope.Extensions is not null) return IsAWrappers(e, node, scope);
         var quoted = Quoted.Matches(e.Message).Select(m => m.Groups["name"].Value).ToList();
+        // 'Configuration' is an ambiguous reference between 'Acme.Configuration' and 'Tamp.Configuration'
+        if (scope.Ambiguous) return e.Id == "CS0104" && quoted is [var name, var one, var other] && names.Contains(name) && (one == "Tamp." + name || other == "Tamp." + name);
         if (scope.ConvertsTo is { } text)
         {
             bool IsOne(string type) => type.Split('.')[^1] is var simple && _enumerations.Contains(simple) && names.Contains(simple);
@@ -194,7 +199,7 @@ internal sealed class ErrorAttributor
         if (scope.ToolCalls) return e.Id is "CS1955" or "CS0149" && node.FirstAncestorOrSelf<InvocationExpressionSyntax>() is { } call && node.Span.Start < call.ArgumentList.SpanStart
             && FileModel.Called(call) is { } called && names.Contains(called.Identifier.Text);
         // 'T' does not contain a definition for 'SetProcessWorkingDirectory'
-        return e.Id == "CS1061" && quoted is [var parameter, var missing, ..] && scope.OnSettings!.Contains(missing) && Constraints(node, parameter).Any(c => FileModel.SimpleName(c) is { } name && names.Contains(name));
+        return e.Id == "CS1061" && quoted is [var parameter, var missing, ..] && scope.OnSettings!.Contains(missing) && Constraints(node, parameter).Any(c => FileModel.SimpleName(c) is { } constraint && names.Contains(constraint));
     }
 
     // What the method around a node says of its type parameter: `where T : ToolOptions`.
@@ -396,7 +401,7 @@ internal sealed class ErrorAttributor
                         // `Rg("..")` on a tool that such an attribute injected: as under a marker for NUKE's own.
                         if (scope is { Inherited: not null, ByMessage: false } && anchor is FieldDeclarationSyntax { Declaration: { Type: var type } tools } && SimpleName(type) == "Tool")
                             model.Declarations.AddRange(tools.Variables.Select(v => ((TypePath(anchor.Parent!), v.Identifier.Text), new FlaggedBy(FlaggedVia.Declaration, id, source.Path, line))));
-                        foreach (var span in scope.Inherited is { } inherited ? OwnAttribute(anchor, written, inherited, scope) : Named(anchor, written)) model.Regions.Add(new Region(span, [], id, line));
+                        foreach (var span in scope.Ambiguous ? [] : scope.Inherited is { } inherited ? OwnAttribute(anchor, written, inherited, scope) : Named(anchor, written)) model.Regions.Add(new Region(span, [], id, line));
                         if (!scope.ByMessage) continue;
                         var marked = anchor is ClassDeclarationSyntax cls && written.Contains(cls.Identifier.Text) ? cls : null;
                         if (marked is not null && !marked.Modifiers.Any(SyntaxKind.StaticKeyword)) (scope.ConvertsTo is null ? model.Wrappers : model.Enumerations).Add(marked.Identifier.Text);

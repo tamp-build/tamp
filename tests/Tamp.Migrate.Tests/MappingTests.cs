@@ -48,6 +48,9 @@ public sealed class MappingTests
         ["outside_file"] = [],
         ["own_attribute"] = ["names", "members"],
         ["tool_call"] = [],
+        ["package_name"] = ["names", "members"],
+        ["package_logger"] = ["names"],
+        ["ambiguous_type"] = ["names"],
     };
 
     private static readonly Assembly[] InTree = [typeof(TampBuild).Assembly, typeof(DotNet).Assembly, typeof(ICompile).Assembly, typeof(IDotNetCompile).Assembly];

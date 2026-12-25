@@ -28,6 +28,15 @@ internal enum UsingsFrom
 /// <summary>A file the build project's <c>&lt;Using&gt;</c> items are in. <paramref name="Linked"/>: a link leads out of the build directory to it.</summary>
 internal sealed record UsingsFile(string Path, string Text, UsingsFrom From, bool Linked = false);
 
+/// <summary>What the build project references, itself or through the MSBuild files it takes in.</summary>
+internal sealed record ProjectReferences(IReadOnlySet<string> Packages, bool AnyProject)
+{
+    public static readonly ProjectReferences None = new(new HashSet<string>(), false);
+
+    /// <summary>The package, or one named after it: <c>Serilog.Sinks.File</c> brings Serilog.</summary>
+    public bool Has(string package) => Packages.Any(id => id.Equals(package, StringComparison.OrdinalIgnoreCase) || id.StartsWith(package + ".", StringComparison.OrdinalIgnoreCase));
+}
+
 /// <summary>A file, or an import in one, that could not be read. <paramref name="Malformed"/>: it isn't XML.</summary>
 internal sealed record UnreadFile(string Path, string Why, bool Malformed);
 
@@ -132,10 +141,14 @@ internal sealed class ProjectUsings(MigrationMapping mapping, MigrationOptions o
         return string.Join("/", parts);
     }
 
-    /// <summary>One of the files has a reference to a Serilog package of the build's own.</summary>
-    public static bool ReferencesSerilog(IEnumerable<UsingsFile> files) => files.Select(f => Load(f.Text)?.Root).OfType<XElement>()
-        .SelectMany(r => r.Descendants()).Any(e => e.Name.LocalName is "PackageReference" or "GlobalPackageReference"
-            && (e.Attribute("Include")?.Value ?? "").Split(';').Any(p => p.Trim() is var id && (id.Equals(Serilog, StringComparison.OrdinalIgnoreCase) || id.StartsWith(Serilog + ".", StringComparison.OrdinalIgnoreCase))));
+    /// <summary>What the files reference, whatever the condition on a reference is.</summary>
+    public static ProjectReferences References(IEnumerable<UsingsFile> files)
+    {
+        var items = files.Select(f => Load(f.Text)?.Root).OfType<XElement>().SelectMany(r => r.Descendants())
+            .Select(e => (Kind: e.Name.LocalName, Include: e.Attribute("Include")?.Value ?? "")).Where(e => e.Include.Trim().Length > 0).ToList();
+        return new(items.Where(e => e.Kind is "PackageReference" or "GlobalPackageReference").SelectMany(e => e.Include.Split(';')).Select(id => id.Trim()).ToHashSet(StringComparer.OrdinalIgnoreCase),
+            items.Exists(e => e.Kind == "ProjectReference"));
+    }
 
     public static XDocument? Load(string text) => Load(text, out _);
 
@@ -323,7 +336,7 @@ internal sealed class ProjectUsings(MigrationMapping mapping, MigrationOptions o
         if (isStatic && name == "Nuke.Common.NukeBuild") return ["Tamp"];
         if (IsSerilog(name))
         {
-            markers.Add($"`{name}` was imported for every file of the build here. Serilog came with NUKE's package and doesn't come with Tamp's, so the item is gone; the calls to Log are marked where they are. To keep Serilog, reference its package here and put the item back.");
+            markers.Add($"`{name}` was imported for every file of the build here. Serilog came with NUKE's package and doesn't come with Tamp's, so the item is gone; the calls to Log are marked where they are. To keep Serilog, reference its package here, put the item back, and set Log.Logger in the build's constructor: NUKE set it, Tamp doesn't.");
             return [];
         }
 

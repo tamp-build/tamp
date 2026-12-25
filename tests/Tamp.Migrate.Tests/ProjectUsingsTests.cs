@@ -427,4 +427,90 @@ public sealed class ProjectUsingsTests : IDisposable
         public CompileResult Compile(string project, TimeSpan timeout) => throw new InvalidOperationException("nothing is verified here");
         public BuildStart Start(string root, string projectPath, TimeSpan timeout) => throw new InvalidOperationException("nor started");
     }
+
+    // ------------------------------------------------------------------ Serilog's logger in a build with its own reference (#363)
+
+    private const string SerilogReference = "<PackageReference Include=\"Serilog\" Version=\"4.2.0\" />";
+    private const string ConsoleReference = "<PackageReference Include=\"Serilog.Sinks.Console\" Version=\"6.0.0\" />";
+    private const string SetLogger = "Log.Logger = new LoggerConfiguration().WriteTo.Console().CreateLogger();";
+
+    private static string Logs(string body, string members = "") => "using Serilog;\n\n" + Build.Replace("{ });", "{ " + body + " });", StringComparison.Ordinal).Replace("    Target A", members + "    Target A", StringComparison.Ordinal);
+
+    private static int Markers(Dictionary<string, string> files, string id) => files.Where(f => f.Key.EndsWith(".cs", StringComparison.Ordinal)).Sum(f => f.Value.Split($"// TAMP-MIGRATE({id}): ").Length - 1);
+
+    [Theory]
+    [InlineData("Log.Information(\"x\"); Log.Error(\"y\");")]
+    [InlineData("Log.Write(Serilog.Events.LogEventLevel.Error, \"x\"); Log.ForContext(\"a\", 1).Error(\"y\");")]
+    [InlineData("Serilog.Log.Debug(\"x\");")]
+    [InlineData("Log.Logger = Log.ForContext(\"a\", 1); Log.Information(\"x\");")]
+    public void A_Build_That_Never_Sets_Its_Logger_Has_One_Marker_On_Its_Class(string body)
+    {
+        var (files, report) = Migrate(("build/_build.csproj", Project(Items(SerilogReference))), ("build/Build.cs", Logs(body)), ("build/More.cs", "static class More { static void Go() => Serilog.Log.Information(\"z\"); }\n"));
+
+        Assert.Equal(1, Markers(files, "logging.serilog-logger"));
+        Assert.Equal(1, files["build/Build.cs"].Split("// TAMP-MIGRATE(").Length - 1); // none at a call
+        Assert.Matches(@"TAMP-MIGRATE\(logging\.serilog-logger\): [^\n]*" + System.Text.RegularExpressions.Regex.Escape(SetLogger) + @"[^\n]*Serilog\.Sinks\.Console: reference that too\.\nclass Build ", files["build/Build.cs"]);
+        Assert.Contains(body, files["build/Build.cs"], StringComparison.Ordinal);
+        Assert.Contains(report.Markers, m => m is { File: "build/Build.cs", RuleId: "logging.serilog-logger", Outcome: Outcome.Assisted });
+    }
+
+    [Theory]
+    [InlineData("build/_build.csproj", ConsoleReference)]
+    [InlineData("Directory.Build.props", SerilogReference)]
+    [InlineData("build/_build.csproj", "<PackageReference Include=\"Serilog\" Version=\"4.2.0\" Condition=\"'$(X)' == ''\" />")]
+    [InlineData("build/_build.csproj", "<PackageReference Include=\"Serilog\" />")] // its version is in Directory.Packages.props
+    public void Any_Reference_To_Serilog_Counts_And_A_Sink_That_Is_There_Is_Not_Asked_For(string file, string reference)
+    {
+        var (files, _) = Migrate(("Directory.Build.props", file == "Directory.Build.props" ? Props(reference) : Props()), ("build/_build.csproj", Project(file == "Directory.Build.props" ? "" : Items(reference))), ("build/Build.cs", Logs("Log.Information(\"x\");")));
+
+        Assert.Equal(1, Markers(files, "logging.serilog-logger"));
+        Assert.Equal(0, Markers(files, "logging.serilog"));
+        Assert.Equal(reference != ConsoleReference, files["build/Build.cs"].Contains("reference that too", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("Log.Information(\"x\");", "    public Build() => " + SetLogger + "\n")]
+    [InlineData("if (IsServerBuild) " + SetLogger + " Log.Information(\"x\");", "")] // not evaluated
+    [InlineData("var x = " + "1;", "")]
+    [InlineData("var log = new LoggerConfiguration().CreateLogger(); log.Information(\"x\");", "")]
+    public void A_Build_That_Sets_It_Or_Does_Not_Log_Through_It_Has_No_Marker(string body, string members)
+    {
+        var (files, report) = Migrate(("build/_build.csproj", Project(Items(SerilogReference))), ("build/Build.cs", Logs(body, members)));
+
+        Assert.DoesNotContain(report.Sites, s => s.RuleId.StartsWith("logging.", StringComparison.Ordinal));
+        Assert.Contains(body, files["build/Build.cs"], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Without_The_Reference_The_Names_Are_Marked_And_Not_The_Build()
+    {
+        var (files, _) = Migrate(("Directory.Packages.props", Props("<PackageVersion Include=\"Serilog\" Version=\"4.2.0\" />")), ("build/_build.csproj", Project()), ("build/Build.cs", Logs("Log.CloseAndFlush();")));
+
+        Assert.Equal((1, 0), (Markers(files, "logging.serilog-names"), Markers(files, "logging.serilog-logger")));
+    }
+
+    [Fact]
+    public void The_Marker_Does_Not_Come_Back_When_It_Was_Followed_And_Removed()
+    {
+        var project = ("build/_build.csproj", Project(Items(SerilogReference, ConsoleReference)));
+        var (files, _) = Migrate(project, ("build/Build.cs", Logs("Log.Information(\"x\");")));
+        var done = string.Join("\n", files["build/Build.cs"].Split('\n').Where(l => !l.Contains("TAMP-MIGRATE", StringComparison.Ordinal))).Replace("    Target A", "    public Build() => " + SetLogger + "\n    Target A", StringComparison.Ordinal);
+
+        var (again, report) = Migrate(("build/_build.csproj", files["build/_build.csproj"]), ("build/Build.cs", done));
+
+        Assert.Equal(done, again["build/Build.cs"]);
+        Assert.DoesNotContain(report.Sites, s => s.RuleId.StartsWith("logging.", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("<ProjectReference Include=\"../lib/lib.csproj\" />", true)]
+    [InlineData("<None Include=\"x\" />", false)]
+    public void The_Configuration_Marker_Speaks_Of_A_Referenced_Project_Only_Where_There_Is_One(string item, bool says)
+    {
+        const string Template = "using Nuke.Common.Tooling;\n\npublic class Configuration : Enumeration\n{\n    public static Configuration Debug = new Configuration { Value = nameof(Debug) };\n    public static Configuration Release = new Configuration { Value = nameof(Release) };\n}\n";
+        var (files, _) = Migrate(("build/_build.csproj", Project(Items(item))), ("build/Configuration.cs", Template), ("build/Build.cs", Build.Replace("    Target A", "    [Parameter] readonly Configuration Configuration = Configuration.Debug;\n    Target A", StringComparison.Ordinal)));
+
+        Assert.Equal(1, Markers(files, "boilerplate.configuration-class"));
+        Assert.Equal(says, files["build/Build.cs"].Contains("If Enumeration came from a project that this build references, it was not NUKE's: put your Configuration class back.", StringComparison.Ordinal));
+    }
 }
