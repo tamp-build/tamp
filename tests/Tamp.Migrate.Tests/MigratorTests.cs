@@ -387,6 +387,85 @@ public sealed partial class MigratorTests
         Assert.True(errors.Count == 0, string.Join("\n", errors));
     }
 
+    private const string OwnEnumeration = "public class Enumeration { public string V = \"v\"; }\n";
+    private const string OwnConfiguration = "public class Configuration : Enumeration { public static Configuration Debug = new Configuration(); public static Configuration Release = new Configuration(); }\n";
+    private const string UsesConfiguration = "    [Parameter] readonly Configuration Configuration = Configuration.Debug;\n    Configuration Other { get; set; } = Configuration.Release;\n";
+
+    /// <summary>#363: one with the look of the template's that extends another Enumeration was deleted, and Tamp's took its place without a word.</summary>
+    [Theory]
+    [InlineData("using Nuke.Common.Tooling;\n" + OwnEnumeration + OwnConfiguration, "")]
+    [InlineData("using Nuke.Common.Tooling;\n" + OwnConfiguration, OwnEnumeration)]
+    [InlineData(OwnConfiguration, OwnEnumeration)]
+    [InlineData("using Nuke.Common.Tooling;\nnamespace Acme\n{\n" + OwnEnumeration + OwnConfiguration + "}\n", "global using Acme;\n")]
+    [InlineData("using Nuke.Common.Tooling;\npartial class Build\n{\n" + OwnEnumeration + OwnConfiguration + "}\n", "")]
+    [InlineData("using Enumeration = Acme.Enumeration;\nusing Nuke.Common.Tooling;\n" + OwnConfiguration, "namespace Acme;\n" + OwnEnumeration)]
+    // Of a project that the build references: its source isn't read.
+    [InlineData("using BuildLib;\n" + OwnConfiguration, "")]
+    [InlineData("using Nuke.Common.Tooling;\npublic class Configuration : BuildLib.Enumeration { public static Configuration Debug = new Configuration(); }\n", "")]
+    public void A_Configuration_That_Extends_Another_Enumeration_Is_The_Builds_Own(string configuration, string other)
+    {
+        var build = NukeHeader.Replace("class Build", "partial class Build", StringComparison.Ordinal) + UsesConfiguration + "}\n";
+        var result = new NukeMigrator(Mapping).Migrate([new SourceFile("build/Build.cs", build), new SourceFile("build/C.cs", configuration), new SourceFile("build/E.cs", other)]);
+
+        Assert.Empty(result.Deleted);
+        Assert.Contains(UsesConfiguration, result.Files[0].Text, StringComparison.Ordinal);
+        Assert.Contains(configuration[configuration.IndexOf("public class", StringComparison.Ordinal)..], result.Files[1].Text, StringComparison.Ordinal);
+        Assert.Equal(other, result.Files[2].Text);
+        Assert.DoesNotContain(result.Report.Sites, s => s.RuleId is "boilerplate.configuration-class" or "boilerplate.own-enumeration");
+        Assert.Equal(result.Files, new NukeMigrator(Mapping).Migrate(result.Files).Files);
+    }
+
+    [Fact]
+    public void Beside_The_Templates_Configuration_Another_Of_The_Builds_Own_Stays()
+    {
+        const string own = "namespace Other;\n" + OwnEnumeration + OwnConfiguration + "public class Holder\n{\n    public Configuration C = Configuration.Debug;\n}\n";
+        var result = new NukeMigrator(Mapping).Migrate([
+            new SourceFile("build/Build.cs", NukeHeader + "    [Parameter] readonly Configuration Configuration = Configuration.Debug;\n}\n"),
+            new SourceFile("build/Configuration.cs", TemplateConfiguration), new SourceFile("build/Own.cs", own),
+        ]);
+
+        Assert.Equal(["build/Configuration.cs"], result.Deleted);
+        Assert.Equal(own, result.Files[2].Text);
+        Assert.Single(result.Report.Sites, s => s.File == "build/Configuration.cs" && s.RuleId == "boilerplate.configuration-class"); // not its fields as well
+        Assert.Contains("    // TAMP-MIGRATE(boilerplate.configuration-class): Configuration is now Tamp's built-in enum", result.Files[0].Text, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("using Nuke.Common.Tooling;", "Enumeration", "")]
+    [InlineData("using Nuke.Common.Tooling;", "Enumeration", "namespace Other;\n" + OwnEnumeration)]
+    [InlineData("", "Enumeration", "global using Nuke.Common.Tooling;\n")]
+    [InlineData("", "Nuke.Common.Tooling.Enumeration", OwnEnumeration)]
+    [InlineData("using Enumeration = Nuke.Common.Tooling.Enumeration;", "Enumeration", "")]
+    public void The_Templates_Is_Known_By_NUKEs_Enumeration(string usings, string extended, string other)
+    {
+        var template = TemplateConfiguration.Replace("using Nuke.Common.Tooling;", usings, StringComparison.Ordinal).Replace(" : Enumeration", $" : {extended}", StringComparison.Ordinal);
+        var result = new NukeMigrator(Mapping).Migrate([new SourceFile("build/Build.cs", NukeHeader + "    [Parameter] readonly Configuration Configuration = Configuration.Debug;\n}\n"), new SourceFile("build/Configuration.cs", template), new SourceFile("build/Other.cs", other)]);
+
+        Assert.Contains("build/Configuration.cs", result.Deleted);
+        Assert.Contains("TAMP-MIGRATE(boilerplate.configuration-class): Configuration is now Tamp's built-in enum", result.Files[0].Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void One_In_A_Linked_File_Stays_So_Nothing_Is_Said_Of_Tamps()
+    {
+        const string member = "\n    [Parameter] readonly Configuration Configuration = Configuration.Debug;\n";
+        var result = new NukeMigrator(Mapping) { LinkedOut = path => path == "build/Configuration.cs" }.Migrate([
+            new SourceFile("build/Build.cs", NukeHeader + "    int X;" + member + "}\n"), new SourceFile("build/Configuration.cs", TemplateConfiguration),
+        ]);
+
+        Assert.Equal(TemplateConfiguration, result.Files[1].Text);
+        Assert.Contains("    int X;" + member, result.Files[0].Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void One_Whose_Own_Enumeration_Extends_NUKEs_Is_Marked_And_Kept()
+    {
+        var result = new NukeMigrator(Mapping).Migrate([new SourceFile("build/X.cs", OwnEnumeration.Replace("Enumeration", "Enumeration : Nuke.Common.Tooling.Enumeration", StringComparison.Ordinal) + OwnConfiguration)]);
+
+        Assert.Contains(OwnConfiguration, result.Files[0].Text, StringComparison.Ordinal);
+        Assert.Contains("TAMP-MIGRATE(boilerplate.own-enumeration): Configuration: It extends NUKE's Enumeration", result.Files[0].Text, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData("    public static Configuration Debug = new Configuration { Value = nameof(Debug) };\n    public static Configuration Staging = new Configuration { Value = nameof(Staging) };", "values beyond Debug/Release")]
     [InlineData(null, "It extends NUKE's Enumeration, which Tamp doesn't have")]

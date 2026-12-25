@@ -421,9 +421,6 @@ internal sealed class BuildIndex
     /// <summary>Fields carrying a <c>field_invocation</c> rule's attributes (NUKE <c>Tool</c> delegates).</summary>
     public required HashSet<string> ToolFields { get; init; }
 
-    /// <summary>The build declares the <c>nuke :setup</c> template Configuration, which the migration removes.</summary>
-    public required bool TemplateConfiguration { get; init; }
-
     /// <summary>The attributes the build declares that extend one of NUKE's, and the classes that go with one.</summary>
     public OwnAttributes OwnAttributes { get; private set; } = null!;
 
@@ -563,7 +560,6 @@ internal sealed class BuildIndex
         var toolAttributes = mapping.Rules.Where(r => r.MatchKind == "field_invocation")
             .SelectMany(r => r.Attributes).ToHashSet(StringComparer.Ordinal);
         var fields = new HashSet<string>(StringComparer.Ordinal);
-        var templateConfiguration = false;
         var declared = new HashSet<string>(StringComparer.Ordinal);
         var globalUsings = projectUsings.ToList();
         var identifiers = new HashSet<string>(StringComparer.Ordinal);
@@ -607,8 +603,6 @@ internal sealed class BuildIndex
                 if (p.Parent is TypeDeclarationSyntax owner) withTarget.Add(owner.Identifier.Text);
             }
 
-            templateConfiguration |= !outside.Contains(root.SyntaxTree) && root.DescendantNodes().OfType<ClassDeclarationSyntax>().Any(Syntax.IsTemplateConfiguration);
-
             foreach (var f in root.DescendantNodes().OfType<FieldDeclarationSyntax>())
             {
                 if (!f.AttributeLists.SelectMany(l => l.Attributes).Any(a => toolAttributes.Contains(Syntax.AttributeName(a)))) continue;
@@ -619,7 +613,6 @@ internal sealed class BuildIndex
         var index = new BuildIndex
         {
             ToolFields = fields,
-            TemplateConfiguration = templateConfiguration,
             Components = ComponentIndex.Create(mapping, trees, projectUsings),
             Migrated = !trees.Any(t => !outside.Contains(t) && NamesNuke(t.GetRoot(), mapping)) && trees.Any(t => !outside.Contains(t) && NamesTamp(t.GetRoot(), namespaces)),
             Outside = outside, NukeMajor = nukeMajor,
@@ -794,10 +787,10 @@ internal static class Syntax
         inv.Expression is MemberAccessExpressionSyntax ma ? ma.Expression : null;
 
     /// <summary>
-    /// The <c>nuke :setup</c> template: <c>class Configuration : Enumeration</c> holding only static Debug/Release
-    /// fields and conversion operators.
+    /// Written like the <c>nuke :setup</c> template's: <c>class Configuration : Enumeration</c> holding only static Debug/Release
+    /// fields and conversion operators. Whose Enumeration that is, <see cref="OwnAttributes.IsTemplateConfiguration"/> says.
     /// </summary>
-    public static bool IsTemplateConfiguration(ClassDeclarationSyntax cls) =>
+    public static bool HasTemplateConfigurationsShape(ClassDeclarationSyntax cls) =>
         cls.Identifier.Text == "Configuration"
         && cls.BaseList?.Types.Any(t => t.Type.ToString() is "Enumeration" or "Nuke.Common.Tooling.Enumeration") == true
         && cls.Members.OfType<FieldDeclarationSyntax>().SelectMany(f => f.Declaration.Variables).Any()
