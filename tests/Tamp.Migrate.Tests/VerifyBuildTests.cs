@@ -222,7 +222,7 @@ public sealed class VerifyBuildTests : IDisposable
         var root = linked ? DirectoryLink.Create(Path.Combine(_temp, "link"), real) : real;
         var scratch = Directory.CreateDirectory(Path.Combine(_temp, "scratch")).FullName;
 
-        var exit = Program.Run(["nuke", "--root", root, "--dry-run", "--verify"], new DotnetBuildCompiler(scratch));
+        var exit = Program.Run(["nuke", "--root", root, "--dry-run", "--verify"], new DotnetBuildCompiler(scratch, RunReport.RunToItsEnd));
 
         var verify = VerifyReport.Read(File.ReadAllText(Path.Combine(real, "tamp-migration.json")))!;
         Assert.Contains("Nuke.Components", Assert.Single(verify.BuildErrors), StringComparison.Ordinal);
@@ -243,7 +243,7 @@ public sealed class VerifyBuildTests : IDisposable
         DirectoryLink.Create(Path.Combine(real, "Shared"), elsewhere);
         var scratch = Directory.CreateDirectory(Path.Combine(_temp, "scratch")).FullName;
 
-        var result = new DotnetBuildCompiler(scratch).Compile(Path.Combine(real, "build", "_build.csproj"), TimeSpan.FromMinutes(10));
+        var result = new DotnetBuildCompiler(scratch, RunReport.RunToItsEnd).Compile(Path.Combine(real, "build", "_build.csproj"), TimeSpan.FromMinutes(10));
 
         Assert.False(result.Succeeded);
         Assert.False(Directory.Exists(Path.Combine(real, "build", "bin")));
@@ -283,7 +283,7 @@ public sealed class VerifyBuildTests : IDisposable
             """);
         var scratch = Directory.CreateDirectory(Path.Combine(_temp, "scratch")).FullName;
 
-        var exit = Program.Run(["nuke", "--root", real, "--dry-run", "--verify"], new DotnetBuildCompiler(scratch));
+        var exit = Program.Run(["nuke", "--root", real, "--dry-run", "--verify"], new DotnetBuildCompiler(scratch, RunReport.RunToItsEnd));
 
         Assert.Equal(MigrateExitCodes.NotVerified, exit);
         var json = File.ReadAllText(Path.Combine(real, "tamp-migration.json"));

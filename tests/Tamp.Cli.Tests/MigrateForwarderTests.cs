@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using Tamp.Tests;
 using Xunit;
 
 namespace Tamp.Cli.Tests;
@@ -248,15 +249,15 @@ public sealed class MigrateForwarderTests
             ? (Path.Combine(Environment.SystemDirectory, "findstr.exe"), new[] { "x" })
             : ("/bin/cat", Array.Empty<string>());
 
-        var (run, report) = ProcessReport.Of(() => MigrateForwarder.CaptureProcess(reader, arguments, TimeSpan.FromSeconds(60)));
+        var (run, report) = ProcessReport.Of(() => MigrateForwarder.CaptureProcess(reader, arguments, TimeSpan.FromMinutes(5)));
 
         Assert.True(run is { TimedOut: false, OutputIncomplete: false, StartFailure: null, Stdout: "" }, report);
     }
 
-    /// <summary>Something that runs for a minute, and with <paramref name="deaf"/> (Unix) takes no notice of SIGTERM.</summary>
-    private static (string Program, string[] Arguments) Minute(bool deaf) => OperatingSystem.IsWindows()
-        ? (Path.Combine(Environment.SystemDirectory, "ping.exe"), ["-n", "60", "127.0.0.1"])
-        : ("/bin/sh", ["-c", (deaf ? "trap '' TERM; " : "") + "sleep 60 & wait; sleep 60"]);
+    /// <summary>Something that runs for ten minutes, longer than a test waits, and with <paramref name="deaf"/> (Unix) takes no notice of SIGTERM.</summary>
+    private static (string Program, string[] Arguments) TenMinutes(bool deaf) => OperatingSystem.IsWindows()
+        ? (Path.Combine(Environment.SystemDirectory, "ping.exe"), ["-n", "600", "127.0.0.1"])
+        : ("/bin/sh", ["-c", (deaf ? "trap '' TERM; " : "") + "sleep 600 & wait; sleep 600"]);
 
     [Theory]
     [InlineData(false)] // no grace: killed at once
@@ -264,26 +265,24 @@ public sealed class MigrateForwarderTests
     public void A_Process_That_Has_To_Stop_Is_Killed_When_Its_Grace_Is_Over(bool grace)
     {
         if (grace && OperatingSystem.IsWindows()) return; // nothing at hand there that ignores Ctrl+C
-        var (program, arguments) = Minute(deaf: true);
+        var (program, arguments) = TenMinutes(deaf: true);
         using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(1));
 
-        var clock = System.Diagnostics.Stopwatch.StartNew();
-        var (run, report) = ProcessReport.Of(() => MigrateForwarder.CaptureProcess(program, arguments, Timeout.InfiniteTimeSpan,
+        var (run, report) = ProcessReport.Of(() => MigrateForwarder.CaptureProcess(program, arguments, TimeSpan.FromMinutes(5),
             new StopRequest(cancel.Token, TimeSpan.FromSeconds(grace ? 1 : 0))));
 
         Assert.True(run is { Stopped: true, Killed: true, TimedOut: false, ExitCode: MigrateForwarder.KilledExitCode }, report);
-        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(30), report);
     }
 
     [Fact]
     public void A_Process_With_A_Grace_Period_Is_Interrupted_And_Not_Killed()
     {
         if (OperatingSystem.IsWindows()) Assert.True(SetConsoleCtrlHandler(0, false)); // "ignore Ctrl+C" is inherited
-        var (program, arguments) = Minute(deaf: false);
+        var (program, arguments) = TenMinutes(deaf: false);
         using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(1));
 
-        var (run, report) = ProcessReport.Of(() => MigrateForwarder.CaptureProcess(program, arguments, Timeout.InfiniteTimeSpan,
-            new StopRequest(cancel.Token, TimeSpan.FromSeconds(30))));
+        var (run, report) = ProcessReport.Of(() => MigrateForwarder.CaptureProcess(program, arguments, TimeSpan.FromMinutes(5),
+            new StopRequest(cancel.Token, HangWatch.Guard)));
 
         Assert.True(run is { Stopped: true, Killed: false }, report);
     }

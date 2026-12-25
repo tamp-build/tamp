@@ -39,4 +39,10 @@
     <None Include="..\corpus\migrate\**\*" LinkBase="corpus\migrate" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Compile Include="..\Shared\HangWatch.cs" Link="HangWatch.cs" />
+    <Compile Include="..\Shared\MachineLoad.cs" Link="MachineLoad.cs" />
+    <Compile Include="..\Shared\ProcessSnapshot.cs" Link="ProcessSnapshot.cs" />
+  </ItemGroup>
+
 </Project>

@@ -11,8 +11,10 @@ internal sealed class ChildRun
 {
     private static readonly TimeSpan Limit = TimeSpan.FromMinutes(5);
 
-    private ChildRun(int? exitCode, string stdout, string stderr, TimeSpan elapsed) =>
-        (ExitCode, Stdout, Stderr, Elapsed) = (exitCode, stdout, stderr, elapsed);
+    private readonly string? _hang;
+
+    private ChildRun(int? exitCode, string stdout, string stderr, TimeSpan elapsed, string? hang) =>
+        (ExitCode, Stdout, Stderr, Elapsed, _hang) = (exitCode, stdout, stderr, elapsed, hang);
 
     /// <summary>Null if it had not ended after five minutes and was killed.</summary>
     public int? ExitCode { get; }
@@ -31,7 +33,7 @@ internal sealed class ChildRun
         {Stdout}
         --- stderr
         {Stderr}
-        ---
+        {_hang ?? "---"}
         """;
 
     public static ChildRun Of(CommandPlan plan) => Of(plan.Executable, plan.Arguments, plan.WorkingDirectory, plan.Environment);
@@ -50,14 +52,15 @@ internal sealed class ChildRun
         start.Environment["UseSharedCompilation"] = "false";
         foreach (var (name, value) in environment ?? new Dictionary<string, string>()) start.Environment[name] = value;
 
-        var clock = Stopwatch.StartNew();
+        var watch = new HangWatch();
         using var process = Process.Start(start)!;
         var (stdout, stderr) = (new StringBuilder(), new StringBuilder());
         var readers = new[] { Read(process.StandardOutput, stdout), Read(process.StandardError, stderr) };
         var ended = process.WaitForExit(Limit);
+        var hang = ended ? null : watch.Report(process.Id);
         if (!ended) process.Kill(entireProcessTree: true);
         foreach (var reader in readers) reader.Join(TimeSpan.FromSeconds(30));
-        return new ChildRun(ended ? process.ExitCode : null, Text(stdout), Text(stderr), clock.Elapsed);
+        return new ChildRun(ended ? process.ExitCode : null, Text(stdout), Text(stderr), watch.Elapsed, hang);
     }
 
     private static Thread Read(StreamReader from, StringBuilder to)

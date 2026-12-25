@@ -10,7 +10,7 @@ namespace Tamp.Cli.Tests;
 /// <summary>The real <c>tamp</c> command in a process of its own: what it prints, and to which stream (#238, #239, #242).</summary>
 public sealed class CommandLineTests : IDisposable
 {
-    private static readonly TimeSpan Limit = TimeSpan.FromMinutes(3);
+    private static readonly TimeSpan Limit = HangWatch.Guard;
     private static readonly string Tamp = Path.Combine(AppContext.BaseDirectory, "Tamp.Cli.dll");
 
     private readonly TempDirectory _root = new();
@@ -268,18 +268,18 @@ public sealed class CommandLineTests : IDisposable
         start.Environment["NUGET_PACKAGES"] = _root.File("packages");
         if (fakeDotnet) start.Environment["PATH"] = _root.File("bin") + Path.PathSeparator + start.Environment["PATH"];
 
-        var clock = Stopwatch.StartNew();
+        var watch = new HangWatch();
         using var process = Process.Start(start)!;
         process.StandardInput.Close();
         var output = new ProcessOutput(process.StandardOutput, process.StandardError);
-        string Report(int? exitCode) => ProcessReport.Of(exitCode, output.Stdout, output.Stderr, clock.Elapsed);
+        string Report(int? exitCode) => ProcessReport.Of(exitCode, output.Stdout, output.Stderr, watch.Elapsed);
         if (!process.WaitForExit(Limit))
         {
-            var report = Report(null);
+            var report = $"{Report(null)}{Environment.NewLine}{watch.Report(process.Id)}";
             process.Kill(entireProcessTree: true);
             Assert.Fail($"It did not end: {report}");
         }
-        Assert.True(output.WaitForEnd(Limit), $"It ended and its output did not: {Report(process.ExitCode)}");
+        if (!output.WaitForEnd(Limit)) Assert.Fail($"It ended and its output did not: {Report(process.ExitCode)}{Environment.NewLine}{watch.Report(process.Id)}");
         return new Ended(process.ExitCode, output.Stdout, output.Stderr, Report(process.ExitCode));
     }
 }

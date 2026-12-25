@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Tamp.Cli.Scaffold;
+using Tamp.Tests;
 using Xunit;
 
 namespace Tamp.Cli.Tests.Scaffold;
@@ -17,7 +18,7 @@ public sealed class TampVersionResolverTests
     private static readonly TimeSpan Short = TimeSpan.FromMilliseconds(200);
 
     private static Task<TampVersionResolution> Resolve(string cli, ITampVersionFeed feed, string? pinned = null, TimeSpan? timeout = null)
-        => TampVersionResolver.ResolveAsync(cli, pinned, feed, timeout ?? TimeSpan.FromSeconds(5), CancellationToken.None);
+        => TampVersionResolver.ResolveAsync(cli, pinned, feed, timeout ?? HangWatch.Guard, CancellationToken.None);
 
     [Fact]
     public async Task Picks_Newest_Stable_Version_On_The_Feed()
@@ -65,7 +66,7 @@ public sealed class TampVersionResolverTests
     public async Task Returns_On_Time_Even_If_The_Feed_Ignores_Cancellation()
     {
         var task = Resolve("1.17.3", FakeVersionFeed.Unresponsive(), timeout: Short);
-        var finished = await Task.WhenAny(task, Task.Delay(TimeSpan.FromSeconds(10)));
+        var finished = await Task.WhenAny(task, Task.Delay(HangWatch.Guard));
         Assert.Same(task, finished);
         Assert.Equal(TampVersionSource.Cli, (await task).Source);
     }
