@@ -591,7 +591,7 @@ public abstract partial class TampBuild
             if (mode == ExecutionMode.Plan && format == OutputFormat.Json)
             {
                 var planOrder = graph.ComputeExecutionOrder(targetNames.ToArray());
-                PrintPlanJson(targetNames, planOrder, runOnly);
+                PrintPlanJson(targetNames, planOrder, runOnly, skipTargets, skipDeps);
                 return 0;
             }
 

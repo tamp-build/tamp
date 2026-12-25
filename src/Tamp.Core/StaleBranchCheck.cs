@@ -53,8 +53,18 @@ internal sealed record GitCommandResult(int ExitCode, string StdOut, string StdE
 internal sealed class ProcessGitRunner : IGitRunner
 {
     private readonly ExecutableLocator _locator;
+    private readonly TimeSpan _afterExit;
 
-    public ProcessGitRunner(ExecutableLocator? locator = null) => _locator = locator ?? ExecutableLocator.Current;
+    /// <param name="locator">Finds git; the one of this process unless a test replaces it.</param>
+    /// <param name="afterExit">
+    /// How long to go on reading once git has ended, 5 seconds by default. What it wrote is in the pipes by then, so
+    /// this only has to cover reading it.
+    /// </param>
+    public ProcessGitRunner(ExecutableLocator? locator = null, TimeSpan? afterExit = null)
+    {
+        _locator = locator ?? ExecutableLocator.Current;
+        _afterExit = afterExit ?? TimeSpan.FromSeconds(5);
+    }
 
     public GitCommandResult Run(AbsolutePath repoRoot, IReadOnlyList<string> args, TimeSpan timeout)
     {
@@ -73,25 +83,65 @@ internal sealed class ProcessGitRunner : IGitRunner
         foreach (var a in args) psi.ArgumentList.Add(a);
 
         using var proc = new Process { StartInfo = psi };
-        var stdOut = new StringBuilder();
-        var stdErr = new StringBuilder();
-        proc.OutputDataReceived += (_, e) => { if (e.Data is not null) lock (stdOut) stdOut.AppendLine(e.Data); };
-        proc.ErrorDataReceived += (_, e) => { if (e.Data is not null) lock (stdErr) stdErr.AppendLine(e.Data); };
-
         try { proc.Start(); }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or FileNotFoundException)
         {
             throw new InvalidOperationException("git not found on PATH. Install git and re-run.", ex);
         }
-        proc.BeginOutputReadLine();
-        proc.BeginErrorReadLine();
+        var stdOut = new StreamText(proc.StandardOutput, "stdout");
+        var stdErr = new StreamText(proc.StandardError, "stderr");
 
         if (!proc.WaitForExit((int)timeout.TotalMilliseconds))
         {
             try { proc.Kill(entireProcessTree: true); } catch { /* best effort */ }
-            return new GitCommandResult(-1, stdOut.ToString(), "git command timed out");
+            return new GitCommandResult(-1, stdOut.Text, "git command timed out");
         }
-        return new GitCommandResult(proc.ExitCode, stdOut.ToString(), stdErr.ToString());
+
+        // git has ended, but what it wrote may not have been read yet (#247). Not WaitForExit() without a limit: that
+        // waits for everyone who holds the pipes, and an ssh connection git leaves open for the next command
+        // (ControlPersist) holds one for as long as it lives.
+        var clock = Stopwatch.StartNew();
+        stdOut.WaitForEnd(_afterExit);
+        var left = _afterExit - clock.Elapsed;
+        stdErr.WaitForEnd(left > TimeSpan.Zero ? left : TimeSpan.Zero);
+        return new GitCommandResult(proc.ExitCode, stdOut.Text, stdErr.Text);
+    }
+
+    /// <summary>
+    /// Reads one stream on a thread of its own. Asynchronous reads are completed by the thread pool, so a busy build
+    /// could delay them past any limit.
+    /// </summary>
+    private sealed class StreamText
+    {
+        private readonly StringBuilder _read = new();
+        private readonly Thread _thread;
+
+        public StreamText(StreamReader from, string name)
+        {
+            // In the background: a stream that never ends must not keep this process.
+            _thread = new Thread(() => Read(from)) { IsBackground = true, Name = $"tamp: reads git's {name}" };
+            _thread.Start();
+        }
+
+        /// <summary>What has been read by now.</summary>
+        public string Text { get { lock (_read) return _read.ToString(); } }
+
+        public void WaitForEnd(TimeSpan limit) => _thread.Join(limit);
+
+        private void Read(StreamReader from)
+        {
+            var buffer = new char[1024];
+            try
+            {
+                using (from)
+                {
+                    int n;
+                    while ((n = from.Read(buffer, 0, buffer.Length)) > 0)
+                        lock (_read) _read.Append(buffer, 0, n);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or ObjectDisposedException or OperationCanceledException or InvalidOperationException) { /* no end was seen: what was read is all there is */ }
+        }
     }
 }
 

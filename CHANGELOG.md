@@ -10,6 +10,25 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
 
 ### Fixed
 
+- **Azure DevOps: `UploadArtifact` publishes an artifact, and long messages arrive whole** ([#247](https://github.com/tamp-build/tamp/issues/247)).
+
+  - `AzureDevOpsHost.UploadArtifact(path)` only attached the file to the log of the task. It now publishes a build artifact named after the file or directory; the new `UploadArtifact(path, artifactName)` lets you choose the name. **If you call it**, new artifacts appear on your runs, and the files are no longer in the log download. In a classic release, Azure Pipelines refuses the command.
+  - `LogWarning` and `LogError` with a message of several lines showed only the first line in the issue. The whole message is now there, and `%0A` or `%5D` as text in it stays as it is.
+
+- **GitHub Actions: `SetVariable` says so when `GITHUB_ENV` is missing** ([#247](https://github.com/tamp-build/tamp/issues/247)). It printed the old `::set-env` command, which the runner refuses and fails the step for. It now throws an exception that names the cause. This can only happen where `GITHUB_ENV` does not arrive, such as in a container that a step starts itself.
+
+- **`AssertNotStale` and `CheckStaleness` no longer fail at random** ([#247](https://github.com/tamp-build/tamp/issues/247)) with "git rev-list returned non-numeric output: ''". The answer of git was sometimes taken before it had been read: on Linux in 7 of 100 calls in a test, and always when the build kept the thread pool busy.
+
+- **`[NuGetPackage]` recovers from a failed install** ([#247](https://github.com/tamp-build/tamp/issues/247)). When `dotnet tool install` failed or was interrupted once, every later run stopped with "Could not locate executable … Set ExecutableName explicitly", until you deleted the directory below `.tamp/temp/nuget-tools`. The install is now tried again, also where such a directory is left from before. Two builds that install the same tool at once no longer disturb each other.
+
+- **`--plan` shows what `--skip` and `--skip-deps` leave out** ([#317](https://github.com/tamp-build/tamp/issues/317)). It listed those targets as if a run would start them. They are now marked `[skipped]` with the reason, as in `--dry-run`, and have the `skipped` field in `--plan --format json`.
+
+- **Windows: a secret that another program stored as UTF-8 is read correctly** ([#247](https://github.com/tamp-build/tamp/issues/247)). If it had an even number of characters, the build got Chinese characters instead of the value, and the login failed. Values stored with `cmdkey` were not affected. The one exception: a value in UTF-16 that has no ASCII character, but whose bytes all happen to be printable ASCII, is now read as UTF-8. That takes a value of only a few Chinese, Japanese or Korean characters; put such a value in the environment variable.
+
+- **`[Solution]` reads a `.slnx` with backslashes in project paths on Linux and macOS** ([#247](https://github.com/tamp-build/tamp/issues/247)). `src\Foo\Foo.csproj` became a project named `src\Foo\Foo` with a path that does not exist. `.sln` files were not affected.
+
+- **The help links of the analyzer rules TAMP002 to TAMP007 lead somewhere** ([#247](https://github.com/tamp-build/tamp/issues/247)). The six pages did not exist. They are now in [docs/analyzers](https://github.com/tamp-build/tamp/tree/main/docs/analyzers), and the link of the version you have installed works too.
+
 - **DefectDojo and Dependency-Track now get everything the scanners wrote** ([#252](https://github.com/tamp-build/tamp/issues/252)). `SecurityPush` read each file and sent what `Tamp.Sarif` and `Tamp.Sbom` had a property for. The rest was missing on the server, while the files in `artifacts/security/` had it: rule `help`, fixes, code flows and related locations of findings; supplier, publisher, authors, `cpe`, copyright, external references and `metadata.tools` of an SBOM. `sast.sarif` had lost the same on disk.
 
   - **The CVE and Trivy reports** are sent as they are on disk.

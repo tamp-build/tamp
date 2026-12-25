@@ -135,12 +135,15 @@ public sealed class CiHostTests
     }
 
     [Fact]
-    public void GitHub_SetVariable_Falls_Back_To_Set_Env_Command_When_File_Missing()
+    public void GitHub_SetVariable_Throws_When_GITHUB_ENV_Is_Not_Set()   // #247
     {
         var sw = new StringWriter();
         var gh = new GitHubActionsHost(Env(), sw);
-        gh.SetVariable("X", "y");
-        Assert.Contains("::set-env name=X::y", sw.ToString());
+        var ex = Assert.Throws<InvalidOperationException>(() => gh.SetVariable("X", "the value"));
+        Assert.Contains("'X'", ex.Message);
+        Assert.Contains("GITHUB_ENV is not set", ex.Message);
+        Assert.DoesNotContain("the value", ex.Message);
+        Assert.Empty(sw.ToString());
     }
 
     [Fact]
@@ -220,6 +223,25 @@ public sealed class CiHostTests
     }
 
     [Fact]
+    public void Ado_LogIssue_Escapes_The_Message()   // #247
+    {
+        const string message = "50% [a;b]\r\nsecond line, %0A as text";
+        var sw = new StringWriter();
+        var ado = new AzureDevOpsHost(Env(), sw);
+        ado.LogError(message);
+        ado.LogWarning(message);
+
+        var lines = sw.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
+        const string escaped = "50%AZP25 [a%3Bb%5D%0D%0Asecond line, %AZP250A as text";
+        Assert.Equal([$"##vso[task.logissue type=error]{escaped}", $"##vso[task.logissue type=warning]{escaped}"], lines);
+        Assert.Equal(message, AsTheAgentReads(escaped));
+    }
+
+    // CommandStringConvertor.Unescape in microsoft/azure-pipelines-agent, with DECODE_PERCENTS at its default.
+    private static string AsTheAgentReads(string value)
+        => value.Replace("%3B", ";").Replace("%0D", "\r").Replace("%0A", "\n").Replace("%5D", "]").Replace("%AZP25", "%");
+
+    [Fact]
     public void Ado_SetVariable_And_SetSecretVariable_Distinguished()
     {
         var sw = new StringWriter();
@@ -240,13 +262,32 @@ public sealed class CiHostTests
         Assert.Contains("##vso[build.updatebuildnumber]custom-1.2.3", sw.ToString());
     }
 
-    [Fact]
-    public void Ado_UploadArtifact_Emits_UploadFile()
+    [Theory]   // #247
+    [InlineData("/tmp/x.zip", "##vso[artifact.upload containerfolder=x.zip;artifactname=x.zip]/tmp/x.zip")]
+    [InlineData(@"C:\out\x.zip", @"##vso[artifact.upload containerfolder=x.zip;artifactname=x.zip]C:\out\x.zip")]
+    [InlineData("/tmp/packages/", "##vso[artifact.upload containerfolder=packages;artifactname=packages]/tmp/packages/")]
+    public void Ado_UploadArtifact_Publishes_An_Artifact_Named_After_The_File(string path, string expected)
     {
         var sw = new StringWriter();
-        var ado = new AzureDevOpsHost(Env(), sw);
-        ado.UploadArtifact("/tmp/x.zip");
-        Assert.Contains("##vso[task.uploadfile]/tmp/x.zip", sw.ToString());
+        new AzureDevOpsHost(Env(), sw).UploadArtifact(path);
+        Assert.Equal(expected, sw.ToString().TrimEnd());
+    }
+
+    [Fact]
+    public void Ado_UploadArtifact_Takes_A_Name_And_Escapes_It()
+    {
+        var sw = new StringWriter();
+        new AzureDevOpsHost(Env(), sw).UploadArtifact("/tmp/a;b/x.zip", "drop [1;2]");
+        Assert.Equal("##vso[artifact.upload containerfolder=drop [1%3B2%5D;artifactname=drop [1%3B2%5D]/tmp/a%3Bb/x.zip", sw.ToString().TrimEnd());
+    }
+
+    [Fact]
+    public void Ado_UploadArtifact_Needs_A_Path_And_A_Name()
+    {
+        var ado = new AzureDevOpsHost(Env(), new StringWriter());
+        Assert.Throws<ArgumentNullException>(() => ado.UploadArtifact(null!));
+        Assert.Throws<ArgumentException>(() => ado.UploadArtifact("/"));
+        Assert.Throws<ArgumentException>(() => ado.UploadArtifact("/tmp/x.zip", " "));
     }
 
     // ---- TeamCity ----

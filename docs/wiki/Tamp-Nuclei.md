@@ -56,7 +56,7 @@ All three end up authenticating the scan, and they are not equally safe:
 - **`AddSecretHeader(name, secret)`** types the value so it joins the runner's redaction table — but it still builds a `-H` argument, so **the value is in the OS process table for the lifetime of the scan**. It is the fallback, not the goal. (It is an instance method rather than a fluent extension because TAMP004 only permits `Secret.Reveal()` inside a wrapper settings class.)
 - **`AddHeader("Name: value")`** takes the string verbatim with no typing and no redaction. A bearer token passed here will be in the process table *and* the logs.
 
-See [Parameter & Secret Injection](Parameter-And-Secret-Injection) and [TAMP001–TAMP006](Tamp-Analyzers).
+See [Parameter & Secret Injection](Parameter-And-Secret-Injection) and [TAMP001–TAMP007](Tamp-Analyzers).
 
 **`AddExcludeSeverity(NucleiSeverity.Info)` is the setting you want in CI.** Informational templates are fingerprints, disclosures and tech detection — high volume, and they will swamp an evidence file.
 

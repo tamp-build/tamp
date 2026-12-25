@@ -1,15 +1,16 @@
-# Tamp Analyzers (TAMP001–TAMP006)
+# Tamp Analyzers (TAMP001–TAMP007)
 
 The `Tamp.Analyzers` Roslyn analyzer family catches common build-script mistakes at **compile time**, before they can silently misbehave at runtime. The analyzers ship **bundled inside `Tamp.Core.nupkg`** at `analyzers/dotnet/cs/` — adopters get them automatically with no separate `PackageReference`.
 
 | ID | Rule | Default severity | Shipped in |
 |---|---|---|---|
 | [TAMP001](#tamp001) | Unobserved `CommandPlan` | Warning | Tamp.Core 1.4.2+ |
-| [TAMP002](#tamp002) | Missing Tamp entry point | Info | Tamp.Core 1.5.0+ |
+| [TAMP002](#tamp002) | `Main` does not run the build | Error | Tamp.Core 1.5.0+ |
 | [TAMP003](#tamp003) | `async` lambda passed to `Executes(Action)` | Warning | Tamp.Core 1.5.0+ |
 | [TAMP004](#tamp004) | `Secret.Reveal()` outside an approved context | Warning | Tamp.Core 1.6.0+ |
 | [TAMP005](#tamp005) | `[FromPath]` field shadowing the tool's static class | Warning | Tamp.Core 1.9.0+ |
 | [TAMP006](#tamp006) | `Target` property shadowing the tool's static class | Warning | Tamp.Core 1.9.0+ |
+| [TAMP007](#tamp007) | `Target` replacing a component's target | Warning | Tamp.Core 1.17.0+ |
 
 ---
 
@@ -39,20 +40,20 @@ Full reference: [docs/analyzers/TAMP001.md](https://github.com/tamp-build/tamp/b
 
 ---
 
-## TAMP002 — Missing Tamp entry point
+## TAMP002 — `Main` does not run the build
 
-**The bug class:** a `Build : TampBuild`-derived class has no `Main` method calling `Execute<Build>(args)`. Compiles fine; produces no runnable build script.
+**The bug class:** a project with a `Build : TampBuild` class has a `Main` that doesn't call `Execute<Build>(args)`. It compiles, starts, and ends without running a target.
 
 ```csharp
 // Triggers TAMP002
 class Build : TampBuild
 {
+    public static int Main(string[] args) => 0;   // ← never calls Execute<Build>(args)
     Target Restore => _ => _.Executes(...);
-    // ← missing `static int Main(string[] args) => Execute<Build>(args);`
 }
 ```
 
-**Fix:** add the entry point.
+**Fix:** dispatch in `Main`.
 
 ```csharp
 class Build : TampBuild
@@ -62,7 +63,9 @@ class Build : TampBuild
 }
 ```
 
-The analyzer uses `RegisterCompilationStartAction` + state collection to inspect the whole compilation and fire once at the end if no entry point matches the expected shape.
+The analyzer uses `RegisterCompilationStartAction` + state collection to inspect the whole compilation and fire once at the end if no entry point matches the expected shape. A project without any `Main` is left to the compiler (CS5001).
+
+Full reference: [docs/analyzers/TAMP002.md](https://github.com/tamp-build/tamp/blob/main/docs/analyzers/TAMP002.md).
 
 ---
 
@@ -171,6 +174,8 @@ The analyzer walks the syntax tree of every `[FromPath]` / `[FromNodeModules]` -
 
 Same root cause as [TAMP006](#tamp006) — different syntactic surface (field vs Target property).
 
+Full reference: [docs/analyzers/TAMP005.md](https://github.com/tamp-build/tamp/blob/main/docs/analyzers/TAMP005.md).
+
 ---
 
 ## TAMP006 — `Target` property shadowing the tool's static class
@@ -195,6 +200,26 @@ Target FrontendCodegen => _ => _
 The analyzer uses the same shadowing-detection helper as TAMP005 — walks the syntax tree, finds `Target`-typed properties whose name matches any `Tamp.<Family>.<Family>` static class accessible in scope, fires at the property declaration.
 
 Both TAMP005 and TAMP006 catch the same underlying mistake (an identifier in the build class shadowing the tool's class name); the analyzers run at compile time so you find out before you've staged a CI run that silently does the wrong thing.
+
+Full reference: [docs/analyzers/TAMP006.md](https://github.com/tamp-build/tamp/blob/main/docs/analyzers/TAMP006.md).
+
+---
+
+## TAMP007 — `Target` replacing a component's target
+
+**The bug class:** the build class declares a `Target` whose name is also a target of a [component](Build-Components) it implements. The class wins, and the component's target never runs, which may not be what the author meant.
+
+```csharp
+// Triggers TAMP007
+class Build : TampBuild, IDotNetPack
+{
+    public Target Pack => _ => _.Executes(() => { /* ... */ });   // ← replaces IPack.Pack
+}
+```
+
+**Fix:** mark it `[OverridesComponent]` if you mean it, or rename it.
+
+Full reference: [docs/analyzers/TAMP007.md](https://github.com/tamp-build/tamp/blob/main/docs/analyzers/TAMP007.md).
 
 ---
 

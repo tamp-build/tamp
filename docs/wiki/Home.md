@@ -36,7 +36,7 @@ This wiki is the developer-facing reference. The [main README](https://github.co
 
 ## Analyzers
 
-- **[Tamp.Analyzers (TAMP001–TAMP006)](Tamp-Analyzers)** — Roslyn analyzers bundled inside `Tamp.Core.nupkg` that catch common build-script mistakes at compile time. TAMP004 (1.6.0+) is what makes `Secret.Reveal()` safe to expose publicly without per-satellite `InternalsVisibleTo` entries. TAMP005 + TAMP006 (1.9.0+) catch `<Tool>` field / property names that shadow the wrapper's static class.
+- **[Tamp.Analyzers (TAMP001–TAMP007)](Tamp-Analyzers)** — Roslyn analyzers bundled inside `Tamp.Core.nupkg` that catch common build-script mistakes at compile time. TAMP004 (1.6.0+) is what makes `Secret.Reveal()` safe to expose publicly without per-satellite `InternalsVisibleTo` entries. TAMP005 + TAMP006 (1.9.0+) catch `<Tool>` field / property names that shadow the wrapper's static class.
 
 ## Tooling primitives
 

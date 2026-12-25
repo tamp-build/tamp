@@ -52,7 +52,7 @@ gh.SetVariable("MY_VAR", "value");    // writes to GITHUB_ENV file (heredoc-safe
 
 Errors and warnings use the workflow-command escape rules (`%` → `%25`, `\n` → `%0A`, `\r` → `%0D`) so multi-line messages render correctly in the Actions UI.
 
-`SetVariable` writes to the `GITHUB_ENV` file when present (modern runners always set it), using a heredoc-style format that handles multi-line values cleanly. Falls back to the legacy `::set-env::` command if `GITHUB_ENV` is unset.
+`SetVariable` writes to the file `GITHUB_ENV` names, using a heredoc-style format that handles multi-line values cleanly. The runner sets `GITHUB_ENV` for every step. Without it `SetVariable` throws; that happens when the step starts a container of its own and does not pass the variable and the file on.
 
 ## GitHub-specific extras
 

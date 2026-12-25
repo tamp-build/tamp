@@ -74,12 +74,52 @@ public sealed class NuGetPackageAttribute : ValueInjectionAttribute
         }
 
         var cache = TampBuild.TemporaryDirectory / "nuget-tools" / $"{PackageId}-{Version ?? "latest"}";
-        if (!cache.DirectoryExists())
-        {
-            cache.EnsureDirectoryExists();
-            InstallTool(cache);
-        }
+        EnsureInstalled(cache, InstallTool);
         return new Tool(LocateExecutable(cache, executableName));
+    }
+
+    /// <summary>
+    /// Install into a directory beside <paramref name="cache"/> and move it into place only when that succeeded, so
+    /// a failed or interrupted install is tried again next time (#247), and a second build never sees half of one.
+    /// </summary>
+    internal static void EnsureInstalled(AbsolutePath cache, Action<AbsolutePath> install)
+    {
+        if (HoldsATool(cache)) return;
+
+        var staging = AbsolutePath.Create($"{cache.Value}.installing-{Guid.NewGuid():N}").EnsureDirectoryExists();
+        try
+        {
+            install(staging);
+            MoveIntoPlace(staging, cache);
+        }
+        finally
+        {
+            try { if (staging.DirectoryExists()) staging.DeleteDirectory(); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* left behind; no later build looks at it */ }
+        }
+    }
+
+    // `dotnet tool install` writes the executable last, directly into the tool path; a directory with nothing but its
+    // subdirectories is what an install that did not finish has left.
+    private static bool HoldsATool(AbsolutePath dir) => dir.DirectoryExists() && dir.EnumerateFiles().Any();
+
+    private static void MoveIntoPlace(AbsolutePath staging, AbsolutePath cache)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            if (HoldsATool(cache)) return;   // another build was faster
+            try
+            {
+                if (cache.DirectoryExists()) cache.DeleteDirectory();
+                Directory.Move(staging.Value, cache.Value);
+                return;
+            }
+            // On Windows a virus scanner may still have the new files open.
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && attempt < 10)
+            {
+                Thread.Sleep(200);
+            }
+        }
     }
 
     private void InstallTool(AbsolutePath cache)
