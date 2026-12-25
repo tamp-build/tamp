@@ -57,10 +57,21 @@ internal sealed class BuildProjectInvoker : IBuildInvoker
             return (NotRun, string.Empty, DotnetNotFound);
         // Every tool that starts the build comes through here, so this is the one place it is checked.
         var built = _run(dotnet, BuildGuard.Arguments(_buildProject), ReadLimit, new StopRequest(cancel));
-        if (built.StartFailure is { } notStarted) return (NotRun, string.Empty, notStarted);
-        if (built.Stopped) return (NotRun, string.Empty, "The request was cancelled, or the server is stopping: compiling the build project was stopped. Nothing was run.");
-        if (built.TimedOut) return (NotRun, string.Empty, $"the build project did not compile within {ReadLimit.TotalMinutes:0} minutes and was stopped. Nothing was run.");
-        if (built.OutputIncomplete) return (NotRun, string.Empty, $"the build project was compiled, but {MigrateRun.IncompleteOutput} Nothing was run.");
+        if (Unfinished(built) is { } unfinished) return (NotRun, string.Empty, unfinished);
+        string? framework = null;
+        if (BuildGuard.HasNoSingleFramework(_buildProject, built.ExitCode, built.Stdout, built.Stderr))
+        {
+            var asked = _run(dotnet, BuildGuard.FrameworksArguments(_buildProject), ReadLimit, new StopRequest(cancel));
+            if (Unfinished(asked) is { } notAsked) return (NotRun, string.Empty, notAsked);
+            var frameworks = BuildGuard.Frameworks(asked.ExitCode, asked.Stdout);
+            if (frameworks.Count > 1) return (NotRun, string.Empty, $"{Path.GetFileName(_buildProject)} was not run: {BuildGuard.Several(frameworks)}.");
+            if (frameworks.Count == 1)
+            {
+                framework = frameworks[0];
+                built = _run(dotnet, BuildGuard.Arguments(_buildProject, framework), ReadLimit, new StopRequest(cancel));
+                if (Unfinished(built) is { } notBuilt) return (NotRun, string.Empty, notBuilt);
+            }
+        }
         if (BuildGuard.Problem(_buildProject, built.ExitCode, built.Stdout, built.Stderr) is { } refused)
             return (NotRun, string.Empty, RestoreDowngradeDiagnostic.TryDescribe(_buildProject, built.Stdout + "\n" + built.Stderr) is { } downgrade
                 ? refused + Environment.NewLine + downgrade : refused); // #119
@@ -69,7 +80,7 @@ internal sealed class BuildProjectInvoker : IBuildInvoker
         var read = args.Contains("--list") || args.Contains("--plan");
         var limit = read ? ReadLimit : Timeout.InfiniteTimeSpan;
         // No launch profile: it can name another program to start.
-        var run = _run(dotnet, ["run", "--no-build", "--no-launch-profile", "--project", _buildProject, "--", .. args], limit,
+        var run = _run(dotnet, ["run", "--no-build", "--no-launch-profile", "--project", _buildProject, .. framework is null ? [] : new[] { "--framework", framework }, "--", .. args], limit,
             new StopRequest(cancel, read ? TimeSpan.Zero : StopGrace)); // nothing to clean up after a list or a plan
         if (run.StartFailure is { } unstarted) return (NotRun, string.Empty, unstarted);
         if (run.TimedOut)
@@ -92,5 +103,11 @@ internal sealed class BuildProjectInvoker : IBuildInvoker
         if (read && run.ExitCode == NotRun)
             return (NotRun, string.Empty, $"the build ended with exit code {run.ExitCode}. {TampMcpTools.Excerpt(run.Stderr)}");
         return (run.ExitCode, run.Stdout, run.Stderr);
+
+        static string? Unfinished(MigrateRun built) =>
+            built.StartFailure is { } notStarted ? notStarted
+            : built.Stopped ? "The request was cancelled, or the server is stopping: compiling the build project was stopped. Nothing was run."
+            : built.TimedOut ? $"the build project did not compile within {ReadLimit.TotalMinutes:0} minutes and was stopped. Nothing was run."
+            : built.OutputIncomplete ? $"the build project was compiled, but {MigrateRun.IncompleteOutput} Nothing was run." : null;
     }
 }

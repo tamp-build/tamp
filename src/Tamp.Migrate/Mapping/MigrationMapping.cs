@@ -53,6 +53,9 @@ public sealed record MappingRule(
     /// <summary><c>match.arguments</c>: an attribute matches only when it sets one of these properties. Empty = any.</summary>
     public IReadOnlyList<string> Arguments { get; init; } = [];
 
+    /// <summary><c>match.members</c>: what a class that extends one of <see cref="Names"/> has from it.</summary>
+    public IReadOnlyList<string> Members { get; init; } = [];
+
     /// <summary><c>match.positional_over</c>: beside <see cref="Arguments"/>, an attribute with more positional arguments than this matches.</summary>
     public int? PositionalOver { get; init; }
 
@@ -146,6 +149,19 @@ public sealed class MigrationMapping
     /// <summary>What to say about some of them, by class or type name.</summary>
     public IReadOnlyDictionary<string, string> NukeNameHints { get; init; } = new Dictionary<string, string>();
 
+    /// <summary>
+    /// Every name of NUKE's the mapping has, and Tamp's own: what a file that is still written for NUKE can name that is gone,
+    /// or that it doesn't import from Tamp. An attribute is there without <c>Attribute</c>, a generic type without its arity.
+    /// </summary>
+    internal IReadOnlySet<string> NamesOfNuke => _namesOfNuke ??= Rules.SelectMany(r => r.Names)
+        .Concat(Tools.SelectMany(t => t.Verbs.Keys.Append(t.NukeClass)))
+        .Concat(Gaps.SelectMany(g => g.NukeClasses))
+        .Concat(NukeNames.Values.SelectMany(n => (string?[])[n.CiHost, .. n.Types, .. n.Attributes, .. n.Classes.Keys, .. n.Classes.Values.SelectMany(m => m)]).OfType<string>())
+        .Concat(typeof(TampBuild).Assembly.GetExportedTypes().Select(t => t.Name.EndsWith("Attribute", StringComparison.Ordinal) ? t.Name[..^"Attribute".Length] : t.Name))
+        .Select(n => n.Split('`')[0]).ToHashSet(StringComparer.Ordinal);
+
+    private HashSet<string>? _namesOfNuke;
+
     internal bool IsNukeNamespace(string name) => NukeNamespaces.Contains(name) || Namespaces.ContainsKey(name) || Tools.Any(t => t.NukeNamespace == name);
 
     /// <summary>The <c>Nuke.Components</c> interfaces and what a migrated build implements instead.</summary>
@@ -236,6 +252,7 @@ public sealed class MigrationMapping
         {
             BuildNames = Strings(match, "build_names"),
             Arguments = Strings(match, "arguments"),
+            Members = Strings(match, "members"),
             PositionalOver = Str(match, "positional_over") is { } over ? int.Parse(over, System.Globalization.CultureInfo.InvariantCulture) : null,
             OnDefinition = Str(match, "on") switch
             {

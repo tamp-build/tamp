@@ -260,7 +260,8 @@ start a build that compiles.
 A NUKE build would ignore Tamp's arguments and run its default target. On a refusal nothing is run and the reason is
 returned: `{"error": "_build.csproj could not be shown to be a Tamp build, so it was not run: …"}` (from `run_target`,
 exit code `-1` with the reason in `stderr`; from `migration_status`, parity `unavailable`). If your `Main` does more than
-`Execute<Build>(args)`, move the rest into the build. A project with several target frameworks is refused too. On Linux
+`Execute<Build>(args)`, move the rest into the build. A project with several target frameworks is refused too;
+a `<TargetFrameworks>` with one entry is run for that one. On Linux
 and macOS so is one that is, or references, a project reached through a symbolic link inside the repository: a restore
 leaves out what such a project references. Of compile errors these tools name the id and the place only;
 `compile_diagnostics` or `dotnet build` shows the messages.

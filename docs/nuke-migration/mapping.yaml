@@ -58,6 +58,9 @@
 #               nuke_name  {}                    a name of `nuke_names`
 #               nuke_tool  {}                    a static member, a call or a settings type of a tool class
 #                                                (`Nuke.Common.Tools.<X>.<X>Tasks`) that `tools` doesn't have
+#               own_attribute {names, members}   a class of the build's own that extends one of these attributes of NUKE's (full
+#                                                names), itself or through others of the build's, and each use of it. members =
+#                                                what such a class has from it
 #               outside_file {}                  a file of the build that a link leads out of the build directory
 #               inactive_code {}                 an #if branch that isn't compiled and has a name the mapping knows
 #             any kind may add `build_names: [Identifier, ...]`: the rule applies only in a build whose files write
@@ -139,6 +142,7 @@ adr: docs/adr/0021-nuke-to-tamp-migration.md
 
 handlers:
   entrypoint-default: "In Main, `Execute<T>(x => x.Target)` becomes `Execute<T>(args)`, with a `string[] args` parameter when Main has none (its own name is used when it has one), and the target gets `.Default()`. What else Main does stays. A call that can't be given the command line (outside Main, in a static local function, `args` already in use, a parameter that Main changes) is marked. So is one that the build's own `Execute<T>` may be meant by; one that it takes for certain is left alone."
+  own-attribute: "An attribute class of the build's own that extends one of NUKE's and changes nothing in it is replaced by NUKE's at each use (`[Feed]` -> `[Parameter(\"The feed\")]`), which the other rules then convert, and removed. Any other is marked, on the class and on each use."
   generated-projects: "`[Solution(GenerateProjects = true)]` loses the argument, under a marker, and so does each read of a generated accessor that is written on the member (`Solution.MyProject`, `this.Solution?.MyProject`)."
   redeclared-target: "`new Target X` in an interface that inherits an X from another gets a marker, unless every build class that implements the interface has an X itself. Tamp finds the two ambiguous and doesn't start."
   usings: "Drop `using Nuke.*`; add `using Tamp;` plus one using per tool family / component namespace the build uses. A Nuke namespace with no mapping is left with a marker. A `global using` is replaced by a `global using`, and a <Using> item of the build project, or of a Directory.Build file in its directory, by an item (one with no mapping is removed there, under a marker). A Directory.Build file above the build directory can serve other projects and is never written: the build project removes its NUKE items for itself, under a marker. An alias of a mapped namespace stays and names Tamp's. A name written in full (`Nuke.Common.X`) gets Tamp's namespace where Tamp has an X, else a marker."
@@ -837,6 +841,32 @@ rules:
     match: { kind: attribute, names: [Parameter, Solution], arguments: [List, Separator, ValueProviderType, ValueProviderMember, SuppressBuildProjectCheck] }
     marker: "Tamp's attribute doesn't have every property set here: [Parameter] has Name and EnvironmentVariable, [Solution] has a path. Remove the others. A parameter is one value: for NUKE's lists (List, Separator, or an array type) take a string and split it; check allowed values (ValueProviderType, ValueProviderMember) in a target."
     verify: [Tamp.ParameterAttribute.Name, Tamp.ParameterAttribute.EnvironmentVariable, Tamp.SolutionAttribute]
+  - id: injection.own-attribute
+    category: injection
+    tier: assisted
+    nuke: "class FeedAttribute : ParameterAttribute { public FeedAttribute() : base(\"The feed\") { } } ... [Feed] readonly string Feed;"
+    tamp: "[Parameter(\"The feed\")] readonly string Feed;"
+    match:
+      kind: own_attribute
+      names: [
+          Nuke.Common.ParameterAttribute, Nuke.Common.SecretAttribute, Nuke.Common.RequiredAttribute, Nuke.Common.OptionalAttribute, Nuke.Common.OnDemandAttribute,
+          Nuke.Common.CI.CIAttribute, Nuke.Common.CI.PartitionAttribute,
+          Nuke.Common.Git.GitRepositoryAttribute,
+          Nuke.Common.IO.DirectoryGlobbingAttribute, Nuke.Common.IO.FileGlobbingAttribute, Nuke.Common.IO.FileSystemGlobbingAttributeBase,
+          Nuke.Common.ProjectModel.SolutionAttribute,
+          Nuke.Common.Tooling.LatestGitHubReleaseAttribute, Nuke.Common.Tooling.LatestMavenVersionAttribute, Nuke.Common.Tooling.LatestMyGetVersionAttribute, Nuke.Common.Tooling.LatestNpmVersionAttribute, Nuke.Common.Tooling.LatestNuGetVersionAttribute, Nuke.Common.Tooling.LocalExecutableAttribute, Nuke.Common.Tooling.LocalPathAttribute, Nuke.Common.Tooling.NpmPackageAttribute, Nuke.Common.Tooling.NuGetPackageAttribute, Nuke.Common.Tooling.PackageExecutableAttribute, Nuke.Common.Tooling.PathExecutableAttribute, Nuke.Common.Tooling.PathVariableAttribute, Nuke.Common.Tooling.ToolInjectionAttributeBase,
+          Nuke.Common.Tools.AzureKeyVault.AzureKeyVaultAttribute, Nuke.Common.Tools.AzureKeyVault.AzureKeyVaultAttributeBase, Nuke.Common.Tools.AzureKeyVault.AzureKeyVaultCertificateAttribute, Nuke.Common.Tools.AzureKeyVault.AzureKeyVaultConfigurationAttribute, Nuke.Common.Tools.AzureKeyVault.AzureKeyVaultKeyAttribute, Nuke.Common.Tools.AzureKeyVault.AzureKeyVaultSecretAttribute,
+          Nuke.Common.Tools.GitVersion.GitVersionAttribute,
+          Nuke.Common.Tools.MinVer.MinVerAttribute,
+          Nuke.Common.Tools.NerdbankGitVersioning.NerdbankGitVersioningAttribute,
+          Nuke.Common.Tools.OctoVersion.OctoVersionAttribute,
+          Nuke.Common.ValueInjection.ValueInjectionAttributeBase,
+        ]
+      members: [Build, Priority, SuppressWarnings, GetValue, GetMemberValue, GetMemberValueOrNull, TryGetValue, Description, Name, List, Separator, ValueProviderType, ValueProviderMember, GetValueSet, GenerateProjects, SuppressBuildProjectCheck, GetRequirement, Version, Framework, Total, UpdateBuildNumber]
+    rewrite: { kind: handler, name: own-attribute }
+    marker: "Extends an attribute of NUKE's, and Tamp has none to extend: [Parameter], [Secret], [Solution], [GitRepository], [NuGetPackage] and [FromPath] are sealed. If one of them is all a member needs, put it there and delete this class. For a value that is computed, extend ValueInjectionAttribute and override GetValue(MemberInfo member, Type memberType). It is given no switch and no environment variable, and has no Build, Name or base.GetValue(): read what it needs yourself."
+    note: "NUKE finds an injected member by the base class of its attribute, and asks the attribute for the name, the description and the value, so a class of the build's own can change each. One that changes nothing (an empty class, or one constructor that only hands literals and its own parameters to the base) is written out where it is used, and the class goes. It stays, marked with its uses, when it has anything else, a comment, or a use that isn't an attribute. A marker starts with the names it is for, and --verify ties to it only the errors that come from the base being gone."
+    verify: [Tamp.ValueInjectionAttribute.GetValue, Tamp.ParameterAttribute, Tamp.SecretAttribute, Tamp.SolutionAttribute, Tamp.GitRepositoryAttribute, Tamp.NuGetPackageAttribute, Tamp.FromPathAttribute]
   - id: injection.solution-generated
     category: injection
     tier: assisted
@@ -862,7 +892,7 @@ rules:
     tamp: "Environment.GetEnvironmentVariable(\"GITHUB_REPOSITORY_OWNER\")"
     match: { kind: member_access, names: [RepositoryOwner, EventPath, RefType, RunAttempt, ServerUrl, StepSummaryFile, JobId, GitHubEvent, PullRequestNumber, PullRequestAction], build_names: [GitHubActions] }
     marker: "Tamp's GitHubActionsHost doesn't have this member. Read the environment variable: RepositoryOwner is GITHUB_REPOSITORY_OWNER, EventPath GITHUB_EVENT_PATH, RefType GITHUB_REF_TYPE, RunAttempt GITHUB_RUN_ATTEMPT, ServerUrl GITHUB_SERVER_URL, StepSummaryFile GITHUB_STEP_SUMMARY (or AppendStepSummary). GitHubEvent, PullRequestNumber and PullRequestAction come from the JSON file at GITHUB_EVENT_PATH; JobId from the GitHub API. If this is not NUKE's GitHubActions, delete the marker."
-    note: "Matched by member name, in a build that names GitHubActions anywhere. A member that the build or .NET declares is left alone."
+    note: "Matched by member name, in a build that names GitHubActions anywhere. A member that the build or .NET declares is left alone, and so is one of a value whose declared type is known to be another package's."
     verify: [Tamp.GitHubActionsHost, Tamp.GitHubActionsHost.AppendStepSummary]
   - id: injection.nuget-package
     category: injection
@@ -932,7 +962,7 @@ rules:
     tamp: "GitRepository.Root / .Branch / .Commit / .RemoteUrl / .IsDetachedHead (nothing else)"
     match: { kind: member_access, names: [Tags, Head, HttpsUrl, SshUrl, Identifier, Endpoint, Protocol, LocalDirectory, RemoteName, RemoteBranch], build_names: [GitRepository] }
     marker: "Tamp's GitRepository has Root, Branch, Commit, RemoteUrl and IsDetachedHead, and this member is not one of them. NUKE's LocalDirectory is Root; Endpoint, Identifier, Protocol, HttpsUrl and SshUrl are parts of RemoteUrl; Head, Tags, RemoteName and RemoteBranch need a git call ([FromPath(\"git\")] Tool). If this is not a GitRepository, delete the marker."
-    note: "Matched by member name, in a build that names GitRepository anywhere. A member that the build or .NET declares is left alone; the `.Tags` or `.Protocol` of a type from a package gets the marker too. A marker that is not needed costs a deleted comment; a miss is a compile error nothing points at."
+    note: "Matched by member name, in a build that names GitRepository anywhere. A member that the build or .NET declares is left alone, and so is the `.Tags` of a value whose declared type is known to be another package's: written with a namespace that isn't NUKE's, or by a name NUKE doesn't have, in a file that imports another package. Where the type isn't written (`var x = client.Get()`) it isn't known, and the marker is there. A marker that is not needed costs a deleted comment; a miss is a compile error nothing points at."
     verify: [Tamp.GitRepository.Root, Tamp.GitRepository.Branch, Tamp.GitRepository.Commit, Tamp.GitRepository.RemoteUrl, Tamp.GitRepository.IsDetachedHead]
   - id: injection.git-repository-branch-tests
     category: injection

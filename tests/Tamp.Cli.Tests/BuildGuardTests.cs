@@ -216,6 +216,42 @@ public sealed class BuildGuardTests : IDisposable
         Assert.False(_build.WasRun);
     }
 
+    /// <summary>#346: a list of one is no choice. It is checked and run for that one.</summary>
+    [Fact]
+    public void A_Project_With_One_Framework_In_TargetFrameworks_Is_Run_For_It()
+    {
+        _build.Compile(TampBuild, ["Tamp.Core"]);
+
+        Assert.Equal((0, "ran", ""), _build.Listing("net10.0").Run(["Pack"]));
+
+        Assert.Equal(["build", "msbuild", "build", "run"], _build.Calls.Select(c => c[0]));
+        Assert.Equal(["-f", "net10.0"], _build.Calls[2].Skip(2).Take(2));
+        Assert.Equal(["--framework", "net10.0", "--", "Pack"], _build.Calls[3].TakeLast(4));
+    }
+
+    [Fact]
+    public void A_Project_With_Several_Is_Not_Run_And_The_Switch_Is_Named()
+    {
+        _build.Compile(TampBuild, ["Tamp.Core"]);
+
+        var (exit, _, stderr) = _build.Listing("net10.0;net11.0").Run(["Pack"]);
+
+        Assert.Equal(BuildProjectInvoker.NotRun, exit);
+        Assert.Contains("several target frameworks (net10.0, net11.0)", stderr, StringComparison.Ordinal);
+        Assert.Contains("--framework net10.0", stderr, StringComparison.Ordinal);
+        Assert.False(_build.WasRun);
+    }
+
+    /// <summary>With the framework named it is held to the same check.</summary>
+    [Fact]
+    public void A_Nuke_Build_With_One_Framework_In_TargetFrameworks_Is_Refused()
+    {
+        _build.Compile("class Build : Nuke.Common.NukeBuild { static int Main() => Execute<Build>(); }", ["Nuke.Common"]);
+
+        Assert.Equal(BuildProjectInvoker.NotRun, _build.Listing("net10.0").Run(["--list"]).ExitCode);
+        Assert.False(_build.WasRun);
+    }
+
     // ------------------------------------------------------------------ every tool
 
     [Fact]
@@ -319,6 +355,19 @@ internal sealed class GuardedBuild : IDisposable
     {
         Calls.Add(arguments);
         return new MigrateRun(1, JsonSerializer.Serialize(new { Properties = _properties }), stderr);
+    });
+
+    /// <summary>The invoker for a project with <c>TargetFrameworks</c>: built without one named, it has no ComputeRunArguments.</summary>
+    public BuildProjectInvoker Listing(string frameworks) => new(Project, (_, arguments, _) =>
+    {
+        Calls.Add(arguments);
+        return arguments[0] switch
+        {
+            "msbuild" => new MigrateRun(0, JsonSerializer.Serialize(new { Properties = new { TargetFrameworks = frameworks, TargetFramework = "" } }), ""),
+            "build" when !arguments.Contains("-f") => new MigrateRun(1, "", $"{Project} : error MSB4057: The target \"ComputeRunArguments\" does not exist in the project.\n"),
+            "build" => new MigrateRun(0, JsonSerializer.Serialize(new { Properties = _properties }), ""),
+            _ => new MigrateRun(0, "ran", ""),
+        };
     });
 
     public BuildProjectInvoker InvokerFor(string project) => Invoker(_properties, null, project);

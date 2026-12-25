@@ -127,7 +127,7 @@ internal sealed partial class FileMigration
             .ToList();
 
         _families = staticFamilies;
-        foreach (var node in Root.DescendantNodes())
+        foreach (var node in Root.DescendantNodes(n => !IsWrittenOut(n)))
         {
             switch (node)
             {
@@ -149,6 +149,7 @@ internal sealed partial class FileMigration
         ExecuteCalls();
         ExecutesOrder();
         AnalyseComponents();
+        ExtendedAttributes();
         UnmappedNames();
         DropSuperseded();
         CommentsOfCutAttributes(); // last: it looks at what the other edits of the member left
@@ -314,7 +315,9 @@ internal sealed partial class FileMigration
 
         // `Name<T>(..)`: a NUKE overload with type arguments (`Before<IRestore>()`). Its own rules first.
         var typeArguments = Syntax.InvokedTypeArguments(inv);
-        if (typeArguments is not null)
+        // Something of another package's: only an extension of NUKE's for any type at all can still be meant (a rule with a namespace).
+        var another = IsAnotherPackages(inv);
+        if (typeArguments is not null && !another)
         {
             var generic = Rules("generic_invocation").Where(r => r.Names.Contains(name)).ToList();
             foreach (var rule in generic)
@@ -325,7 +328,7 @@ internal sealed partial class FileMigration
             if (generic.Count > 0) return;
         }
 
-        if (typeArguments is null && (EdgeTarget(inv, name) || ProducesOutside(inv))) return;
+        if (!another && typeArguments is null && (EdgeTarget(inv, name) || ProducesOutside(inv))) return;
 
         foreach (var rule in Rules("invocation").Where(r => r.Names.Contains(name) && IsNukes(inv, r, name)))
         {
@@ -635,7 +638,10 @@ internal sealed partial class FileMigration
     // `also_tamp`: `Requires(() => X != null)`, `[GitRepository]`), or where this very name is bound to something the
     // build declares (its own `InvokedTargets` parameter, its own `ReportSummary()`): what decides is whether the
     // marker is still there. Taking it off is how a person says it is settled (#282).
-    private bool IsNukes(SyntaxNode node, MappingRule rule, string name) => !IsBoundWithoutNuke(node) && IsNukesByName(node, rule, name);
+    // Nor is it where the receiver is of a type that is known to be another package's (#346). A rule with a namespace is about an
+    // extension for any type (`ForEach`), so there the type says nothing.
+    private bool IsNukes(SyntaxNode node, MappingRule rule, string name) =>
+        !IsBoundWithoutNuke(node) && (rule.Namespace is not null || !IsAnotherPackages(node)) && IsNukesByName(node, rule, name);
 
     // The same for a name, or a call of the build's own, that is looked at for what it holds or does: `Partition.GetCurrent(..)`
     // on a field of the build's, a helper that adds bodies to a target.

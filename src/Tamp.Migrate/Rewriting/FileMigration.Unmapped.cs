@@ -20,7 +20,7 @@ internal sealed partial class FileMigration
     private void UnmappedNames()
     {
         var found = new List<(SimpleNameSyntax Name, string Shown, Unmapped What)>();
-        foreach (var name in Root.DescendantNodes().OfType<SimpleNameSyntax>())
+        foreach (var name in Root.DescendantNodes(n => !IsWrittenOut(n)).OfType<SimpleNameSyntax>())
         {
             if (name.FirstAncestorOrSelf<UsingDirectiveSyntax>() is not null || !IsReference(name)) continue;
             if (name.Parent is AttributeSyntax attribute)
