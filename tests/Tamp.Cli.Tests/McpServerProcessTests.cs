@@ -54,6 +54,35 @@ public sealed class McpServerProcessTests : IDisposable
         Assert.Contains("'Deploy' not found", unknown.GetProperty("stderr").GetString(), StringComparison.Ordinal);
     }
 
+    /// <summary>The server's own files are in this repository, and it is started below the root of the build's (#242).</summary>
+    [Fact]
+    public void The_Log_Is_Found_From_A_Subdirectory()
+    {
+        using var server = _repository.ServeInSubdirectory();
+
+        var (run, _) = server.Ask("run_target", ("target", "Greet"));
+        Assert.True(run.GetProperty("exitCode").GetInt32() == 0, server.Report);
+
+        var (answer, _) = server.Ask("get_log", ("target", "Greet"));
+        Assert.True(answer.TryGetProperty("log", out var log), server.Report);
+        Assert.False(string.IsNullOrWhiteSpace(log.GetString()), server.Report);
+        Assert.Equal(_repository.Read(answer.GetProperty("logPath").GetString()!), log.GetString());
+    }
+
+    [Fact]
+    public void An_Option_Given_As_The_Target_Does_Not_Run_The_Default_Target()
+    {
+        using var server = _repository.Serve();
+
+        foreach (var tool in new[] { "run_target", "plan" })
+        {
+            var (answer, isError) = server.Ask(tool, ("target", "--allow-side-effects"));
+            Assert.True(isError, server.Report);
+            Assert.Contains("'--allow-side-effects'", answer.GetProperty("error").GetString(), StringComparison.Ordinal);
+        }
+        Assert.False(_repository.Left("published"), server.Report);
+    }
+
     // ------------------------------------------------------------------ a build that has to stop
 
     [Fact]

@@ -106,7 +106,12 @@ internal sealed class TampMcpTools
     }
 
     /// <summary>The resolved execution order for a target (DAG slice), without running anything.</summary>
-    public string Plan(string target, CancellationToken cancel = default) => Read($"plan '{target}'", "order", cancel, target, "--plan", "--format", "json");
+    public string Plan(string target, CancellationToken cancel = default) => NotATarget(target)
+        ?? Read($"plan '{target}'", "order", cancel, target, "--plan", "--format", "json");
+
+    // The target goes on the build's command line, where one of these would be an option (#242): an error object for it, else null.
+    private static string? NotATarget(string target) => target.StartsWith('-') || target == "/?"
+        ? Error($"'{target}' is not a target name but would be read as an option. Nothing was run.") : null;
 
     /// <summary>
     /// Run a target under agent enforcement (default-deny side effects unless
@@ -116,6 +121,8 @@ internal sealed class TampMcpTools
     /// </summary>
     public string RunTarget(string target, bool allowSideEffects = false, CancellationToken cancel = default)
     {
+        if (NotATarget(target) is { } refused) return refused;
+
         var eventsFile = Path.Combine(Path.GetTempPath(), $"tamp-mcp-{Guid.NewGuid():N}.ndjson");
         // #23: --capture-logs so get_log can lazily fetch the one failing target's full log
         // from .tamp/logs/<buildId>/<target>.log instead of holding the whole output stream.
@@ -171,8 +178,10 @@ internal sealed class TampMcpTools
 
         var finished = forTarget.LastOrDefault(e => e.Type == BuildEventTypes.TargetFinished)?.Payload as TargetFinishedPayload;
 
-        // #23: prefer the full captured log file when present.
-        if (finished?.LogPath is { } rel && ResolveWorktreePath(rel) is { } full && File.Exists(full))
+        // #23: prefer the full captured log file when present. Its path is relative to the build's own root, which the build
+        // reports: TampBuild.RootDirectory is, in this process, the root of wherever the tool is installed (#242).
+        var root = _lastRunEvents.Select(e => e.Payload).OfType<BuildStartedPayload>().FirstOrDefault()?.Worktree;
+        if (finished?.LogPath is { } rel && root is not null && Path.Combine(root, rel) is var full && File.Exists(full))
         {
             try
             {
@@ -194,15 +203,6 @@ internal sealed class TampMcpTools
             logPath = finished?.LogPath,
             note = "no captured log file (run without --capture-logs, or it was unavailable); showing the last run's event tail.",
         }, Json);
-    }
-
-    /// <summary>Resolve a worktree-relative log path against the build root (best-effort; falls back to the current directory).</summary>
-    private static string? ResolveWorktreePath(string relative)
-    {
-        try { return Path.Combine(TampBuild.RootDirectory.Value, relative); }
-        catch { }
-        try { return Path.Combine(Directory.GetCurrentDirectory(), relative); }
-        catch { return null; }
     }
 
     private static IReadOnlyList<BuildEvent> ReadEvents(string path)

@@ -25,6 +25,11 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
 
 - **The recipe for the Roslyn security scan also scanned test projects** ([#255](https://github.com/tamp-build/tamp/issues/255)). `ErrorLog` was set in `Directory.Build.props`, where MSBuild does not know yet that a project is a test project. **If you copied it from Tamp's repository**, move the `PropertyGroup` with `ErrorLog` to `Directory.Build.targets`. Findings in test projects then disappear from the SAST report, and DefectDojo closes them.
 
+- **`tamp mcp`: `get_log` finds the captured log, and a target that starts with `-` is refused** ([#242](https://github.com/tamp-build/tamp/issues/242)).
+
+  - `get_log` looked for the log below the directory where the `tamp` tool is installed, or else below the current directory. When the server was started in a subdirectory of the repository, it answered that there was no captured log although the file was there. It now looks below the root that the build reports.
+  - A `target` value that starts with `-` was taken for an option. `run_target` with the target `--allow-side-effects` ran the default target with side effects allowed, although `allowSideEffects` was false. `run_target` and `plan` now refuse such a value, and `/?`, with an error that names it, and start nothing. If you passed options this way, that no longer works; to permit side effects, set `allowSideEffects`.
+
 - **`DotNetCoverage.Collect` passes the inner command its arguments unchanged** ([#258](https://github.com/tamp-build/tamp/issues/258), [#263](https://github.com/tamp-build/tamp/issues/263)). `dotnet-coverage` took every inner argument that is also an option of its own. `Collect(tool, DotNet.Test(s => s.SetSettings("x.runsettings")))` ran the tests without the runsettings file and used it as coverage settings; an inner `--output` became the coverage file, or stopped the run when both were set; `--nologo` and a second `--` disappeared. The inner command now follows a `--`.
 
   - **Quotes and trailing backslashes arrive too.** `SetProperty("NoWarn", "A;B")` inside `Collect` failed with `MSB1006`, and `SetResultsDirectory(@"C:\out\")` ran into the next argument. In logs and `--dry-run` you see these with extra backslashes, as `dotnet-coverage` needs them.
