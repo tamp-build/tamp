@@ -134,6 +134,72 @@ public sealed class SolutionTests : IDisposable
         Assert.EndsWith("Foo.sln", located.Value);
     }
 
+    // ---- the same choice on every machine (#385) ----
+
+    /// <summary>However the file system lists them. The first expected is what Windows loads.</summary>
+    [Theory]
+    [InlineData("App.sln", "Zeta.sln", "Mid.sln", "App.sln")]
+    [InlineData("A.sln", "b.sln", "C.sln", "A.sln")]
+    [InlineData("b.sln", "C.sln", "b.sln")]                        // letter case is not looked at
+    [InlineData("Main2.sln", "Main_2.sln", "Main2.sln")]
+    [InlineData("MainX.sln", "Main_.sln", "MainX.sln")]            // `_` is after the capitals, as Windows compares, and not between the cases
+    [InlineData("mainx.sln", "Main_.sln", "mainx.sln")]
+    [InlineData("App-Old.sln", "App.Tests.sln", "App.sln", "App-Old.sln")]
+    [InlineData("App.sln", "App.Tests.sln", "App.sln")]
+    [InlineData("Z.slnx", "A.sln", "Z.slnx")]                      // .slnx before .sln
+    [InlineData("B.slnx", "Z.slnx", "A.sln", "B.slnx")]
+    public void Of_Several_In_The_Root_The_First_By_Name_Is_Taken_However_They_Are_Listed(string expected, params string[] files)
+    {
+        foreach (var file in files) Write(file, "");
+
+        foreach (var listed in Orders)
+            Assert.Equal(expected, Path.GetFileName(new SolutionAttribute().LocateSolutionFor(ScratchRoot(), listed).Value));
+        // And with the order this file system has them in.
+        Assert.Equal(expected, Path.GetFileName(new SolutionAttribute().LocateSolutionFor(ScratchRoot()).Value));
+    }
+
+    /// <summary>What was loaded on Windows until now: the first the directory lists. If NTFS and the comparison part, this says so.</summary>
+    [Fact]
+    public void On_Windows_The_Choice_Is_The_First_The_Directory_Lists()
+    {
+        if (!OperatingSystem.IsWindows() || new DriveInfo(Path.GetPathRoot(_scratch)!).DriveFormat != "NTFS") return;
+        const string Characters = "abcXYZ019._- +()[]~!@#$%&',;=`äÖßéñ";
+        var random = new Random(385);
+        for (var i = 0; i < 400; i++)
+            Write(new string([.. Enumerable.Range(0, random.Next(1, 5)).Select(_ => Characters[random.Next(Characters.Length)])]) + "x.sln", "");
+        var files = Directory.GetFiles(_scratch).Select(f => Path.GetFileName(f)).ToArray();
+
+        // The first of all, the first without the first ten, and so on.
+        for (var i = 0; i < files.Length; i += 10)
+        {
+            var from = i;
+            var chosen = new SolutionAttribute().LocateSolutionFor(ScratchRoot(), l => l.Where(f => Array.IndexOf(files, Path.GetFileName(f)) >= from).Reverse());
+            Assert.Equal(files[i], Path.GetFileName(chosen.Value));
+        }
+    }
+
+    /// <summary>The walk, the last directory first, is the one there was on Windows; only the ten first are named.</summary>
+    [Fact]
+    public void The_Solutions_Below_The_Root_Are_Named_In_One_Order_However_They_Are_Listed()
+    {
+        foreach (var file in new[] { "src/b.sln", "src/A.sln", "src/C.slnx", "Other/Z.sln", "src/deep/D.sln", "lib/L.sln" }) Write(file, "");
+
+        foreach (var listed in Orders)
+        {
+            string[] expected = ["src/A.sln", "src/b.sln", "src/C.slnx", "src/deep/D.sln", "Other/Z.sln", "lib/L.sln"];
+            Assert.Equal(expected, SolutionAttribute.FindInSubtree(ScratchRoot(), listed).Select(p => Path.GetRelativePath(_scratch, p.Value).Replace('\\', '/')));
+            var message = Assert.Throws<InvalidOperationException>(() => new SolutionAttribute().LocateSolutionFor(ScratchRoot(), listed)).Message;
+            Assert.Contains(string.Join("\n  ", expected.Select(e => Path.Combine(_scratch, e.Replace('/', Path.DirectorySeparatorChar)))), message, StringComparison.Ordinal);
+        }
+    }
+
+    private static readonly Func<IEnumerable<string>, IEnumerable<string>>[] Orders =
+    [
+        entries => entries.Order(StringComparer.Ordinal),
+        entries => entries.OrderDescending(StringComparer.Ordinal),
+        entries => entries.OrderBy(e => e.Length).ThenByDescending(e => e, StringComparer.Ordinal),
+    ];
+
     // ---- .slnx ----
 
     [Fact]

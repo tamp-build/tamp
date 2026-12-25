@@ -147,7 +147,7 @@ public sealed record SolutionFolder(string Name);
 /// <para>Path resolution, in order:</para>
 /// <list type="number">
 ///   <item>Positional ctor arg or <see cref="Path"/> property (relative to <see cref="TampBuild.RootDirectory"/>) — wins when set.</item>
-///   <item>First <c>.slnx</c> or <c>.sln</c> directly in <see cref="TampBuild.RootDirectory"/>.</item>
+///   <item>First <c>.slnx</c>, else first <c>.sln</c>, directly in <see cref="TampBuild.RootDirectory"/>, by file name (letter case ignored).</item>
 ///   <item>If exactly one <c>.slnx</c>/<c>.sln</c> exists anywhere in the subtree — common monorepo shape (e.g. <c>src/dotnet/Foo.slnx</c>).</item>
 /// </list>
 /// <para>
@@ -185,7 +185,16 @@ public sealed class SolutionAttribute : ValueInjectionAttribute
 
     private AbsolutePath LocateSolution() => LocateSolutionFor(TampBuild.RootDirectory);
 
-    internal AbsolutePath LocateSolutionFor(AbsolutePath root)
+    // The order Windows (NTFS) lists a directory in, and the same on a file system that has none (#385). OrdinalIgnoreCase, and
+    // not Ordinal: that would change what ordinary names load on Windows (`C.sln` before `b.sln`). This gives NTFS's order for all
+    // but a few letters whose upper case .NET and NTFS disagree on, such as `µ`. Names that differ in letter case only are two
+    // files on Linux, so the case decides between them.
+    private static readonly Comparer<string> ByName = Comparer<string>.Create((a, b) =>
+        StringComparer.OrdinalIgnoreCase.Compare(a, b) is var order and not 0 ? order : string.CompareOrdinal(a, b));
+
+    /// <param name="root">The root directory.</param>
+    /// <param name="listed">For tests: the order in which the file system lists the entries of a directory.</param>
+    internal AbsolutePath LocateSolutionFor(AbsolutePath root, Func<IEnumerable<string>, IEnumerable<string>>? listed = null)
     {
         if (!string.IsNullOrEmpty(Path))
         {
@@ -197,18 +206,16 @@ public sealed class SolutionAttribute : ValueInjectionAttribute
         }
 
         // 1. Solution(s) directly in root wins (the current monorepo-root convention).
-        var topLevel = root.GlobFiles("*.slnx")
-            .Concat(root.GlobFiles("*.sln"))
-            .ToList();
-        if (topLevel.Count == 1) return topLevel[0];
-        if (topLevel.Count > 1) return topLevel[0]; // preserve historical "first one wins" behavior
+        // Of several, the first one: *.slnx before *.sln, each by name.
+        foreach (var pattern in new[] { "*.slnx", "*.sln" })
+            if (InOrder(root.GlobFiles(pattern).Select(p => p.Value), listed) is [var first, ..]) return AbsolutePath.Create(first);
 
         // 2. Single solution somewhere in the subtree → use it (the nested-solution monorepo shape).
-        var subtree = FindInSubtree(root).Take(2).ToList();
+        var subtree = FindInSubtree(root, listed).Take(2).ToList();
         if (subtree.Count == 1) return subtree[0];
         if (subtree.Count > 1)
         {
-            var all = FindInSubtree(root).Take(10).ToList();
+            var all = FindInSubtree(root, listed).Take(10).ToList();
             var list = string.Join("\n  ", all.Select(p => p.Value));
             throw new InvalidOperationException(
                 $"[Solution] found multiple solution files in the subtree under {root}:\n  {list}\n" +
@@ -220,20 +227,26 @@ public sealed class SolutionAttribute : ValueInjectionAttribute
             "Set Path explicitly — `[Solution(\"path/to/Foo.slnx\")]` — or place a solution file at the root.");
     }
 
-    /// <summary>The solutions below <paramref name="root"/>, not in it. <c>tamp init</c> uses it too (#273).</summary>
-    internal static IEnumerable<AbsolutePath> FindInSubtree(AbsolutePath root)
+    private static List<string> InOrder(IEnumerable<string> entries, Func<IEnumerable<string>, IEnumerable<string>>? listed) =>
+        [.. (listed is null ? entries : listed(entries)).Order(ByName)];
+
+    /// <summary>
+    /// The solutions below <paramref name="root"/>, not in it, in the same order on every machine: whoever takes the first few
+    /// gets the same ones. <c>tamp init</c> uses it too (#273).
+    /// </summary>
+    internal static IEnumerable<AbsolutePath> FindInSubtree(AbsolutePath root, Func<IEnumerable<string>, IEnumerable<string>>? listed = null)
     {
         var stack = new Stack<string>();
         stack.Push(root.Value);
         while (stack.Count > 0)
         {
             var dir = stack.Pop();
-            IEnumerable<string> files;
-            IEnumerable<string> subDirs;
+            List<string> files;
+            List<string> subDirs;
             try
             {
-                files = Directory.EnumerateFiles(dir, "*.*", SearchOption.TopDirectoryOnly);
-                subDirs = Directory.EnumerateDirectories(dir, "*", SearchOption.TopDirectoryOnly);
+                files = InOrder(Directory.EnumerateFiles(dir, "*.*", SearchOption.TopDirectoryOnly), listed);
+                subDirs = InOrder(Directory.EnumerateDirectories(dir, "*", SearchOption.TopDirectoryOnly), listed);
             }
             catch (UnauthorizedAccessException) { continue; }
 
