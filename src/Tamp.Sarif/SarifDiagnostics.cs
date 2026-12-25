@@ -31,19 +31,20 @@ public static class SarifDiagnostics
         foreach (var run in log.Runs)
         {
             if (run.Results is null) continue;
+            var uris = new SarifArtifactUris(run);
             foreach (var result in run.Results)
             {
                 if (result.IsSuppressed) continue;
                 var physical = result.Locations is { Count: > 0 }
                     ? result.Locations[0].PhysicalLocation
                     : null;
-                var uri = physical?.ArtifactLocation?.Uri;
+                var uri = uris.Of(physical?.ArtifactLocation);
                 payloads.Add(new Tamp.DiagnosticEmittedPayload
                 {
                     RuleId = result.RuleId ?? string.Empty,
                     Level = MapLevel(run.EffectiveLevel(result)),
                     Message = result.Message.Text ?? string.Empty,
-                    Location = string.IsNullOrEmpty(uri) ? null : new Tamp.DiagnosticLocation { File = uri!, Line = physical?.Region?.StartLine },
+                    Location = string.IsNullOrEmpty(uri) ? null : new Tamp.DiagnosticLocation { File = uri, Line = physical?.Region?.StartLine },
                 });
             }
         }
