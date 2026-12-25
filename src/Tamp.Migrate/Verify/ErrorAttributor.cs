@@ -19,6 +19,12 @@ internal sealed record RuleScope(IReadOnlyCollection<string> Names, bool NamesOn
 
     /// <summary>For a rule about the build's own classes that extend one of NUKE's: the members they had from it. Null for any other.</summary>
     public IReadOnlyCollection<string>? Inherited { get; init; }
+
+    /// <summary>For the rule about the build's own tool wrappers: the extension methods NUKE had for them. Null for any other.</summary>
+    public IReadOnlyCollection<string>? Extensions { get; init; }
+
+    /// <summary>The names of what a class extends for the rule to be about it.</summary>
+    public IReadOnlyCollection<string> Bases { get; init; } = [];
 }
 
 /// <summary>
@@ -55,7 +61,8 @@ internal sealed record RuleScope(IReadOnlyCollection<string> Names, bool NamesOn
 /// A marker about names (<see cref="RuleScope.NamesOnly"/>: <c>EnvironmentInfo.IsWin</c>, <c>[Required]</c>) claims those
 /// names where they stand under it and nothing else: not the rest of the statement, and no declaration. One above a class that
 /// extends one of NUKE's attributes (<see cref="RuleScope.Inherited"/>) claims what the class has from it: the base, the call of
-/// its constructor, and the members it overrides or reads.
+/// its constructor, and the members it overrides or reads. One about a tool wrapper (<see cref="RuleScope.Extensions"/>) also claims,
+/// by what the compiler says is missing, what a value of such a class had from NUKE, and an argument that only NUKE's types took.
 /// What it deliberately doesn't do: guess where a name that can't be found came from. A missing
 /// <c>ForEach</c> could belong to a kept, marked <c>using Nuke.Common.Utilities.Collections</c> or to a
 /// namespace the rewriter mapped and dropped; nothing in the source says which, so it stays unflagged.
@@ -71,6 +78,11 @@ internal sealed class ErrorAttributor
 
     private readonly Dictionary<string, FileModel> _files = new(StringComparer.Ordinal);
     private readonly Dictionary<(string Type, string Member), FlaggedBy> _declarations = [];
+    // The build's own tool wrappers, and their settings classes: those whose marker is still there.
+    private readonly HashSet<string> _wrappers = new(StringComparer.Ordinal);
+    // The names of methods that take what only NUKE had: `Acme(ArgumentStringHandler arguments)`, `AcmePush(Configure<AcmeSettings> c)`.
+    private readonly HashSet<string> _takesArguments = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _takesConfigure = new(StringComparer.Ordinal);
     private readonly FlaggedBy? _project;
     private readonly IReadOnlyCollection<string> _projectNames;
 
@@ -91,6 +103,13 @@ internal sealed class ErrorAttributor
             var model = FileModel.Create(source, ruleNames);
             _files[source.Path] = model;
             foreach (var (key, by) in model.Declarations) _declarations.TryAdd(key, by);
+            _wrappers.UnionWith(model.Wrappers);
+            foreach (var method in model.Root.DescendantNodes().OfType<MethodDeclarationSyntax>())
+            {
+                var takes = method.ParameterList.Parameters.Select(p => FileModel.SimpleName(p.Type)).ToList();
+                if (takes.Contains("ArgumentStringHandler")) _takesArguments.Add(method.Identifier.Text);
+                if (takes.Contains("Configure") || takes.Contains("CombinatorialConfigure")) _takesConfigure.Add(method.Identifier.Text);
+            }
         }
         _project = project is null ? null : ProjectMarker(project);
         _projectNames = _project is null ? [] : ruleNames(_project.RuleId).Names;
@@ -116,10 +135,9 @@ internal sealed class ErrorAttributor
         var (path, file) = found;
 
         // 1. In place: the innermost claim the error starts in.
-        var region = file.Regions.Where(r => r.Contains(span.Start)).OrderBy(r => r.Span.Length).ThenBy(r => r.Line).FirstOrDefault();
-        if (region is not null) return new FlaggedBy(FlaggedVia.Marker, region.RuleId, path, region.Line);
-
         var node = file.Root.FindNode(span, getInnermostNodeForTie: true);
+        var region = file.Regions.Where(r => r.Contains(span.Start) && (r.Wrapper is null || IsAWrappers(e, node, r.Wrapper))).OrderBy(r => r.Span.Length).ThenBy(r => r.Line).FirstOrDefault();
+        if (region is not null) return new FlaggedBy(FlaggedVia.Marker, region.RuleId, path, region.Line);
 
         // 3. At the build project. (Tried before 2 only because a using directive has no expression to look at.)
         var notFound = e.Id is "CS0246" or "CS0234" or "CS0103";
@@ -135,6 +153,43 @@ internal sealed class ErrorAttributor
         // 2. At a declaration: the failing expression is a flagged member of the type it is written in.
         return Subject(node) is { } subject ? Declaration(subject, TypePath(node)) : null;
     }
+
+    private static readonly Regex Quoted = new("'(?<name>[^']+)'", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(2));
+
+    // An error that is there because a tool wrapper of the build's own has nothing from NUKE any more. The message names the types.
+    // In a language that quotes them another way none is found, and the error stays unflagged.
+    private bool IsAWrappers(CompilerError e, SyntaxNode node, RuleScope scope)
+    {
+        if (e.Id is not ("CS1061" or "CS0117" or "CS0311" or "CS1503" or "CS1660")) return false;
+        var names = Quoted.Matches(e.Message).Select(m => m.Groups["name"].Value).ToList();
+        return e.Id switch
+        {
+            // 'AcmeSettings' does not contain a definition for 'Modify'
+            "CS1061" or "CS0117" => names is [var type, var member, ..] && (scope.Inherited!.Contains(member) || scope.Extensions!.Contains(member))
+                && (IsWrapper(type) || IsWrapperParameter(node, type, scope.Inherited!)),
+            // The type 'AcmeSettings' cannot be used as type parameter 'T' in 'OwnTool<T>'. There is no conversion from 'AcmeSettings' to 'ToolOptions'.
+            "CS0311" => names is [var argument, .., var constraint] && IsWrapper(argument) && scope.Bases.Contains(constraint.Split('.')[^1]),
+            // cannot convert from 'string' to 'ArgumentStringHandler'. Of the overloads the compiler can name the one with the settings.
+            "CS1503" => names is [var from, var to] && (to.Split('.')[^1] == "ArgumentStringHandler" ? from == "string"
+                : IsWrapper(to) && Called(node) is { } called && (from == "string" ? _takesArguments : _takesConfigure).Contains(called)),
+            // Cannot convert lambda expression to type 'AcmeSettings': the overload with NUKE's Configure<AcmeSettings> is gone.
+            _ => names is [var settings] && IsWrapper(settings) && Called(node) is { } called && _takesConfigure.Contains(called),
+        };
+    }
+
+    // The method that this is an argument of.
+    private static string? Called(SyntaxNode node) =>
+        node.FirstAncestorOrSelf<ArgumentSyntax>()?.Parent?.Parent is InvocationExpressionSyntax { Expression: var called }
+            ? called switch { MemberAccessExpressionSyntax m => m.Name.Identifier.Text, SimpleNameSyntax s => s.Identifier.Text, _ => null }
+            : null;
+
+    private bool IsWrapper(string type) => _wrappers.Contains(type.Split('<')[0].Split('.')[^1]);
+
+    // The T of `static T SetFile<T>(this T o, ..) where T : AcmeSettings`, and of an override, whose constraint was in NUKE's class.
+    private bool IsWrapperParameter(SyntaxNode node, string name, IReadOnlyCollection<string> inherited) =>
+        node.Ancestors().OfType<MethodDeclarationSyntax>().FirstOrDefault(m => m.TypeParameterList?.Parameters.Any(p => p.Identifier.Text == name) == true) is { } method
+        && ((method.Modifiers.Any(SyntaxKind.OverrideKeyword) && inherited.Contains(method.Identifier.Text))
+            || method.ConstraintClauses.Where(c => c.Name.Identifier.Text == name).SelectMany(c => c.Constraints).OfType<TypeConstraintSyntax>().Any(c => IsWrapper(c.Type.ToString())));
 
     private FlaggedBy? Declaration(ExpressionSyntax expression, string type)
     {
@@ -246,6 +301,9 @@ internal sealed class ErrorAttributor
     /// <summary>What one marker claims: a span, less the nested code another marker would be on.</summary>
     private sealed record Region(TextSpan Span, IReadOnlyList<TextSpan> Nested, string RuleId, int Line)
     {
+        /// <summary>Only the errors of a tool wrapper of the build's own; null when it is every error there.</summary>
+        public RuleScope? Wrapper { get; init; }
+
         public bool Contains(int position) => Span.Contains(position) && !Nested.Any(n => n.Contains(position));
     }
 
@@ -255,6 +313,7 @@ internal sealed class ErrorAttributor
         public required SourceText Text { get; init; }
         public List<Region> Regions { get; } = [];
         public List<((string Type, string Member) Key, FlaggedBy By)> Declarations { get; } = [];
+        public List<string> Wrappers { get; } = [];
 
         public static FileModel Create(SourceFile source, Func<string, RuleScope> ruleNames)
         {
@@ -285,9 +344,14 @@ internal sealed class ErrorAttributor
                     {
                         var written = scope.Names.Count > 0 ? scope.Names : NamesIn(trivia.ToString()[(match.Index + match.Length)..]);
                         // `Rg("..")` on a tool that such an attribute injected: as under a marker for NUKE's own.
-                        if (scope.Inherited is not null && anchor is FieldDeclarationSyntax { Declaration: { Type: var type } tools } && SimpleName(type) == "Tool")
+                        if (scope is { Inherited: not null, Extensions: null } && anchor is FieldDeclarationSyntax { Declaration: { Type: var type } tools } && SimpleName(type) == "Tool")
                             model.Declarations.AddRange(tools.Variables.Select(v => ((TypePath(anchor.Parent!), v.Identifier.Text), new FlaggedBy(FlaggedVia.Declaration, id, source.Path, line))));
-                        foreach (var span in scope.Inherited is { } inherited ? OwnAttribute(anchor, written, inherited) : Named(anchor, written)) model.Regions.Add(new Region(span, [], id, line));
+                        foreach (var span in scope.Inherited is { } inherited ? OwnAttribute(anchor, written, inherited, wrapper: scope.Extensions is not null) : Named(anchor, written)) model.Regions.Add(new Region(span, [], id, line));
+                        if (scope.Extensions is null) continue;
+                        var marked = anchor is ClassDeclarationSyntax cls && written.Contains(cls.Identifier.Text) ? cls : null;
+                        if (marked is not null && !marked.Modifiers.Any(SyntaxKind.StaticKeyword)) model.Wrappers.Add(marked.Identifier.Text);
+                        if (marked is not null || anchor is not BaseTypeDeclarationSyntax)
+                            model.Regions.Add(new Region(anchor.Span, marked is not null ? [] : Own(anchor).Where(n => Nested(anchor, n)).Select(n => n.Span).ToList(), id, line) { Wrapper = scope });
                         continue;
                     }
                     var names = scope.Names;
@@ -367,12 +431,15 @@ internal sealed class ErrorAttributor
             }
         }
 
-        // What only fails because an attribute of the build's own no longer extends NUKE's: in its class, and where it is used.
-        private static IEnumerable<TextSpan> OwnAttribute(SyntaxNode anchor, IReadOnlyCollection<string> names, IReadOnlyCollection<string> inherited)
+        // What only fails because an attribute of the build's own, or a tool wrapper, no longer extends NUKE's: in its class, and where it is used.
+        private static IEnumerable<TextSpan> OwnAttribute(SyntaxNode anchor, IReadOnlyCollection<string> names, IReadOnlyCollection<string> inherited, bool wrapper)
         {
             if (anchor is ClassDeclarationSyntax cls && names.Contains(cls.Identifier.Text))
             {
+                if (cls.Modifiers.Any(SyntaxKind.StaticKeyword)) yield break; // it extends nothing: the setters of a wrapper's settings
                 if (cls.BaseList is { Types: [var extended, ..] }) yield return extended.Span;
+                // A wrapper's own `Run(int)` beside NUKE's: which of the two a wrong call meant can't be told, so it stays unflagged.
+                var declared = wrapper ? cls.Members.OfType<MethodDeclarationSyntax>().Where(m => !m.Modifiers.Any(SyntaxKind.OverrideKeyword)).Select(m => m.Identifier.Text).ToHashSet(StringComparer.Ordinal) : [];
                 foreach (var usage in cls.AttributeLists.SelectMany(l => l.Attributes).Where(a => Syntax.AttributeName(a) == "AttributeUsage")) yield return usage.Span;
                 foreach (var node in cls.DescendantNodes(n => n == cls || n is not BaseTypeDeclarationSyntax))
                 {
@@ -381,10 +448,15 @@ internal sealed class ErrorAttributor
                         case ConstructorInitializerSyntax { ThisOrBaseKeyword: var keyword } toBase when keyword.IsKind(SyntaxKind.BaseKeyword):
                             yield return TextSpan.FromBounds(toBase.SpanStart, toBase.ArgumentList.OpenParenToken.Span.End);
                             break;
-                        case MethodDeclarationSyntax m when Overrides(m, m.Identifier): yield return m.Identifier.Span; break;
+                        case MethodDeclarationSyntax m when Overrides(m, m.Identifier):
+                            yield return m.Identifier.Span;
+                            // `Run<T>(T options = null)`: that T is a class was said in NUKE's.
+                            foreach (var p in m.ParameterList.Parameters.Where(p => p.Default is not null && m.TypeParameterList?.Parameters.Any(t => t.Identifier.Text == p.Type?.ToString()) == true)) yield return p.Identifier.Span;
+                            break;
                         case PropertyDeclarationSyntax p when Overrides(p, p.Identifier): yield return p.Identifier.Span; break;
-                        case SimpleNameSyntax name when inherited.Contains(name.Identifier.Text)
-                            && (name.Parent is not MemberAccessExpressionSyntax access || access.Expression == name || access.Expression is ThisExpressionSyntax or BaseExpressionSyntax):
+                        case SimpleNameSyntax name when inherited.Contains(name.Identifier.Text) && !declared.Contains(name.Identifier.Text)
+                            && (name.Parent is not MemberAccessExpressionSyntax access || access.Expression == name || access.Expression is ThisExpressionSyntax or BaseExpressionSyntax
+                                || (access.Expression is ObjectCreationExpressionSyntax { Type: var made } && SimpleName(made) == cls.Identifier.Text)):
                             yield return name.Span;
                             break;
                     }
@@ -475,7 +547,7 @@ internal sealed class ErrorAttributor
             return head.Any(names.Contains) ? declared : [];
         }
 
-        private static string? SimpleName(TypeSyntax type) => type switch
+        public static string? SimpleName(TypeSyntax? type) => type switch
         {
             QualifiedNameSyntax q => q.Right.Identifier.Text,
             AliasQualifiedNameSyntax a => a.Name.Identifier.Text,

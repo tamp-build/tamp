@@ -61,7 +61,11 @@
 #               own_attribute {names, members}   a class of the build's own that extends one of these classes of NUKE's (full names;
 #                                                attributes, and what goes with one), itself or through others of the build's,
 #                                                and each use of it. members = what such a class has from it. A name is in one
-#                                                rule only. The marker is for the class; `marker_at_use` for each use
+#                                                rule only. The marker is for the class; `marker_at_use` for each use.
+#                                                extensions = the class is part of a tool wrapper, and these are NUKE's
+#                                                extension methods for one. That rule also has every class of a tool of
+#                                                NUKE's (`Nuke.Common.Tools.<X>.<X>Tasks`, `<X>...Settings`), and is for the
+#                                                build's extension methods on its own settings classes
 #               outside_file {}                  a file of the build that a link leads out of the build directory
 #               inactive_code {}                 an #if branch that isn't compiled and has a name the mapping knows
 #             any kind may add `build_names: [Identifier, ...]`: the rule applies only in a build whose files write
@@ -377,7 +381,7 @@ nuke_names:
       ProjectModelTasks: [CreateSolution, Initialize, ParseProject, ParseSolution]
       SolutionModelTasks: [CreateSolution, ParseSolution]
   Nuke.Common.Tooling:
-    types: [AptGetPackageRequirement, ArgumentStringHandler, Arguments, CombinatorialConfigure`1, IArguments, IOptions, IProcess, IRequireAptGetPackage, IRequireNpmPackage, IRequireNuGetPackage, IRequirePathTool, IRequireTool, IRequireToolWithVersion, ISettingsEntity, IToolOptionsWithFramework, NpmPackageRequirement, NuGetPackageRequirement, Options, Output, OutputType, PathToolRequirement, Process2, ProcessException, ToolOptions, ToolRequirement, ToolSettings]
+    types: [AptGetPackageRequirement, ArgumentStringHandler, Arguments, CombinatorialConfigure`1, IArguments, IOptions, IProcess, IRequireAptGetPackage, IRequireNpmPackage, IRequireNuGetPackage, IRequirePathTool, IRequireTool, IRequireToolWithVersion, ISettingsEntity, IToolOptionsWithFramework, NpmPackageRequirement, NuGetPackageRequirement, Options, Output, OutputType, PathToolRequirement, Process2, ProcessException, ToolOptions, ToolRequirement, ToolSettings, ToolTasks]
     attributes: [AptGetPackageRequirement, AptGetTool, Argument, ArgumentEscape, Builder, Command, DefaultLogLevel, EnumValue, LatestGitHubRelease, LatestMavenVersion, LatestMyGetVersion, LatestNpmVersion, LatestNuGetVersion, LocalExecutable, LocalPath, LogErrorAsStandard, LogLevelPattern, NpmPackage, NpmPackageRequirement, NpmTool, NuGetPackageRequirement, NuGetTool, PackageExecutable, PathTool, PathToolRequirement, Tool, ToolInjectionAttributeBase, ToolRequirementAttributeBase, VerbosityMapping]
     classes:
       DelegateHelper: [AddCollection, RemoveCollection, SetCollection, Toggle]
@@ -827,6 +831,20 @@ rules:
     marker: "Extends an attribute of NUKE's that Tamp has no counterpart for and doesn't look for, so nothing of this class runs or takes effect any more, a hook (OnBuildCreated, OnTargetFailed, ..) included. Move what the build needs of it into a target, or into the build class's constructor. Then delete this class and its uses."
     marker_at_use: "The build's own attribute, which extends one of NUKE's. Tamp runs nothing for it and reads nothing from it. Delete it when what the build needs of it is somewhere else (the marker at its class says where)."
     note: "One that only implements a hook's interface, and extends .NET's Attribute, is not here: NUKE doesn't find it either."
+  - id: boilerplate.own-tool
+    category: boilerplate
+    tier: manual
+    nuke: "class AcmeTasks : ToolTasks, IRequirePathTool { public static .. AcmePush(..) => new AcmeTasks().Run(..); }, class AcmePushSettings : ToolOptions, static T SetFile<T>(this T o, ..) where T : AcmePushSettings"
+    tamp: "[FromPath(\"acme\")] readonly Tool Acme; CommandPlan Push(string file) => Acme.Plan(\"push\", file);"
+    match:
+      kind: own_attribute
+      names: [Nuke.Common.Tooling.ToolTasks, Nuke.Common.Tooling.ToolOptions, Nuke.Common.Tooling.Options, Nuke.Common.Tooling.ToolSettings, Nuke.Common.Tooling.ISettingsEntity, Nuke.Common.Tooling.IRequireTool, Nuke.Common.Tooling.IRequireToolWithVersion, Nuke.Common.Tooling.IRequirePathTool, Nuke.Common.Tooling.IRequireNuGetPackage, Nuke.Common.Tooling.IRequireNpmPackage, Nuke.Common.Tooling.IRequireAptGetPackage]
+      members: [AssertValid, ConfigureProcessArguments, Framework, Get, GetExitHandler, GetLogger, GetProcessArguments, GetProcessArgumentsInternal, GetResult, GetToolPath, GetToolPathInternal, HasValidToolPath, InternalOptions, PostProcess, PreProcess, ProcessAdditionalArguments, ProcessArgumentConfigurator, ProcessEnvironmentVariables, ProcessExecutionTimeout, ProcessExitHandler, ProcessExitHandling, ProcessInvocationLogging, ProcessLogInvocation, ProcessLogOutput, ProcessLogger, ProcessOutputLogging, ProcessRedactedSecrets, ProcessToolPath, ProcessWorkingDirectory, Resolve, Run, Set, SetToolPath, StartProcess]
+      extensions: [AddProcessAdditionalArguments, AddProcessEnvironmentVariable, AddProcessEnvironmentVariables, AddProcessRedactedSecrets, Apply, ClearProcessAdditionalArguments, ClearProcessEnvironmentVariables, ClearProcessRedactedSecrets, CombineWith, DisableProcessAssertZeroExitCode, DisableProcessExitHandling, DisableProcessInvocationLogging, DisableProcessLogInvocation, DisableProcessLogOutput, DisableProcessOutputLogging, EnableProcessAssertZeroExitCode, EnableProcessExitHandling, EnableProcessInvocationLogging, EnableProcessLogInvocation, EnableProcessLogOutput, EnableProcessOutputLogging, Modify, Modify2, NewInstance, RemoveProcessAdditionalArguments, RemoveProcessEnvironmentVariable, RemoveProcessRedactedSecrets, ResetProcessEnvironmentVariables, ResetProcessExecutionTimeout, ResetProcessExitHandling, ResetProcessInvocationLogging, ResetProcessOutputLogging, ResetProcessToolPath, ResetProcessWorkingDirectory, SetFramework, SetProcessAdditionalArguments, SetProcessArgumentConfigurator, SetProcessEnvironmentVariable, SetProcessEnvironmentVariables, SetProcessExecutionTimeout, SetProcessExitHandler, SetProcessExitHandling, SetProcessInvocationLogging, SetProcessLogInvocation, SetProcessLogOutput, SetProcessLogger, SetProcessOutputLogging, SetProcessRedactedSecrets, SetProcessToolPath, SetProcessWorkingDirectory, ToggleProcessExitHandling, When]
+    marker: "Part of a tool wrapper written for NUKE (a ToolTasks class, its settings, the setters for those). Tamp has no such class to extend, so nothing of it runs until it is rewritten. If there is a Tamp package for the tool, use that. Otherwise declare the program in the build class, [FromPath(\"<program>\")] readonly Tool X or, for a .NET tool, [NuGetPackage(\"<id>\")] readonly Tool X, and write a method that returns a CommandPlan: X.Plan(\"push\", file), one argument per element. A Secret among them goes into the plan's Secrets as well, so that it is redacted. Then delete this class."
+    marker_at_use: "The build's own tool wrapper, or its settings, written for NUKE. It runs nothing until it is rewritten for Tamp (the marker at its class says how). Then return the CommandPlan it gives from Executes, or run it with ProcessRunner.Run."
+    note: "The members and extension methods were reflected from 8.1.4, 9.0.4 and 10.1.0. A static class that only calls ProcessTasks is not here: boilerplate.unmapped-name says what to write for that."
+    verify: [Tamp.FromPathAttribute, Tamp.NuGetPackageAttribute, Tamp.Tool.Plan, Tamp.CommandPlan.Secrets, Tamp.ProcessRunner.Run]
   - id: boilerplate.report-summary
     category: boilerplate
     tier: manual

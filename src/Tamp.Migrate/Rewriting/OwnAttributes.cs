@@ -12,6 +12,8 @@ namespace Tamp.Migrate.Rewriting;
 /// is used (<see cref="Inline"/>), and goes the way of any other from there; every other one is marked.
 /// <para>So is one that extends another attribute of NUKE's, a CI generator or a build extension, and a class that is part of a
 /// generated pipeline file (#352). Tamp has nothing in place of those.</para>
+/// <para>And so is a tool wrapper: a class that extends <c>ToolTasks</c>, its settings classes, and the extension methods that
+/// set those (#356). A wrapper for Tamp is written another way.</para>
 /// </summary>
 internal sealed class OwnAttributes
 {
@@ -20,15 +22,21 @@ internal sealed class OwnAttributes
     // They say how the class may be used, or something to an IDE, and nothing to NUKE.
     private static readonly HashSet<string> WithoutEffect = new(StringComparer.Ordinal) { "AttributeUsage", "UsedImplicitly", "MeansImplicitUse", "PublicAPI" };
 
+    private const string ToolNamespace = "Nuke.Common.Tools.";
+
     private readonly BuildIndex _build;
+    private readonly MigrationMapping _mapping;
     private readonly Dictionary<string, MappingRule> _rules;
+    private readonly MappingRule? _wrapper;
     private readonly Dictionary<ISymbol, string> _classes = new(SymbolEqualityComparer.Default);
 
     public OwnAttributes(MigrationMapping mapping, BuildIndex build)
     {
         _build = build;
+        _mapping = mapping;
+        _wrapper = mapping.Rules.FirstOrDefault(r => r is { MatchKind: "own_attribute", Extensions.Count: > 0 });
         _rules = mapping.Rules.Where(r => r.MatchKind == "own_attribute").SelectMany(r => r.Names, (r, n) => (r, n)).ToDictionary(x => x.n, x => x.r, StringComparer.Ordinal);
-        if (!_rules.Keys.Any(n => build.Identifiers.Contains(n[(n.LastIndexOf('.') + 1)..]))) return;
+        if (!_rules.Keys.Any(n => build.Identifiers.Contains(n[(n.LastIndexOf('.') + 1)..])) && !build.Identifiers.Any(IsNamedLikeAToolClass)) return;
         foreach (var tree in build.Declarations.SyntaxTrees)
         {
             foreach (var cls in tree.GetRoot().DescendantNodes().OfType<ClassDeclarationSyntax>().Where(c => c.BaseList is not null))
@@ -44,7 +52,43 @@ internal sealed class OwnAttributes
     public string? BaseOf(ITypeSymbol? type) => type is null ? null : _classes.GetValueOrDefault(type.OriginalDefinition);
 
     /// <summary>The rule for that class of NUKE's; null for a type that extends none.</summary>
-    public MappingRule? RuleOf(ITypeSymbol? type) => BaseOf(type) is { } nuke ? _rules[nuke] : null;
+    public MappingRule? RuleOf(ITypeSymbol? type) => BaseOf(type) is { } nuke ? RuleFor(nuke) : null;
+
+    /// <summary>The rule for what a tool wrapper is made of.</summary>
+    public MappingRule? Wrapper => _wrapper;
+
+    /// <summary>A tool wrapper of the build's own, or one of its settings classes.</summary>
+    public bool IsWrapper(ITypeSymbol? type) => _wrapper is not null && RuleOf(type) == _wrapper;
+
+    /// <summary>
+    /// The settings classes that a static class is there to set: each extension method in it is for one, <c>this AcmeSettings s</c>
+    /// or <c>this T s</c> where T is one. Empty for any other class.
+    /// </summary>
+    public IReadOnlyList<string> SetBy(ClassDeclarationSyntax cls)
+    {
+        if (!Any || !cls.Modifiers.Any(SyntaxKind.StaticKeyword)) return [];
+        var model = _build.Typed.GetSemanticModel(cls.SyntaxTree);
+        var set = cls.Members.OfType<MethodDeclarationSyntax>().Select(m => model.GetDeclaredSymbol(m)).OfType<IMethodSymbol>().Where(m => m.IsExtensionMethod)
+            .Select(m => m.Parameters[0].Type).Select(t => t is ITypeParameterSymbol of ? of.ConstraintTypes.FirstOrDefault(IsWrapper) : IsWrapper(t) ? t : null).ToList();
+        return set.Contains(null) ? [] : set.Select(t => t!.Name).Distinct(StringComparer.Ordinal).ToList();
+    }
+
+    // Listed in a rule, or a class of one of NUKE's tools: DockerTasks and DockerRunSettings of Nuke.Common.Tools.Docker.
+    private MappingRule? RuleFor(string name)
+    {
+        if (_rules.TryGetValue(name, out var rule)) return rule;
+        if (!name.StartsWith(ToolNamespace, StringComparison.Ordinal) || !IsNamedLikeAToolClass(name)) return null;
+        var (ns, type) = (name[..name.LastIndexOf('.')], name[(name.LastIndexOf('.') + 1)..]);
+        var tool = ns[(ns.LastIndexOf('.') + 1)..];
+        return _mapping.IsNukeNamespace(ns) && (type.EndsWith("Tasks", StringComparison.Ordinal) ? type == tool + "Tasks" : type.StartsWith(tool, StringComparison.Ordinal)) ? _wrapper : null;
+    }
+
+    private static bool IsNamedLikeAToolClass(string name) => name.EndsWith("Tasks", StringComparison.Ordinal) || name.EndsWith("Settings", StringComparison.Ordinal)
+        || name.EndsWith("SettingsBase", StringComparison.Ordinal) || name.EndsWith("OptionsBase", StringComparison.Ordinal);
+
+    // A name that only another major of NUKE has is somebody else's: `Options` in a NUKE 8 build.
+    private bool IsNukes(string name) => RuleFor(name) is not null
+        && (_build.NukeMajor is not { } major || !_mapping.NukeNameMajors.TryGetValue(name, out var majors) || majors.Contains(major));
 
     /// <summary>The type an attribute names, as C# binds it with .NET referenced and NUKE not.</summary>
     public ITypeSymbol? TypeOf(AttributeSyntax attribute)
@@ -77,8 +121,8 @@ internal sealed class OwnAttributes
         var first = name.Split('.')[0];
         if (usings.Find(u => u.Alias == first) is { } alias) name = alias.Name + name[first.Length..];
         return name.Contains('.', StringComparison.Ordinal)
-            ? _rules.ContainsKey(name) ? name : null
-            : usings.Where(u => u is { Alias: null, Static: false }).Select(u => $"{u.Name}.{name}").FirstOrDefault(_rules.ContainsKey);
+            ? IsNukes(name) ? name : null
+            : usings.Where(u => u is { Alias: null, Static: false }).Select(u => $"{u.Name}.{name}").FirstOrDefault(IsNukes);
     }
 
     private IEnumerable<GlobalUsing> UsingsAt(SyntaxNode node) => node.Ancestors().SelectMany(n => Syntax.UsingsOf(n)).Where(u => u.Name is not null)
