@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO.Pipes;
 using System.Text;
+using Tamp.Tests;
 using Xunit;
 
 namespace Tamp.Cli.Tests;
@@ -8,7 +9,7 @@ namespace Tamp.Cli.Tests;
 /// <summary>#332: which part of what <c>dotnet run</c> prints is the build's JSON.</summary>
 public sealed class JsonOutputTests
 {
-    private static readonly TimeSpan Limit = TimeSpan.FromMinutes(1);
+    private static readonly TimeSpan Limit = HangWatch.Guard;
 
     [Theory]
     [InlineData("", "{\r\n  \"a\": 1\r\n}\r\n")]

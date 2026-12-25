@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using Tamp.Tests;
 using Xunit;
 
 namespace Tamp.Core.Tests;
@@ -82,6 +83,8 @@ public sealed class BuildCancellationTests
         private readonly List<string> _steps = new();
         private readonly List<string> _lines = new();
         private readonly MachineWatch _machine;
+        private readonly HangWatch _watch = new();
+        private string? _hang;
         public StringWriter Log { get; } = new();
 
         /// <summary>The process that holds the output, if the test has one.</summary>
@@ -116,16 +119,21 @@ public sealed class BuildCancellationTests
         {
             var clock = Stopwatch.StartNew();
             lock (_lines)
+            {
                 while (!_steps.Contains(step) && clock.Elapsed < HangGuard) Monitor.Wait(_lines, TimeSpan.FromMilliseconds(200));
+                if (_steps.Contains(step)) return;
+            }
+            _hang ??= $"no '{step}': {_watch.Report(Environment.ProcessId)}"; // what is running now is gone when the test gives up
         }
 
         /// <summary>Assert, with everything above in full. (xUnit's own string assertions cut the log short.)</summary>
         public void Check(bool condition, string expected)
         {
             if (condition) return;
+            if (_clock.Elapsed > HangGuard) _hang ??= _watch.Report(Environment.ProcessId);
             lock (_lines)
                 Assert.Fail($"expected: {expected}{Environment.NewLine}{string.Join(Environment.NewLine, _lines)}{Environment.NewLine}" +
-                    $"{_machine.Describe()}{Environment.NewLine}build log:{Environment.NewLine}{Log}");
+                    $"{_machine.Describe()}{Environment.NewLine}{_hang}{Environment.NewLine}build log:{Environment.NewLine}{Log}");
         }
 
         /// <summary>The build was cancelled by the interrupt.</summary>
@@ -465,12 +473,13 @@ public sealed class BuildCancellationTests
         using var firstLine = new ManualResetEventSlim();
         var lines = 0;
         var output = new ChildOutput(process, _ => { Interlocked.Increment(ref lines); firstLine.Set(); }, _ => { });
+        var watch = new HangWatch();
         process.Start();
         try
         {
             process.BeginOutputReadLine();
             process.BeginErrorReadLine();
-            Assert.True(firstLine.Wait(HangGuard), "no line arrived");
+            if (!firstLine.Wait(HangGuard)) Assert.Fail($"no line arrived{Environment.NewLine}{watch.Report(process.Id)}");
 
             output.Abandon();
             var before = Volatile.Read(ref lines);
@@ -481,7 +490,7 @@ public sealed class BuildCancellationTests
         }
         finally { process.Kill(entireProcessTree: true); }
         // Its end is still noticed.
-        Assert.True(output.WaitForEnd(HangGuard), "the end of the output should have been noticed");
+        if (!output.WaitForEnd(HangGuard)) Assert.Fail($"the end of the output should have been noticed{Environment.NewLine}{watch.Report(process.Id)}");
     }
 
     [Fact]
@@ -574,7 +583,7 @@ public sealed class BuildCancellationTests
     // How long a test waits for a build it is driving on a ManualClock, or for a process to do something. A hang guard,
     // not a timing assertion: it only trips if that never happens, so a slow runner makes these tests slower but never
     // red (#153). On the slowest runner seen, a killed process and its output took 72 s to end (#316).
-    internal static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(180);
+    internal static readonly TimeSpan HangGuard = HangWatch.Guard;
 
     [Fact]
     public async Task A_Cleanup_Target_Is_Cancelled_When_The_Grace_Period_Runs_Out()
@@ -595,8 +604,7 @@ public sealed class BuildCancellationTests
         Assert.False(run.IsCompleted, "cleanup must not end before its grace deadline");
 
         clock.Advance(TimeSpan.FromMilliseconds(1));
-        // WaitAsync throws TimeoutException only if the build hangs; see HangGuard.
-        var (result, events, forced) = await run.WaitAsync(HangGuard);
+        var (result, events, forced) = await HangWatch.Within(run);
         Assert.Empty(forced); // it honoured its token, so no forced exit
         Assert.Equal(130, result.ExitCode);
         var cleanup = Finished(events, nameof(SlowCleanupBuild.Cleanup));
@@ -665,7 +673,7 @@ public sealed class BuildCancellationTests
             clock.Advance(TimeSpan.FromMilliseconds(1));
         }
 
-        var (_, events, forced) = await run.WaitAsync(HangGuard);
+        var (_, events, forced) = await HangWatch.Within(run);
         Assert.Equal(new[] { 130 }, forced);
         var forcedFinish = (BuildFinishedPayload)events.First(e => e.Type == BuildEventTypes.BuildFinished).Payload;
         Assert.Equal(BuildEventStatus.Cancelled, forcedFinish.Status);

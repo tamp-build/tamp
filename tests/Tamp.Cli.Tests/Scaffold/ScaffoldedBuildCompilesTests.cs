@@ -12,6 +12,7 @@ using Tamp.Cli.Scaffold.Sources;
 using Tamp.Migrate.Verify;
 using Tamp.NetCli.V10;
 using Tamp.Scaffold;
+using Tamp.Tests;
 using Xunit;
 
 namespace Tamp.Cli.Tests.Scaffold;
@@ -437,17 +438,17 @@ public sealed class ScaffoldedBuildCompilesTests : IDisposable
         // `dotnet test` points its children at its own SDK.
         foreach (var name in start.Environment.Keys.Where(k => k.StartsWith("MSBUILD", StringComparison.OrdinalIgnoreCase)).ToList())
             start.Environment.Remove(name);
-        var clock = Stopwatch.StartNew();
+        var watch = new HangWatch();
         using var process = Process.Start(start)!;
         var output = new ProcessOutput(process.StandardOutput, process.StandardError);
-        if (!process.WaitForExit(TimeSpan.FromMinutes(3)))
+        if (!process.WaitForExit(HangWatch.Guard))
         {
-            var report = ProcessReport.Of(null, output.Stdout, output.Stderr, clock.Elapsed);
+            var report = $"{ProcessReport.Of(null, output.Stdout, output.Stderr, watch.Elapsed)}{Environment.NewLine}{watch.Report(process.Id)}";
             process.Kill(entireProcessTree: true);
-            Assert.Fail($"`{string.Join(' ', args)}` did not finish within three minutes: {report}");
+            Assert.Fail($"`{string.Join(' ', args)}` did not finish: {report}");
         }
-        Assert.True(output.WaitForEnd(TimeSpan.FromMinutes(3)),
-            $"`{string.Join(' ', args)}` ended and its output did not: {ProcessReport.Of(process.ExitCode, output.Stdout, output.Stderr, clock.Elapsed)}");
+        if (!output.WaitForEnd(HangWatch.Guard))
+            Assert.Fail($"`{string.Join(' ', args)}` ended and its output did not: {ProcessReport.Of(process.ExitCode, output.Stdout, output.Stderr, watch.Elapsed)}{Environment.NewLine}{watch.Report(process.Id)}");
         return (process.ExitCode, output.Stdout + output.Stderr);
     }
 }

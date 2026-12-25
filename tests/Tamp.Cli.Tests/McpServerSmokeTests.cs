@@ -7,6 +7,7 @@ using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 using Tamp;
 using Tamp.Cli.Mcp;
+using Tamp.Tests;
 using Xunit;
 
 namespace Tamp.Cli.Tests;
@@ -21,6 +22,9 @@ namespace Tamp.Cli.Tests;
 /// </summary>
 public sealed class McpServerSmokeTests
 {
+    // The SDK's own time limits (60 s, and 5 s for the first question) are not what is tested. The hang guard comes first.
+    private static readonly TimeSpan Never = TimeSpan.FromHours(1);
+
     private const string Catalog = """
     {"tamp_version":"1.14.0","defaults":["Ci"],"targets":[
       {"name":"Restore","depends_on":[],"produces":[],"capability":"Safe"},
@@ -47,10 +51,10 @@ public sealed class McpServerSmokeTests
     }
 
     [Fact]
-    public async Task Client_Discovers_Tools_And_Calls_Them_Over_The_Mcp_Transport()
-    {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+    public Task Client_Discovers_Tools_And_Calls_Them_Over_The_Mcp_Transport() => HangWatch.Within(DiscoverAndCall());
 
+    private static async Task DiscoverAndCall()
+    {
         // A repository with nothing in it but a marker: enough for migration_status to answer from.
         var repository = Directory.CreateTempSubdirectory("tamp-mcp-smoke-").FullName;
         Directory.CreateDirectory(Path.Combine(repository, "build"));
@@ -68,6 +72,7 @@ public sealed class McpServerSmokeTests
         services.AddMcpServer().WithTools<TampMcpToolset>();
         await using var sp = services.BuildServiceProvider();
         var serverOptions = sp.GetRequiredService<IOptions<McpServerOptions>>().Value;
+        serverOptions.InitializationTimeout = Never;
 
         // Two unidirectional pipes form the duplex link between client and server.
         var clientToServer = new Pipe();
@@ -76,16 +81,16 @@ public sealed class McpServerSmokeTests
         await using var serverTransport = new StreamServerTransport(
             clientToServer.Reader.AsStream(), serverToClient.Writer.AsStream(), "tamp-test", NullLoggerFactory.Instance);
         await using var server = McpServer.Create(serverTransport, serverOptions, NullLoggerFactory.Instance, sp);
-        var serverTask = server.RunAsync(cts.Token);
+        var serverTask = server.RunAsync();
 
         var clientTransport = new StreamClientTransport(
             clientToServer.Writer.AsStream(), serverToClient.Reader.AsStream(), NullLoggerFactory.Instance);
-        var client = await McpClient.CreateAsync(clientTransport, cancellationToken: cts.Token);
+        var client = await McpClient.CreateAsync(clientTransport, new McpClientOptions { InitializationTimeout = Never, DiscoverProbeTimeout = Timeout.InfiniteTimeSpan });
 
         try
         {
             // Tool discovery: all six tamp tools are advertised over the wire.
-            var tools = await client.ListToolsAsync(cancellationToken: cts.Token);
+            var tools = await client.ListToolsAsync();
             var names = tools.Select(t => t.Name).ToHashSet();
             Assert.Contains("list_targets", names);
             Assert.Contains("describe_target", names);
@@ -110,12 +115,12 @@ public sealed class McpServerSmokeTests
 
             // A no-arg call round-trips and returns the catalog JSON.
             var list = await client.CallToolAsync("list_targets",
-                new Dictionary<string, object?>(), cancellationToken: cts.Token);
+                new Dictionary<string, object?>());
             Assert.Contains("\"Push\"", TextOf(list));
 
             // An argument-bound call round-trips and projects the one target.
             var describe = await client.CallToolAsync("describe_target",
-                new Dictionary<string, object?> { ["name"] = "Push" }, cancellationToken: cts.Token);
+                new Dictionary<string, object?> { ["name"] = "Push" });
             var describeText = TextOf(describe);
             Assert.Contains("SideEffectful", describeText);
             Assert.Contains("artifacts/*.nupkg", describeText);
@@ -123,14 +128,14 @@ public sealed class McpServerSmokeTests
 
             // An error object is marked as one (#237), and the text is what it was. Neither tool asks for a cancellation token.
             var unknown = await client.CallToolAsync("describe_target",
-                new Dictionary<string, object?> { ["name"] = "Nope" }, cancellationToken: cts.Token);
+                new Dictionary<string, object?> { ["name"] = "Nope" });
             Assert.True(unknown.IsError);
             Assert.StartsWith("{\"error\":\"unknown target", TextOf(unknown), StringComparison.Ordinal);
             Assert.All(tools, t => Assert.DoesNotContain("cancel\"", t.JsonSchema.GetRawText(), StringComparison.Ordinal));
 
             // migration_status with no arguments: its defaults bind, and it answers from the repository.
             var status = TextOf(await client.CallToolAsync("migration_status",
-                new Dictionary<string, object?>(), cancellationToken: cts.Token));
+                new Dictionary<string, object?>()));
             using (var document = System.Text.Json.JsonDocument.Parse(status))
             {
                 Assert.Equal(1, document.RootElement.GetProperty("markers").GetProperty("count").GetInt32());
@@ -140,7 +145,7 @@ public sealed class McpServerSmokeTests
             // compile_diagnostics with arguments: they bind, the forwarder is asked once, and "tamp migrate did
             // not run" comes back as a result (not-compiled), not as a failed tool call.
             var compiled = await client.CallToolAsync("compile_diagnostics",
-                new Dictionary<string, object?> { ["unflaggedOnly"] = true, ["maxDiagnostics"] = 5, ["timeoutSeconds"] = 45 }, cancellationToken: cts.Token);
+                new Dictionary<string, object?> { ["unflaggedOnly"] = true, ["maxDiagnostics"] = 5, ["timeoutSeconds"] = 45 });
             Assert.NotEqual(true, compiled.IsError);
             using (var document = System.Text.Json.JsonDocument.Parse(TextOf(compiled)))
             {

@@ -5,6 +5,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
+using Tamp.Tests;
 using Xunit;
 
 namespace Tamp.Core.Tests;
@@ -175,9 +176,18 @@ public sealed class ManagedProcessTests
                 try { var ctx = await listener.GetContextAsync(); ctx.Response.StatusCode = 404; ctx.Response.Close(); } catch { return; }
             }
         });
-        var ex = await Assert.ThrowsAsync<TimeoutException>(() => ManagedProcess.StartAsync(Sleep(),
-            Options(Readiness.Http(new Uri($"http://localhost:{port}/x")), TimeSpan.FromMilliseconds(500))));
-        Assert.Contains("HTTP 404", ex.Message, StringComparison.Ordinal);
+        // There is a last status only if a request was answered in time, and on a busy machine half a second is not enough
+        // for one (#341). Then it gets more; if the status is just not reported, that ends at the hang guard.
+        string message;
+        var timeout = TimeSpan.FromMilliseconds(500);
+        do
+        {
+            message = (await Assert.ThrowsAsync<TimeoutException>(() => ManagedProcess.StartAsync(Sleep(600),
+                Options(Readiness.Http(new Uri($"http://localhost:{port}/x")), timeout)))).Message;
+            timeout *= 4;
+        }
+        while (message.Contains("(last result: none)", StringComparison.Ordinal) && timeout < HangWatch.Guard);
+        Assert.True(message.Contains("HTTP 404", StringComparison.Ordinal), message);
         listener.Stop();
     }
 
@@ -260,7 +270,7 @@ public sealed class ManagedProcessTests
         {
             var p = await ManagedProcess.StartAsync(
                 Shell("echo ready; sleep 1; exit 4", "echo ready & ping -n 2 127.0.0.1 >nul & exit 4"), Options(SaysReady()), ct);
-            await p.WaitForExitAsync(ct).WaitAsync(BuildCancellationTests.HangGuard, ct);
+            await HangWatch.Within(p.WaitForExitAsync(ct));
             Assert.True(p.HasExited);
             Assert.Equal(4, p.ExitCode);
             Assert.Equal(ServiceStopReason.Exited, p.StopReason);
@@ -340,7 +350,7 @@ public sealed class ManagedProcessTests
         // The child is there until the test ends, so this returns only if the start doesn't wait for it. The bound is
         // a hang guard, and shorter than the five minutes after which the child ends by itself.
         var start = Task.Run(() => ManagedProcess.StartAsync(plan, Options(Readiness.When(_ => Task.FromResult(false), "never"), BuildCancellationTests.HangGuard)));
-        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => start.WaitAsync(BuildCancellationTests.HangGuard));
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => HangWatch.Within(start));
         Assert.True(ex.Message.Contains("exited with code 3", StringComparison.Ordinal), ex.Message);
     }
 

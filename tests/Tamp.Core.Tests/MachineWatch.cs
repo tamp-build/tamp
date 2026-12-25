@@ -1,8 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
-using System.IO;
-using System.Linq;
-using System.Runtime.InteropServices;
+using Tamp.Tests;
 
 namespace Tamp.Core.Tests;
 
@@ -92,67 +90,18 @@ internal sealed class MachineWatch : IDisposable
 
     private void Sample()
     {
-        var before = CpuTimes();
+        var before = MachineLoad.CpuTimes();
         for (var i = 0; ; i++)
         {
             var asked = _now();
             if (_stop.Wait(Interval)) return;
             var late = _now() - asked - Interval;
             if (i % PrintEvery != 0 && late < LateBy) continue;
-            var after = CpuTimes();
+            var after = MachineLoad.CpuTimes();
             var note = string.Create(CultureInfo.InvariantCulture,
-                $"{_now().TotalSeconds,8:0.000}s cpu {Busy(before, after)}, memory {MemoryInUse()}, this note {late.TotalSeconds:0.0}s late, {ProcessState()}");
+                $"{_now().TotalSeconds,8:0.000}s cpu {MachineLoad.Busy(before, after)}, memory {MachineLoad.MemoryInUse()}, this note {late.TotalSeconds:0.0}s late, {ProcessState()}");
             before = after;
             lock (_gate) _notes.Add(note);
         }
-    }
-
-    private static string Busy((ulong Idle, ulong Total)? before, (ulong Idle, ulong Total)? after)
-    {
-        if (before is not { } b || after is not { } a || a.Total <= b.Total) return "?";
-        return string.Create(CultureInfo.InvariantCulture, $"{100 - 100.0 * (a.Idle - b.Idle) / (a.Total - b.Total):0}%");
-    }
-
-    // Of the whole machine, since it started.
-    private static (ulong Idle, ulong Total)? CpuTimes()
-    {
-        if (OperatingSystem.IsWindows())
-            return GetSystemTimes(out var idle, out var kernel, out var user) ? (idle, kernel + user) : null; // kernel includes idle
-        if (!OperatingSystem.IsLinux()) return null;
-        // cpu  user nice system idle iowait irq softirq steal ...
-        var times = File.ReadLines("/proc/stat").First().Split(' ', StringSplitOptions.RemoveEmptyEntries).Skip(1).Take(8)
-            .Select(t => ulong.Parse(t, CultureInfo.InvariantCulture)).ToList();
-        return (times[3] + times[4], times.Aggregate(0UL, (sum, t) => sum + t));
-    }
-
-    private static string MemoryInUse()
-    {
-        if (OperatingSystem.IsWindows())
-        {
-            var status = new MemoryStatus { Length = (uint)Marshal.SizeOf<MemoryStatus>() };
-            if (!GlobalMemoryStatusEx(ref status)) return "?";
-            var committed = 100.0 * (status.TotalPageFile - status.AvailablePageFile) / status.TotalPageFile;
-            return string.Create(CultureInfo.InvariantCulture, $"{status.Load}% ({committed:0}% of the commit limit)");
-        }
-        if (!OperatingSystem.IsLinux()) return "?";
-        var kb = File.ReadLines("/proc/meminfo").Take(3)
-            .Select(l => double.Parse(l.Split(' ', StringSplitOptions.RemoveEmptyEntries)[1], CultureInfo.InvariantCulture)).ToList();
-        return string.Create(CultureInfo.InvariantCulture, $"{100 - 100 * kb[2] / kb[0]:0}%"); // MemTotal, MemFree, MemAvailable
-    }
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool GetSystemTimes(out ulong idle, out ulong kernel, out ulong user);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool GlobalMemoryStatusEx(ref MemoryStatus status);
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct MemoryStatus
-    {
-        public uint Length;
-        public uint Load;
-        public ulong TotalPhysical, AvailablePhysical, TotalPageFile, AvailablePageFile, TotalVirtual, AvailableVirtual, AvailableExtendedVirtual;
     }
 }
