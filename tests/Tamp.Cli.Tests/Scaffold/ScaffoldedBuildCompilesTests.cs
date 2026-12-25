@@ -3,11 +3,13 @@ using System.IO.Compression;
 using System.Reflection;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Tamp.Cli.Scaffold.Commands;
 using Tamp.Cli.Scaffold.Sources;
+using Tamp.Migrate.Verify;
 using Tamp.NetCli.V10;
 using Tamp.Scaffold;
 using Xunit;
@@ -91,9 +93,21 @@ public sealed class ScaffoldedBuildCompilesTests : IDisposable
 
     private readonly string _root = Path.Combine(Path.GetTempPath(), "tamp-init-compile-" + Guid.NewGuid().ToString("N"));
 
-    public ScaffoldedBuildCompilesTests() => Directory.CreateDirectory(_root);
+    // Where the system reports a working directory by its real path, the repository is behind a link here: on macOS the
+    // temp directory always is (/var is /private/var), and a test that compares the two as strings fails only there.
+    public ScaffoldedBuildCompilesTests()
+    {
+        if (OperatingSystem.IsWindows()) Directory.CreateDirectory(_root);
+        else Directory.CreateSymbolicLink(_root, Directory.CreateDirectory(RealRoot).FullName);
+    }
 
-    public void Dispose() { try { Directory.Delete(_root, recursive: true); } catch { } }
+    private string RealRoot => _root + "-real";
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_root, recursive: OperatingSystem.IsWindows()); } catch { }
+        try { if (!OperatingSystem.IsWindows()) Directory.Delete(RealRoot, recursive: true); } catch { }
+    }
 
     private static IEnumerable<string> TemplateNames()
         => new EmbeddedTemplateSource().ListAsync(CancellationToken.None).AsTask().GetAwaiter().GetResult().Select(t => t.Name);
@@ -152,8 +166,16 @@ public sealed class ScaffoldedBuildCompilesTests : IDisposable
         foreach (var directory in new[] { _root, Path.Combine(_root, "b") })
         {
             var build = Assert.Single(PlannedCommands("Compile", directory), l => l.Contains(" build "));
-            Assert.Contains(Path.Combine(_root, "a", "App.slnx"), build);
+            AssertBuildsTheGivenSolution(build);
         }
+    }
+
+    // The build names the solution by the path the system gave it, which has the links in the temp path resolved.
+    private void AssertBuildsTheGivenSolution(string command)
+    {
+        var solution = Regex.Match(command, " build \"?(?<path>[^\"]+?\\.slnx)");
+        Assert.True(solution.Success, command);
+        Assert.Equal(PhysicalPath.Of(Path.Combine(_root, "a", "App.slnx")), PhysicalPath.Of(solution.Groups["path"].Value));
     }
 
     /// <summary>#244: in a linked worktree <c>.git</c> is a file, and the build went on to a root further up.</summary>
@@ -164,7 +186,7 @@ public sealed class ScaffoldedBuildCompilesTests : IDisposable
 
         var build = Assert.Single(PlannedCommands("Compile"), l => l.Contains(" build "));
 
-        Assert.Contains(Path.Combine(_root, "a", "App.slnx"), build);
+        AssertBuildsTheGivenSolution(build);
     }
 
     /// <summary>

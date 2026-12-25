@@ -122,7 +122,7 @@ internal static class ReportWriter
             if (IsTemporary(file) && File.GetLastWriteTimeUtc(file) < DateTime.UtcNow.AddHours(-1)) File.Delete(file);
     });
 
-    private static string Temporary(string target) => $"{target}.{Guid.NewGuid():N}.tmp";
+    internal static string Temporary(string target) => $"{target}.{Guid.NewGuid():N}.tmp";
 
     private static bool Try(Action action)
     {

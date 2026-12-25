@@ -53,6 +53,7 @@ internal sealed partial class FileMigration
     {
         var type = name.Identifier.Text;
         if (!type.EndsWith("Tasks", StringComparison.Ordinal) || name.Parent is not MemberAccessExpressionSyntax access || access.Expression != name || IsTheBuilds(name)) return null;
+        if (access.Parent is InvocationExpressionSyntax call && call.Expression == access && IsMapped(type)) return null; // ToolCall's
         var gap = _mapping.Gaps.Any(g => g.NukeClasses.Contains(type));
         return gap || _imports.Any(ns => ToolClass(ns) == type) ? ForTool(type) : null;
     }

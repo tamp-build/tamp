@@ -216,6 +216,7 @@ internal static class Program
         // Before the first one: a run that stops here has changed nothing.
         if (steps.Find(s => LeadsOut(root, buildDir, s.Path)).Path is { } outside)
             return $"{outside} is reached through a link and is not in {(IsInBuild(root, buildDir, outside) ? "the build directory" : "the repository")}, so nothing was written";
+        if (Unwritable(root, steps.Select(s => s.Path)) is { } blocked) return blocked;
         foreach (var (path, step) in steps)
         {
             try { step(Path.Combine(root, path)); }
@@ -223,6 +224,40 @@ internal static class Program
             written.Add(path);
         }
         return null;
+    }
+
+    // Why the files can't all be written; null when they can. Each is opened as it will be for the change, and nothing is
+    // written to it. For one that is to be made or deleted, its directory has to take a file.
+    private static string? Unwritable(string root, IEnumerable<string> paths)
+    {
+        var blocked = new List<string>();
+        foreach (var path in paths)
+        {
+            var target = Path.Combine(root, path);
+            try
+            {
+                if (File.Exists(target))
+                {
+                    using var file = new FileStream(target, FileMode.Open, FileAccess.Write, FileShare.Read);
+                }
+                else
+                {
+                    var directory = Path.GetDirectoryName(target)!;
+                    while (!Directory.Exists(directory))
+                    {
+                        if (File.Exists(directory)) throw new IOException();
+                        directory = Path.GetDirectoryName(directory)!;
+                    }
+                    using var probe = new FileStream(ReportWriter.Temporary(Path.Combine(directory, ReportFile.Name)), FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                blocked.Add($"{path} ({(!File.Exists(target) ? "its directory can't take a file" : new FileInfo(target).IsReadOnly ? "it is read-only"
+                    : ex is UnauthorizedAccessException ? "this account may not write it" : "another program has it open")})");
+            }
+        }
+        return blocked.Count == 0 ? null : $"the migration has to change what can't be written: {string.Join(", ", blocked)}";
     }
 
     /// <summary>
@@ -236,7 +271,7 @@ internal static class Program
 
     private static readonly UTF8Encoding Utf8 = new(encoderShouldEmitUTF8Identifier: false);
 
-    private static string Rewritten(List<string> written) => written.Count == 0
+    internal static string Rewritten(List<string> written) => written.Count == 0
         ? "No file of the build was changed."
         : $"These files had already been changed: {string.Join(", ", written)}. Undo them with git, clear the problem and run again.";
 
@@ -352,7 +387,8 @@ internal static class Program
         w.WriteLine("  (a syntax error) and its partial error list has no unflagged error in it, it compiles and was");
         w.WriteLine("  not started or did not finish starting in time, or the output of one of these steps could not be");
         w.WriteLine("  read to the end. 5 is not a pass.");
-        w.WriteLine("  6 a report file at the root can't be read or replaced. Checked before anything is changed.");
+        w.WriteLine("  6 a report file at the root can't be read or replaced, or a file the migration has to change can't be");
+        w.WriteLine("  written (read-only, open elsewhere). Checked before anything is changed.");
         w.WriteLine("  7 --verify: the build compiles and does not start. The report has the exception.");
     }
 }

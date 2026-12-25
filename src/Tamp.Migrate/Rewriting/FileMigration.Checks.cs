@@ -68,15 +68,20 @@ internal sealed partial class FileMigration
             if (!(id.FirstAncestorOrSelf<TypeDeclarationSyntax>() is InterfaceDeclarationSyntax || (_nukeBuildStatic && !InBuildClass(id))) || IsBuildsOwn(id, id.Identifier.Text)) return false;
             if (!IsReference(id)) return false;
         }
-        var whole = access ?? (ExpressionSyntax)id;
+        WriteOut(access ?? (ExpressionSyntax)id, id.Identifier.Text, to);
+        return true;
+    }
+
+    // The whole expression becomes what the member's `in_interface` text says.
+    private void WriteOut(ExpressionSyntax whole, string member, string to)
+    {
         if (whole.Parent is ArgumentSyntax { Parent: ArgumentListSyntax { Parent: InvocationExpressionSyntax nameOf } } && IsNameof(nameOf) && !PublicInTamp(to))
         {
             // `nameof` takes a name, not an expression: the string is what it gave.
-            Edit(nameOf, n => SyntaxFactory.LiteralExpression(SyntaxKind.StringLiteralExpression, SyntaxFactory.Literal(id.Identifier.Text)).WithTriviaFrom(n));
-            return true;
+            Edit(nameOf, n => SyntaxFactory.LiteralExpression(SyntaxKind.StringLiteralExpression, SyntaxFactory.Literal(member)).WithTriviaFrom(n));
+            return;
         }
         Edit(whole, n => SyntaxFactory.ParseExpression(InScope(to)).WithTriviaFrom(n));
-        return true;
     }
 
     // `in_interface` names a public static member of TampBuild, and writes out what a protected one returns.
@@ -140,8 +145,42 @@ internal sealed partial class FileMigration
             var kept = attribute.ArgumentList!.Arguments.Remove(Property(attribute, "GenerateProjects")!);
             return attribute.WithArgumentList(kept.Count == 0 ? null : attribute.ArgumentList.WithArguments(kept));
         });
+        KeepComments(a);
         if (on) Resolve(a, rule);
         else Site(a, rule, Outcome.Applied, null);
+    }
+
+    // The members with an attribute, or an argument of one, that the rewrite takes out.
+    private readonly HashSet<MemberDeclarationSyntax> _attributesCut = [];
+
+    private void KeepComments(SyntaxNode inMember)
+    {
+        if (inMember.FirstAncestorOrSelf<MemberDeclarationSyntax>() is { } member) _attributesCut.Add(member);
+    }
+
+    // The comments among a member's attributes that went with what was taken out get lines of their own above the member.
+    private void CommentsOfCutAttributes()
+    {
+        foreach (var member in _attributesCut)
+        {
+            var written = Comments(member).ToList();
+            if (written.Count == 0) continue;
+            Edit(member, n =>
+            {
+                var left = Comments((MemberDeclarationSyntax)n).ToList();
+                var lost = written.Where(c => !left.Remove(c)).ToList();
+                return lost.Count == 0 ? n : WithMarkers(member, n, lost);
+            });
+        }
+
+        // Not the ones in front of the member: they stay where they are.
+        static IEnumerable<string> Comments(MemberDeclarationSyntax member)
+        {
+            var first = member.GetFirstToken();
+            return member.AttributeLists.SelectMany(l => l.DescendantTokens())
+                .SelectMany(t => t == first ? t.TrailingTrivia : t.LeadingTrivia.Concat(t.TrailingTrivia))
+                .Where(t => t.IsKind(SyntaxKind.SingleLineCommentTrivia) || t.IsKind(SyntaxKind.MultiLineCommentTrivia)).Select(t => t.ToString());
+        }
     }
 
     // `Solution.MyProject` where NUKE generated `MyProject`.
@@ -161,7 +200,7 @@ internal sealed partial class FileMigration
     private void RedeclaredTarget(PropertyDeclarationSyntax p)
     {
         if (!ComponentSyntax.IsTarget(p.Type) || p.ExplicitInterfaceSpecifier is not null || p.Parent is not InterfaceDeclarationSyntax owner) return;
-        if (Rules("member").FirstOrDefault(r => r.Handler == "redeclared-target") is not { } rule || (_migrated && !IsMarked(p, rule.Id))) return;
+        if (Rules("member").FirstOrDefault(r => r.Handler == "redeclared-target") is not { } rule) return; // in a finished build too: Tamp never starts with one
         if (_build.Components.RedeclaresTarget(owner, p.Identifier.Text)) Resolve(p, rule);
     }
 
@@ -268,8 +307,9 @@ internal sealed partial class FileMigration
         if (taken.Contains(true)) return false;
         if (taken.Contains(null)) return lambdas ? null : false; // NUKE's takes no value but an expression held in a variable
         if (lambdas) return true;
-        // Anything but Main's own array: in a NUKE build it can only be an expression that yields a target.
-        return !_migrated && !(arguments is [{ Expression: var passed }] && Named(passed) is [var symbol] && Declaration(symbol).Type is ArrayTypeSyntax);
+        // Anything but Main's own array: in a NUKE build it can only be an expression that yields a target, or an array of them.
+        return !_migrated && !(arguments is [{ Expression: var passed }] && Named(passed) is [var symbol]
+            && Declaration(symbol).Type is ArrayTypeSyntax { ElementType: var element } && element.ToString() is "string" or "String" or "System.String");
     }
 
     // The build's own methods of a name that a call can mean, those with one type parameter.
