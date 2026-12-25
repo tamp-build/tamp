@@ -55,6 +55,12 @@ public sealed record CommandPlan
 
     internal bool IsSuccess(int exitCode) => SuccessExitCodes.Contains(exitCode);
 
+    /// <summary>
+    /// For a tool that can exit with a success code and not have done its job (#337): looks at what the run left, and says
+    /// what is wrong with it, or null. <see cref="ProcessRunner"/> asks after a run with a success code, and throws.
+    /// </summary>
+    internal Func<string?>? ProblemAfterSuccess { get; init; }
+
     // Shared instance: record equality compares the list by reference.
     private static readonly IReadOnlyList<int> ZeroOnly = [0];
 

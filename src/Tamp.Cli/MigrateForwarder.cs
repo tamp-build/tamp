@@ -117,6 +117,7 @@ internal static class MigrateForwarder
             RedirectStandardError = true,
         };
         foreach (var a in arguments) psi.ArgumentList.Add(a);
+        SdkVariables.Record(psi.Environment); // for a build, which `tamp mcp` starts this way
 
         // A signal to this process while the child runs is the child's too, if it is one that gets time to clean up.
         using var signals = stop.Grace > TimeSpan.Zero && !OperatingSystem.IsWindows() ? new ChildSignals(once: true) : null;

@@ -83,6 +83,19 @@ public sealed class McpServerProcessTests : IDisposable
         Assert.False(_repository.Left("published"), server.Report);
     }
 
+    /// <summary>#336: of the variables that name an SDK, a build has those the server was started with, and not those of `dotnet run`.</summary>
+    [Fact]
+    public void A_Build_Gets_The_Sdk_Variables_Of_The_Servers_Environment()
+    {
+        var sdks = _repository.SdksOfTheBuild();
+        using var server = _repository.Serve(("MSBuildSDKsPath", sdks));
+
+        var (run, _) = server.Ask("run_target", ("target", "Variables"));
+
+        Assert.True(run.GetProperty("exitCode").GetInt32() == 0, server.Report);
+        Assert.Equal($"sdks='{sdks}' extensions=''", _repository.Read("variables"));
+    }
+
     // ------------------------------------------------------------------ a build that has to stop
 
     [Fact]

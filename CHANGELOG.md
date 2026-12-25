@@ -29,6 +29,15 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
 
 - **The help links of the analyzer rules TAMP002 to TAMP007 lead somewhere** ([#247](https://github.com/tamp-build/tamp/issues/247)). The six pages did not exist. They are now in [docs/analyzers](https://github.com/tamp-build/tamp/tree/main/docs/analyzers), and the link of the version you have installed works too.
 
+- **A build on SDK 11 can use an older .NET SDK** ([#336](https://github.com/tamp-build/tamp/issues/336)). `DotNet.Build` from `Tamp.NetCli.V8`, `V9` or `V10`, where a `global.json` selects that SDK, failed with `MSB4062` or `MSB4061`. `dotnet run` of SDK 11, which starts the build, points `MSBuildSDKsPath` and `MSBuildExtensionsPath` at its own directories, and every command of the build inherited them. The build now removes them when it starts. Builds that run on SDK 10 were not affected.
+
+  - **If you set the two variables to `""` in your targets** to get around this, you can remove that.
+  - Values that you set yourself, in the shell or for a command, are kept. This needs the new version of the `tamp` tool, too: with an older one, or with `dotnet run --project build`, a value from the shell that names the directory of an installed SDK is removed. Set it in the `EnvironmentVariables` of the command then.
+
+- **`DotNetCoverage.Collect` fails when it could not collect anything because of a long path on Windows** ([#337](https://github.com/tamp-build/tamp/issues/337)). If `dotnet-coverage` is installed at a path that is too long for its profiler, it writes an empty file and exits 0. With `[NuGetPackage]` this happens when the path of the repository has more than about 88 characters. The target passed without coverage.
+
+  **If a target now fails with "collected nothing"**, its coverage was empty before, too. Use a shorter path for the repository, or install the tool with `dotnet tool install --global dotnet-coverage` and set `UseSystemPath = true` on its `[NuGetPackage]`.
+
 - **DefectDojo and Dependency-Track now get everything the scanners wrote** ([#252](https://github.com/tamp-build/tamp/issues/252)). `SecurityPush` read each file and sent what `Tamp.Sarif` and `Tamp.Sbom` had a property for. The rest was missing on the server, while the files in `artifacts/security/` had it: rule `help`, fixes, code flows and related locations of findings; supplier, publisher, authors, `cpe`, copyright, external references and `metadata.tools` of an SBOM. `sast.sarif` had lost the same on disk.
 
   - **The CVE and Trivy reports** are sent as they are on disk.
