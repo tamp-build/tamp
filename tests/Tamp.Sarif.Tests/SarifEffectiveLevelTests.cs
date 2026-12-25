@@ -130,8 +130,8 @@ public class SarifEffectiveLevelTests
             AssertSame(rulesBefore[i]!["defaultConfiguration"], rulesAfter[i]!["defaultConfiguration"], $"rules[{i}].defaultConfiguration");
 
         AssertSame(
-            before["invocations"]![0]!["ruleConfigurationOverrides"],
-            after["invocations"]![0]!["ruleConfigurationOverrides"],
+            before["invocations"]?.AsArray().FirstOrDefault()?["ruleConfigurationOverrides"],
+            after["invocations"]?.AsArray().FirstOrDefault()?["ruleConfigurationOverrides"],
             "ruleConfigurationOverrides");
     }
 

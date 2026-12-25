@@ -1,0 +1,183 @@
+{
+  "$schema": "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/main/sarif-2.1/schema/sarif-schema-2.1.0.json",
+  "version": "2.1.0",
+  "runs": [
+    {
+      "addresses": [],
+      "artifacts": [
+        {
+          "length": -1,
+          "location": {
+            "index": -1,
+            "uri": "file:///C:/work/fix/old.cdx.json"
+          },
+          "parentIndex": -1,
+          "roles": []
+        }
+      ],
+      "graphs": [],
+      "invocations": [],
+      "language": "en-US",
+      "logicalLocations": [],
+      "newlineSequences": [
+        "\r\n",
+        "\n"
+      ],
+      "policies": [],
+      "redactionTokens": [],
+      "results": [
+        {
+          "partialFingerprints": {
+            "primaryLocationLineHash": "748db62fb73ea8f994adbdb9fe807cff12f74456a7685877d1c300bea24e7590"
+          },
+          "attachments": [],
+          "codeFlows": [],
+          "fixes": [],
+          "graphTraversals": [],
+          "graphs": [],
+          "kind": "fail",
+          "level": "warning",
+          "locations": [
+            {
+              "annotations": [],
+              "id": -1,
+              "logicalLocations": [],
+              "physicalLocation": {
+                "artifactLocation": {
+                  "index": -1,
+                  "uri": "file:///C:/work/fix/old.cdx.json"
+                }
+              },
+              "relationships": []
+            }
+          ],
+          "message": {
+            "arguments": [],
+            "text": "Package 'Newtonsoft.Json@9.0.1' is vulnerable to 'CVE-2024-21907' (also known as 'GHSA-5crp-9r3c-p9vr')."
+          },
+          "rank": -1,
+          "relatedLocations": [],
+          "ruleId": "CVE-2024-21907",
+          "ruleIndex": 0,
+          "stacks": [],
+          "taxa": []
+        },
+        {
+          "partialFingerprints": {
+            "primaryLocationLineHash": "4f68e506c8510b0ba0625b1ba4171b4022e3824dcefce3fa6447f4aae2b675e0"
+          },
+          "attachments": [],
+          "codeFlows": [],
+          "fixes": [],
+          "graphTraversals": [],
+          "graphs": [],
+          "kind": "fail",
+          "level": "warning",
+          "locations": [
+            {
+              "annotations": [],
+              "id": -1,
+              "logicalLocations": [],
+              "physicalLocation": {
+                "artifactLocation": {
+                  "index": -1,
+                  "uri": "file:///C:/work/fix/old.cdx.json"
+                }
+              },
+              "relationships": []
+            }
+          ],
+          "message": {
+            "arguments": [],
+            "text": "Package 'System.Text.Encodings.Web@4.5.0' is vulnerable to 'CVE-2021-26701' (also known as 'BIT-dotnet-2021-26701', 'BIT-dotnet-sdk-2021-26701', 'BIT-powershell-2021-26701', 'GHSA-ghhp-997w-qr28')."
+          },
+          "rank": -1,
+          "relatedLocations": [],
+          "ruleId": "CVE-2021-26701",
+          "ruleIndex": 1,
+          "stacks": [],
+          "taxa": []
+        }
+      ],
+      "runAggregates": [],
+      "taxonomies": [],
+      "threadFlowLocations": [],
+      "tool": {
+        "driver": {
+          "contents": [
+            "localizedData",
+            "nonLocalizedData"
+          ],
+          "informationUri": "https://github.com/google/osv-scanner",
+          "isComprehensive": false,
+          "language": "en-US",
+          "locations": [],
+          "name": "osv-scanner",
+          "notifications": [],
+          "rules": [
+            {
+              "deprecatedIds": [
+                "CVE-2024-21907",
+                "GHSA-5crp-9r3c-p9vr"
+              ],
+              "fullDescription": {
+                "markdown": "Newtonsoft.Json prior to version 13.0.1 is vulnerable to Insecure Defaults due to improper handling of expressions with high nesting level that lead to StackOverFlow exception or high CPU and RAM usage. Exploiting this vulnerability results in Denial Of Service (DoS). \n\nThe serialization and deserialization path have different properties regarding the issue.\n\nDeserializing methods (like `JsonConvert.DeserializeObject`) will process the input that results in burning the CPU, allocating memory, and consuming a thread of execution. Quite high nesting level (>10kk, or 9.5MB of `{a:{a:{...` input) is needed to achieve the latency over 10 seconds, depending on the hardware.\n\nSerializing methods (like `JsonConvert.Serialize` or `JObject.ToString`) will throw StackOverFlow exception with the nesting level of around 20k.\n\nTo mitigate the issue one either need to update Newtonsoft.Json to 13.0.1 or set `MaxDepth` parameter in the `JsonSerializerSettings`. This can be done globally with the following statement. After that the parsing of the nested input will fail fast with `Newtonsoft.Json.JsonReaderException`:\n\n``` \nJsonConvert.DefaultSettings = () => new JsonSerializerSettings { MaxDepth = 128 };\n```\n\nRepro code:\n```\n//Create a string representation of an highly nested object (JSON serialized)\nint nRep = 25000;\nstring json = string.Concat(Enumerable.Repeat(\"{a:\", nRep)) + \"1\" +\n string.Concat(Enumerable.Repeat(\"}\", nRep));\n\n//Parse this object (leads to high CPU/RAM consumption)\nvar parsedJson = JsonConvert.DeserializeObject(json);\n\n// Methods below all throw stack overflow with nRep around 20k and higher\n// string a = parsedJson.ToString();\n// string b = JsonConvert.SerializeObject(parsedJson);\n```\n\n### Additional affected product and version information\n**The original statement about the problem only affecting IIS applications is misleading.** Any application is affected, however the IIS has a behavior that stops restarting the instance after some time resulting in a harder-to-fix DoS.**",
+                "text": "Newtonsoft.Json prior to version 13.0.1 is vulnerable to Insecure Defaults due to improper handling of expressions with high nesting level that lead to StackOverFlow exception or high CPU and RAM usage. Exploiting this vulnerability results in Denial Of Service (DoS). \n\nThe serialization and deserialization path have different properties regarding the issue.\n\nDeserializing methods (like `JsonConvert.DeserializeObject`) will process the input that results in burning the CPU, allocating memory, and consuming a thread of execution. Quite high nesting level (>10kk, or 9.5MB of `{a:{a:{...` input) is needed to achieve the latency over 10 seconds, depending on the hardware.\n\nSerializing methods (like `JsonConvert.Serialize` or `JObject.ToString`) will throw StackOverFlow exception with the nesting level of around 20k.\n\nTo mitigate the issue one either need to update Newtonsoft.Json to 13.0.1 or set `MaxDepth` parameter in the `JsonSerializerSettings`. This can be done globally with the following statement. After that the parsing of the nested input will fail fast with `Newtonsoft.Json.JsonReaderException`:\n\n``` \nJsonConvert.DefaultSettings = () => new JsonSerializerSettings { MaxDepth = 128 };\n```\n\nRepro code:\n```\n//Create a string representation of an highly nested object (JSON serialized)\nint nRep = 25000;\nstring json = string.Concat(Enumerable.Repeat(\"{a:\", nRep)) + \"1\" +\n string.Concat(Enumerable.Repeat(\"}\", nRep));\n\n//Parse this object (leads to high CPU/RAM consumption)\nvar parsedJson = JsonConvert.DeserializeObject(json);\n\n// Methods below all throw stack overflow with nRep around 20k and higher\n// string a = parsedJson.ToString();\n// string b = JsonConvert.SerializeObject(parsedJson);\n```\n\n### Additional affected product and version information\n**The original statement about the problem only affecting IIS applications is misleading.** Any application is affected, however the IIS has a behavior that stops restarting the instance after some time resulting in a harder-to-fix DoS.**"
+              },
+              "help": {
+                "markdown": "**Your dependency is vulnerable to [CVE-2024-21907](https://osv.dev/CVE-2024-21907)**.\n\n## [GHSA-5crp-9r3c-p9vr](https://osv.dev/GHSA-5crp-9r3c-p9vr)\n\n<details>\n<summary>Details</summary>\n\n> Newtonsoft.Json prior to version 13.0.1 is vulnerable to Insecure Defaults due to improper handling of expressions with high nesting level that lead to StackOverFlow exception or high CPU and RAM usage. Exploiting this vulnerability results in Denial Of Service (DoS). \n> \n> The serialization and deserialization path have different properties regarding the issue.\n> \n> Deserializing methods (like `JsonConvert.DeserializeObject`) will process the input that results in burning the CPU, allocating memory, and consuming a thread of execution. Quite high nesting level (>10kk, or 9.5MB of `{a:{a:{...` input) is needed to achieve the latency over 10 seconds, depending on the hardware.\n> \n> Serializing methods (like `JsonConvert.Serialize` or `JObject.ToString`) will throw StackOverFlow exception with the nesting level of around 20k.\n> \n> To mitigate the issue one either need to update Newtonsoft.Json to 13.0.1 or set `MaxDepth` parameter in the `JsonSerializerSettings`. This can be done globally with the following statement. After that the parsing of the nested input will fail fast with `Newtonsoft.Json.JsonReaderException`:\n> \n> ``` \n> JsonConvert.DefaultSettings = () => new JsonSerializerSettings { MaxDepth = 128 };\n> ```\n> \n> Repro code:\n> ```\n> //Create a string representation of an highly nested object (JSON serialized)\n> int nRep = 25000;\n> string json = string.Concat(Enumerable.Repeat(\"{a:\", nRep)) + \"1\" +\n>  string.Concat(Enumerable.Repeat(\"}\", nRep));\n> \n> //Parse this object (leads to high CPU/RAM consumption)\n> var parsedJson = JsonConvert.DeserializeObject(json);\n> \n> // Methods below all throw stack overflow with nRep around 20k and higher\n> // string a = parsedJson.ToString();\n> // string b = JsonConvert.SerializeObject(parsedJson);\n> ```\n> \n> ### Additional affected product and version information\n> **The original statement about the problem only affecting IIS applications is misleading.** Any application is affected, however the IIS has a behavior that stops restarting the instance after some time resulting in a harder-to-fix DoS.**\n\n</details>\n\n---\n\n### Affected Packages\n\n| Source | Package Name | Package Version |\n| --- | --- | --- |\n| sbom:C:/work/fix/old.cdx.json | Newtonsoft.Json | 9.0.1 |\n\n## Remediation\n\nTo fix these vulnerabilities, update the vulnerabilities past the listed fixed versions below.\n\n### Fixed Versions\n\n| Vulnerability ID | Package Name | Fixed Version |\n| --- | --- | --- |\n| GHSA-5crp-9r3c-p9vr | Newtonsoft.Json | 13.0.1 |\n\nIf you believe these vulnerabilities do not affect your code and wish to ignore them, add them to the ignore list in an\n`osv-scanner.toml` file located in the same directory as the lockfile containing the vulnerable dependency.\n\nSee the format and more options in our documentation here: https://google.github.io/osv-scanner/configuration/\n\nAdd or append these values to the following config files to ignore this vulnerability:\n\n`C:/work\\fix\\osv-scanner.toml`\n\n```\n[[IgnoredVulns]]\nid = \"CVE-2024-21907\"\nreason = \"Your reason for ignoring this vulnerability\"\n```\n",
+                "text": "**Your dependency is vulnerable to [CVE-2024-21907](https://osv.dev/CVE-2024-21907)**.\n\n## [GHSA-5crp-9r3c-p9vr](https://osv.dev/GHSA-5crp-9r3c-p9vr)\n\n<details>\n<summary>Details</summary>\n\n> Newtonsoft.Json prior to version 13.0.1 is vulnerable to Insecure Defaults due to improper handling of expressions with high nesting level that lead to StackOverFlow exception or high CPU and RAM usage. Exploiting this vulnerability results in Denial Of Service (DoS). \n> \n> The serialization and deserialization path have different properties regarding the issue.\n> \n> Deserializing methods (like `JsonConvert.DeserializeObject`) will process the input that results in burning the CPU, allocating memory, and consuming a thread of execution. Quite high nesting level (>10kk, or 9.5MB of `{a:{a:{...` input) is needed to achieve the latency over 10 seconds, depending on the hardware.\n> \n> Serializing methods (like `JsonConvert.Serialize` or `JObject.ToString`) will throw StackOverFlow exception with the nesting level of around 20k.\n> \n> To mitigate the issue one either need to update Newtonsoft.Json to 13.0.1 or set `MaxDepth` parameter in the `JsonSerializerSettings`. This can be done globally with the following statement. After that the parsing of the nested input will fail fast with `Newtonsoft.Json.JsonReaderException`:\n> \n> ``` \n> JsonConvert.DefaultSettings = () => new JsonSerializerSettings { MaxDepth = 128 };\n> ```\n> \n> Repro code:\n> ```\n> //Create a string representation of an highly nested object (JSON serialized)\n> int nRep = 25000;\n> string json = string.Concat(Enumerable.Repeat(\"{a:\", nRep)) + \"1\" +\n>  string.Concat(Enumerable.Repeat(\"}\", nRep));\n> \n> //Parse this object (leads to high CPU/RAM consumption)\n> var parsedJson = JsonConvert.DeserializeObject(json);\n> \n> // Methods below all throw stack overflow with nRep around 20k and higher\n> // string a = parsedJson.ToString();\n> // string b = JsonConvert.SerializeObject(parsedJson);\n> ```\n> \n> ### Additional affected product and version information\n> **The original statement about the problem only affecting IIS applications is misleading.** Any application is affected, however the IIS has a behavior that stops restarting the instance after some time resulting in a harder-to-fix DoS.**\n\n</details>\n\n---\n\n### Affected Packages\n\n| Source | Package Name | Package Version |\n| --- | --- | --- |\n| sbom:C:/work/fix/old.cdx.json | Newtonsoft.Json | 9.0.1 |\n\n## Remediation\n\nTo fix these vulnerabilities, update the vulnerabilities past the listed fixed versions below.\n\n### Fixed Versions\n\n| Vulnerability ID | Package Name | Fixed Version |\n| --- | --- | --- |\n| GHSA-5crp-9r3c-p9vr | Newtonsoft.Json | 13.0.1 |\n\nIf you believe these vulnerabilities do not affect your code and wish to ignore them, add them to the ignore list in an\n`osv-scanner.toml` file located in the same directory as the lockfile containing the vulnerable dependency.\n\nSee the format and more options in our documentation here: https://google.github.io/osv-scanner/configuration/\n\nAdd or append these values to the following config files to ignore this vulnerability:\n\n`C:/work\\fix\\osv-scanner.toml`\n\n```\n[[IgnoredVulns]]\nid = \"CVE-2024-21907\"\nreason = \"Your reason for ignoring this vulnerability\"\n```\n"
+              },
+              "id": "CVE-2024-21907",
+              "name": "CVE-2024-21907",
+              "properties": {
+                "security-severity": "7.5"
+              },
+              "relationships": [],
+              "shortDescription": {
+                "markdown": "CVE-2024-21907: Improper Handling of Exceptional Conditions in Newtonsoft.Json",
+                "text": "CVE-2024-21907: Improper Handling of Exceptional Conditions in Newtonsoft.Json"
+              }
+            },
+            {
+              "deprecatedIds": [
+                "CVE-2021-26701",
+                "BIT-dotnet-2021-26701",
+                "BIT-dotnet-sdk-2021-26701",
+                "BIT-powershell-2021-26701",
+                "GHSA-ghhp-997w-qr28"
+              ],
+              "fullDescription": {
+                "markdown": ".NET Core Remote Code Execution Vulnerability This CVE ID is unique from CVE-2021-24112.\n\n### Executive summary\n\nMicrosoft is releasing this security advisory to provide information about a vulnerability in .NET 5.0, .NET Core 3.1, and .NET Core 2.1. This advisory also provides guidance on what developers can do to update their applications to remove this vulnerability.\n\nA remote code execution vulnerability exists in .NET 5 and .NET Core due to how text encoding is performed.\n\n### Discussion\n\nDiscussion for this issue can be found at dotnet/runtime#49377\n\n### Mitigation factors\n\nMicrosoft has not identified any mitigating factors for this vulnerability.\n\n### Affected software\n\nThe vulnerable package is `System.Text.Encodings.Web` . Upgrading your package and redeploying your app should be sufficient to address this vulnerability.\n\nVulnerable package versions:\n\nAny .NET 5, .NET Core, or .NET Framework based application that uses the System.Text.Encodings.Web package with a vulnerable version listed below.\n\nPackage Name | Vulnerable Versions | Secure Versions\n-|-|-\nSystem.Text.Encodings.Web | 4.0.0 - 4.5.0 | 4.5.1\nSystem.Text.Encodings.Web |  4.6.0-4.7.1 | 4.7.2\nSystem.Text.Encodings.Web | 5.0.0 |  5.0.1\n\n\nPlease validate that each of the .NET versions you are using is in support. Security updates are only provided for supported .NET versions.\n\n",
+                "text": ".NET Core Remote Code Execution Vulnerability This CVE ID is unique from CVE-2021-24112.\n\n### Executive summary\n\nMicrosoft is releasing this security advisory to provide information about a vulnerability in .NET 5.0, .NET Core 3.1, and .NET Core 2.1. This advisory also provides guidance on what developers can do to update their applications to remove this vulnerability.\n\nA remote code execution vulnerability exists in .NET 5 and .NET Core due to how text encoding is performed.\n\n### Discussion\n\nDiscussion for this issue can be found at dotnet/runtime#49377\n\n### Mitigation factors\n\nMicrosoft has not identified any mitigating factors for this vulnerability.\n\n### Affected software\n\nThe vulnerable package is `System.Text.Encodings.Web` . Upgrading your package and redeploying your app should be sufficient to address this vulnerability.\n\nVulnerable package versions:\n\nAny .NET 5, .NET Core, or .NET Framework based application that uses the System.Text.Encodings.Web package with a vulnerable version listed below.\n\nPackage Name | Vulnerable Versions | Secure Versions\n-|-|-\nSystem.Text.Encodings.Web | 4.0.0 - 4.5.0 | 4.5.1\nSystem.Text.Encodings.Web |  4.6.0-4.7.1 | 4.7.2\nSystem.Text.Encodings.Web | 5.0.0 |  5.0.1\n\n\nPlease validate that each of the .NET versions you are using is in support. Security updates are only provided for supported .NET versions.\n\n"
+              },
+              "help": {
+                "markdown": "**Your dependency is vulnerable to [CVE-2021-26701](https://osv.dev/CVE-2021-26701)**.\n\n## [GHSA-ghhp-997w-qr28](https://osv.dev/GHSA-ghhp-997w-qr28)\n\n<details>\n<summary>Details</summary>\n\n> .NET Core Remote Code Execution Vulnerability This CVE ID is unique from CVE-2021-24112.\n> \n> ### Executive summary\n> \n> Microsoft is releasing this security advisory to provide information about a vulnerability in .NET 5.0, .NET Core 3.1, and .NET Core 2.1. This advisory also provides guidance on what developers can do to update their applications to remove this vulnerability.\n> \n> A remote code execution vulnerability exists in .NET 5 and .NET Core due to how text encoding is performed.\n> \n> ### Discussion\n> \n> Discussion for this issue can be found at dotnet/runtime#49377\n> \n> ### Mitigation factors\n> \n> Microsoft has not identified any mitigating factors for this vulnerability.\n> \n> ### Affected software\n> \n> The vulnerable package is `System.Text.Encodings.Web` . Upgrading your package and redeploying your app should be sufficient to address this vulnerability.\n> \n> Vulnerable package versions:\n> \n> Any .NET 5, .NET Core, or .NET Framework based application that uses the System.Text.Encodings.Web package with a vulnerable version listed below.\n> \n> Package Name | Vulnerable Versions | Secure Versions\n> -|-|-\n> System.Text.Encodings.Web | 4.0.0 - 4.5.0 | 4.5.1\n> System.Text.Encodings.Web |  4.6.0-4.7.1 | 4.7.2\n> System.Text.Encodings.Web | 5.0.0 |  5.0.1\n> \n> \n> Please validate that each of the .NET versions you are using is in support. Security updates are only provided for supported .NET versions.\n> \n> \n\n</details>\n\n---\n\n### Affected Packages\n\n| Source | Package Name | Package Version |\n| --- | --- | --- |\n| sbom:C:/work/fix/old.cdx.json | System.Text.Encodings.Web | 4.5.0 |\n\n## Remediation\n\nTo fix these vulnerabilities, update the vulnerabilities past the listed fixed versions below.\n\n### Fixed Versions\n\n| Vulnerability ID | Package Name | Fixed Version |\n| --- | --- | --- |\n| GHSA-ghhp-997w-qr28 | System.Text.Encodings.Web | 4.5.1, 4.7.2, 5.0.1 |\n\nIf you believe these vulnerabilities do not affect your code and wish to ignore them, add them to the ignore list in an\n`osv-scanner.toml` file located in the same directory as the lockfile containing the vulnerable dependency.\n\nSee the format and more options in our documentation here: https://google.github.io/osv-scanner/configuration/\n\nAdd or append these values to the following config files to ignore this vulnerability:\n\n`C:/work\\fix\\osv-scanner.toml`\n\n```\n[[IgnoredVulns]]\nid = \"CVE-2021-26701\"\nreason = \"Your reason for ignoring this vulnerability\"\n```\n",
+                "text": "**Your dependency is vulnerable to [CVE-2021-26701](https://osv.dev/CVE-2021-26701)**.\n\n## [GHSA-ghhp-997w-qr28](https://osv.dev/GHSA-ghhp-997w-qr28)\n\n<details>\n<summary>Details</summary>\n\n> .NET Core Remote Code Execution Vulnerability This CVE ID is unique from CVE-2021-24112.\n> \n> ### Executive summary\n> \n> Microsoft is releasing this security advisory to provide information about a vulnerability in .NET 5.0, .NET Core 3.1, and .NET Core 2.1. This advisory also provides guidance on what developers can do to update their applications to remove this vulnerability.\n> \n> A remote code execution vulnerability exists in .NET 5 and .NET Core due to how text encoding is performed.\n> \n> ### Discussion\n> \n> Discussion for this issue can be found at dotnet/runtime#49377\n> \n> ### Mitigation factors\n> \n> Microsoft has not identified any mitigating factors for this vulnerability.\n> \n> ### Affected software\n> \n> The vulnerable package is `System.Text.Encodings.Web` . Upgrading your package and redeploying your app should be sufficient to address this vulnerability.\n> \n> Vulnerable package versions:\n> \n> Any .NET 5, .NET Core, or .NET Framework based application that uses the System.Text.Encodings.Web package with a vulnerable version listed below.\n> \n> Package Name | Vulnerable Versions | Secure Versions\n> -|-|-\n> System.Text.Encodings.Web | 4.0.0 - 4.5.0 | 4.5.1\n> System.Text.Encodings.Web |  4.6.0-4.7.1 | 4.7.2\n> System.Text.Encodings.Web | 5.0.0 |  5.0.1\n> \n> \n> Please validate that each of the .NET versions you are using is in support. Security updates are only provided for supported .NET versions.\n> \n> \n\n</details>\n\n---\n\n### Affected Packages\n\n| Source | Package Name | Package Version |\n| --- | --- | --- |\n| sbom:C:/work/fix/old.cdx.json | System.Text.Encodings.Web | 4.5.0 |\n\n## Remediation\n\nTo fix these vulnerabilities, update the vulnerabilities past the listed fixed versions below.\n\n### Fixed Versions\n\n| Vulnerability ID | Package Name | Fixed Version |\n| --- | --- | --- |\n| GHSA-ghhp-997w-qr28 | System.Text.Encodings.Web | 4.5.1, 4.7.2, 5.0.1 |\n\nIf you believe these vulnerabilities do not affect your code and wish to ignore them, add them to the ignore list in an\n`osv-scanner.toml` file located in the same directory as the lockfile containing the vulnerable dependency.\n\nSee the format and more options in our documentation here: https://google.github.io/osv-scanner/configuration/\n\nAdd or append these values to the following config files to ignore this vulnerability:\n\n`C:/work\\fix\\osv-scanner.toml`\n\n```\n[[IgnoredVulns]]\nid = \"CVE-2021-26701\"\nreason = \"Your reason for ignoring this vulnerability\"\n```\n"
+              },
+              "id": "CVE-2021-26701",
+              "name": "CVE-2021-26701",
+              "properties": {
+                "security-severity": "9.8"
+              },
+              "relationships": [],
+              "shortDescription": {
+                "markdown": "CVE-2021-26701: .NET Core Remote Code Execution Vulnerability",
+                "text": "CVE-2021-26701: .NET Core Remote Code Execution Vulnerability"
+              }
+            }
+          ],
+          "supportedTaxonomies": [],
+          "taxa": [],
+          "version": "2.3.8"
+        },
+        "extensions": []
+      },
+      "translations": [],
+      "versionControlProvenance": [],
+      "webRequests": [],
+      "webResponses": []
+    }
+  ],
+  "properties": {}
+}

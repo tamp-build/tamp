@@ -70,19 +70,13 @@ This release: https://github.com/tamp-build/tamp/releases/tag/v$(Version)</Packa
     Skipped for test projects on purpose — we want SARIF focused on
     production code, not test scaffolding.
 
-    ErrorLog is set here (not via /p:ErrorLog=…) so MSBuild evaluates
-    $(MSBuildProjectName) per-project at load time. Passing /p:ErrorLog=
-    on the command line treats the value as a literal and every project
-    would clobber the same SARIF file.
+    The condition on IsTestProject works here because MSBuild evaluates
+    items after all properties. A property with that condition does not:
+    ErrorLog is in Directory.Build.targets.
   -->
   <ItemGroup Condition="'$(IncludeSecurityAnalyzers)' == 'true' AND '$(IsTestProject)' != 'true'">
     <PackageReference Include="SonarAnalyzer.CSharp" PrivateAssets="all" IncludeAssets="analyzers;build" />
     <PackageReference Include="Roslynator.Analyzers" PrivateAssets="all" IncludeAssets="analyzers;build" />
   </ItemGroup>
-
-  <PropertyGroup Condition="'$(IncludeSecurityAnalyzers)' == 'true' AND '$(IsTestProject)' != 'true'">
-    <ErrorLog>$(MSBuildThisFileDirectory)artifacts/security/roslyn/$(MSBuildProjectName)-$(TargetFramework).sarif,version=2.1</ErrorLog>
-    <ReportAnalyzer>true</ReportAnalyzer>
-  </PropertyGroup>
 
 </Project>

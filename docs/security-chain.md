@@ -65,12 +65,16 @@ Dependency-Track and/or `TAMP_DD_URL/TAMP_DD_TOKEN/TAMP_DD_ENGAGEMENT_ID`
 to push to DefectDojo. Without them `SecurityPush` logs a clean skip
 and the producer half still runs.
 
-For the Roslyn semantic-SAST leg you also need a `Directory.Build.props`
-that conditionally includes the analyzer PackageReferences when
-`IncludeSecurityAnalyzers=true` — see Tamp's own
-[`Directory.Build.props`](../Directory.Build.props) for the canonical
-wiring (SonarAnalyzer.CSharp + Roslynator.Analyzers, scoped to non-test
-projects, with `<ErrorLog>` set to a per-(project, TFM) SARIF path).
+For the Roslyn semantic-SAST leg you also need two MSBuild files, both
+conditioned on `IncludeSecurityAnalyzers=true`. Copy them from Tamp:
+
+- [`Directory.Build.props`](../Directory.Build.props) has the analyzer
+  PackageReferences (SonarAnalyzer.CSharp + Roslynator.Analyzers) for
+  projects that are not test projects.
+- [`Directory.Build.targets`](../Directory.Build.targets) sets `<ErrorLog>`
+  to a SARIF path per project and target framework. It has to be the
+  `.targets` file: in `.props`, `IsTestProject` and a single
+  `TargetFramework` are not known yet, so test projects are scanned too.
 
 Every inherited target is `virtual` — override `Sbom`,
 `SecurityScanTrivy`, etc. when defaults don't fit your repo layout
@@ -167,6 +171,19 @@ file still counts as completed; `SecurityGate` prints a note about it. The pipel
 need it. If the file really comes from outside the build, copy it into place in a target, give the copy a
 current modification time (`File.SetLastWriteTimeUtc`; a copy keeps the old one), and name that
 target.
+
+### What is sent
+
+| Report | What the server gets |
+| --- | --- |
+| CVE and Trivy SARIF (DefectDojo) | the file as the scanner wrote it |
+| merged SAST SARIF (DefectDojo) | `sast.sarif` as it is on disk. The merge keeps everything in the scanners' runs except most of `invocations`, see below |
+| SBOM (Dependency-Track) | every member of the file, but written out again: other white space, and times with `+00:00` instead of `Z` |
+
+A SARIF `invocation` can hold the command line, environment variables and account of the machine that ran
+the scan. `Tamp.Sarif` therefore keeps only `executionSuccessful` and `ruleConfigurationOverrides` of it.
+That applies to the merged SAST report. The CVE and Trivy files are not filtered; osv-scanner and Trivy
+write no invocation details. If you put another scanner in their place, check what it writes.
 
 ### A push that failed
 
@@ -351,7 +368,7 @@ class Build : TampBuild
             {
                 using var dd = new DefectDojoClient(new() { BaseUrl = new Uri(DdUrl), Token = DdToken });
                 if (File.Exists(SarifFile))
-                    await dd.ReimportSarifAsync(eid, SarifReader.LoadFromFile(SarifFile));
+                    await dd.ReimportScanAsync(DefectDojoScanType.Sarif, eid, File.ReadAllText(SarifFile));
                 if (fpf is not null)
                     await dd.ReimportScanAsync(DefectDojoScanType.DependencyTrackFpf, eid, fpf);
             }

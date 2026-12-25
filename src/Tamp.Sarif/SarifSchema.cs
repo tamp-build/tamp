@@ -3,9 +3,24 @@ using System.Text.Json.Serialization;
 namespace Tamp.Sarif;
 
 /// <summary>
+/// Base of the SARIF records that keep what they do not model. A member of the input with no property here is held in
+/// <see cref="AdditionalProperties"/> and written back unchanged, so reading, merging and writing a log does not lose
+/// what the scanner wrote (tamp#252).
+/// </summary>
+public abstract record SarifObject
+{
+    private protected SarifObject() { }
+
+    /// <summary>Members of this object that have no property of their own, as raw JSON; null when there are none.</summary>
+    /// <remarks>Settable for the reason given on <see cref="SarifPropertyBag.AdditionalProperties"/>.</remarks>
+    [JsonExtensionData]
+    public Dictionary<string, System.Text.Json.JsonElement>? AdditionalProperties { get; set; }
+}
+
+/// <summary>
 /// SARIF 2.1.0 root object (§3.13). Every SARIF file deserialises to this.
 /// </summary>
-public sealed record SarifLog
+public sealed record SarifLog : SarifObject
 {
     /// <summary>The canonical SARIF 2.1.0 schema URI every log Tamp writes carries.</summary>
     public const string CanonicalSchema = "https://json.schemastore.org/sarif-2.1.0.json";
@@ -47,7 +62,7 @@ public sealed record SarifLog
 }
 
 /// <summary>SARIF 2.1.0 run (§3.14). One per tool invocation.</summary>
-public sealed partial record SarifRun
+public sealed partial record SarifRun : SarifObject
 {
     private readonly SarifTool _tool = new();
 
@@ -71,11 +86,27 @@ public sealed partial record SarifRun
     /// change a result's effective level; see <see cref="EffectiveLevel"/>.
     /// </summary>
     public IReadOnlyList<SarifInvocation>? Invocations { get; init; }
+
+    /// <summary>
+    /// SARIF 2.1.0 run.conversion (§3.14.12): how a converter made this run from another format. Modelled only so that
+    /// the invocation it holds is limited like the others; see <see cref="SarifInvocation"/>.
+    /// </summary>
+    public SarifConversion? Conversion { get; init; }
+}
+
+/// <summary>SARIF 2.1.0 conversion (§3.22).</summary>
+public sealed record SarifConversion : SarifObject
+{
+    /// <summary>The converter (§3.22.2).</summary>
+    public SarifTool? Tool { get; init; }
+
+    /// <summary>The converter's invocation (§3.22.3).</summary>
+    public SarifInvocation? Invocation { get; init; }
 }
 
 /// <summary>
 /// SARIF 2.1.0 invocation (§3.20). Only the members needed to grade a result, plus the required
-/// <c>executionSuccessful</c>, are modelled. The rest are dropped on a round trip, on purpose:
+/// <c>executionSuccessful</c>, are modelled. Unlike in every other record here, the rest are dropped on a round trip, on purpose:
 /// an invocation can also hold the command line, environment variables and account name of the
 /// machine that ran the tool, and logs written here are published.
 /// </summary>
@@ -92,7 +123,7 @@ public sealed record SarifInvocation
 /// SARIF 2.1.0 configurationOverride (§3.51). A rule setting changed for one invocation, for
 /// example by a command-line option or a config file.
 /// </summary>
-public sealed record SarifConfigurationOverride
+public sealed record SarifConfigurationOverride : SarifObject
 {
     /// <summary>The rule whose configuration is overridden (§3.51.2).</summary>
     public SarifReportingDescriptorReference? Descriptor { get; init; }
@@ -105,7 +136,7 @@ public sealed record SarifConfigurationOverride
 }
 
 /// <summary>SARIF 2.1.0 tool (§3.18). The driver component and any extensions.</summary>
-public sealed record SarifTool
+public sealed record SarifTool : SarifObject
 {
     private readonly SarifToolComponent _driver = new();
 
@@ -123,7 +154,7 @@ public sealed record SarifTool
 }
 
 /// <summary>SARIF 2.1.0 toolComponent (§3.19). Describes the analyser.</summary>
-public sealed record SarifToolComponent
+public sealed record SarifToolComponent : SarifObject
 {
     private readonly string _name = "";
 
@@ -148,7 +179,7 @@ public sealed record SarifToolComponent
 }
 
 /// <summary>SARIF 2.1.0 reportingDescriptor (§3.49). Rule metadata.</summary>
-public sealed record SarifRule
+public sealed record SarifRule : SarifObject
 {
     private readonly string _id = "";
 
@@ -183,7 +214,7 @@ public sealed record SarifRule
 }
 
 /// <summary>SARIF 2.1.0 reportingConfiguration (§3.50). Per-rule defaults.</summary>
-public sealed record SarifReportingConfiguration
+public sealed record SarifReportingConfiguration : SarifObject
 {
     private readonly SarifLevel? _level;
 
@@ -229,7 +260,7 @@ public sealed record SarifReportingConfiguration
 }
 
 /// <summary>SARIF 2.1.0 result (§3.27). A single finding.</summary>
-public sealed record SarifResult
+public sealed record SarifResult : SarifObject
 {
     private readonly SarifMessage _message = new();
 
@@ -366,7 +397,7 @@ public sealed record SarifResult
 }
 
 /// <summary>SARIF 2.1.0 suppression (§3.35). One request to suppress a result.</summary>
-public sealed record SarifSuppression
+public sealed record SarifSuppression : SarifObject
 {
     /// <summary>
     /// Where the suppression is recorded (§3.35.2): <c>inSource</c> (a pragma, an attribute, a
@@ -394,7 +425,7 @@ public sealed record SarifSuppression
 }
 
 /// <summary>SARIF 2.1.0 resultProvenance (§3.48), limited to the invocation link.</summary>
-public sealed record SarifResultProvenance
+public sealed record SarifResultProvenance : SarifObject
 {
     /// <summary>
     /// Index into <see cref="SarifRun.Invocations"/> (§3.48.6). When absent it means 0 if the run
@@ -431,7 +462,7 @@ public sealed record SarifPropertyBag
 }
 
 /// <summary>SARIF 2.1.0 webRequest.</summary>
-public sealed record SarifWebRequest
+public sealed record SarifWebRequest : SarifObject
 {
     public string? Protocol { get; init; }
     public string? Version { get; init; }
@@ -443,7 +474,7 @@ public sealed record SarifWebRequest
 }
 
 /// <summary>SARIF 2.1.0 webResponse.</summary>
-public sealed record SarifWebResponse
+public sealed record SarifWebResponse : SarifObject
 {
     public string? Protocol { get; init; }
     public string? Version { get; init; }
@@ -458,7 +489,7 @@ public sealed record SarifWebResponse
 /// SARIF 2.1.0 reportingDescriptorReference. Points at a rule or taxon by id
 /// or guid, optionally naming the component it lives in.
 /// </summary>
-public sealed record SarifReportingDescriptorReference
+public sealed record SarifReportingDescriptorReference : SarifObject
 {
     public string? Id { get; init; }
     public string? Guid { get; init; }
@@ -467,7 +498,7 @@ public sealed record SarifReportingDescriptorReference
 }
 
 /// <summary>SARIF 2.1.0 toolComponentReference.</summary>
-public sealed record SarifToolComponentReference
+public sealed record SarifToolComponentReference : SarifObject
 {
     public string? Name { get; init; }
     public string? Guid { get; init; }
@@ -478,7 +509,7 @@ public sealed record SarifToolComponentReference
 /// SARIF 2.1.0 reportingDescriptorRelationship. Kinds is typically
 /// ["superset"] or ["relevant"] when a rule maps to a CWE taxon.
 /// </summary>
-public sealed record SarifReportingDescriptorRelationship
+public sealed record SarifReportingDescriptorRelationship : SarifObject
 {
     private readonly SarifReportingDescriptorReference _target = new();
 
@@ -491,7 +522,7 @@ public sealed record SarifReportingDescriptorRelationship
 }
 
 /// <summary>SARIF 2.1.0 location (§3.28). Wraps a physical/logical location.</summary>
-public sealed record SarifLocation
+public sealed record SarifLocation : SarifObject
 {
     public SarifPhysicalLocation? PhysicalLocation { get; init; }
 
@@ -510,7 +541,7 @@ public sealed record SarifLocation
 /// SARIF 2.1.0 logicalLocation (§3.33). Names a program element — a function,
 /// a namespace, a service, an advertised tool — independent of any file.
 /// </summary>
-public sealed record SarifLogicalLocation
+public sealed record SarifLogicalLocation : SarifObject
 {
     /// <summary>The bare name of the element, e.g. the tool name "query_database".</summary>
     public string? Name { get; init; }
@@ -539,14 +570,14 @@ public sealed record SarifLogicalLocation
 }
 
 /// <summary>SARIF 2.1.0 physicalLocation (§3.29). File + region.</summary>
-public sealed record SarifPhysicalLocation
+public sealed record SarifPhysicalLocation : SarifObject
 {
     public SarifArtifactLocation? ArtifactLocation { get; init; }
     public SarifRegion? Region { get; init; }
 }
 
 /// <summary>SARIF 2.1.0 artifactLocation (§3.4). Points at a file (URI-form).</summary>
-public sealed record SarifArtifactLocation
+public sealed record SarifArtifactLocation : SarifObject
 {
     private readonly string _uri = "";
 
@@ -559,7 +590,7 @@ public sealed record SarifArtifactLocation
 }
 
 /// <summary>SARIF 2.1.0 region (§3.30). Line/column span within an artifact.</summary>
-public sealed record SarifRegion
+public sealed record SarifRegion : SarifObject
 {
     public int? StartLine { get; init; }
     public int? StartColumn { get; init; }
@@ -581,7 +612,7 @@ public sealed record SarifRegion
 }
 
 /// <summary>SARIF 2.1.0 artifactContent. Text, base64 binary, or a rendered form.</summary>
-public sealed record SarifArtifactContent
+public sealed record SarifArtifactContent : SarifObject
 {
     public string? Text { get; init; }
     public string? Binary { get; init; }
@@ -589,14 +620,14 @@ public sealed record SarifArtifactContent
 }
 
 /// <summary>SARIF 2.1.0 message (§3.11). Either plain text or markdown.</summary>
-public sealed record SarifMessage
+public sealed record SarifMessage : SarifObject
 {
     public string? Text { get; init; }
     public string? Markdown { get; init; }
 }
 
 /// <summary>SARIF 2.1.0 multiformatMessageString (§3.12). Text required, markdown optional.</summary>
-public sealed record SarifMultiformatMessage
+public sealed record SarifMultiformatMessage : SarifObject
 {
     private readonly string _text = "";
 

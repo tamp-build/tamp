@@ -25,6 +25,7 @@
     <Compile Include="..\..\tools\findings-ingest\GrypeEvidence.cs" Link="GrypeEvidence.cs" />
     <Compile Include="..\..\tools\findings-ingest\SastEvidence.cs" Link="SastEvidence.cs" />
     <Compile Include="..\..\tools\findings-ingest\SbomFileEvidence.cs" Link="SbomFileEvidence.cs" />
+    <Compile Include="..\..\tools\findings-ingest\PostedReceipts.cs" Link="PostedReceipts.cs" />
   </ItemGroup>
 
   <!-- A test's own temporary directory, one copy (#285). -->
