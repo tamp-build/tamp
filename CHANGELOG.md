@@ -395,6 +395,19 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
   - A build class whose base class is in a DLL is still run, as long as that base derives from `TampBuild`.
   - The build is started without a launch profile (`launchSettings.json`), and its compile messages are no longer in `run_target`'s `stderr`, only the error ids and places.
 
+- **`tamp --list --format json` prints only JSON, also when the build project has a compiler warning** ([#332](https://github.com/tamp-build/tamp/issues/332)). The warnings came first on standard output, so `jq` and other programs could not read it. With `--reporter json`, or `--format json` and one of `--list`, `--list-tree` and `--plan`, everything before the first line of the JSON now goes to standard error: the messages of the compiler, errors too, and what the build's own `Main` prints. Other calls do not change. This is in the `tamp` command; `dotnet run --project build -- --list --format json` still mixes them.
+
+- **Windows: lines in captured logs no longer end in a doubled carriage return** ([#332](https://github.com/tamp-build/tamp/issues/332)). Files in `.tamp/logs`, and build output that goes to a file or a pipe, had `\r\r\n` at the end of each line. They now have `\r\n`.
+
+- **`tamp init` with a reserved flag no longer promises an old version** ([#332](https://github.com/tamp-build/tamp/issues/332)). For `--template-source`, `--offline`, `--with-ci` and `--interactive`, the message and `--help` named version 0.3.0 or 0.4.0. They now say that the flag is not implemented. The exit code is still 80, and nothing is written.
+
+- **`DotNetCoverage.Collect` passes on a single argument that is the same as the executable** ([#332](https://github.com/tamp-build/tamp/issues/332)). `dotnet-coverage` started such a command without the argument. If the path of the executable has a space in it, too, `Collect` now throws and says why: `dotnet-coverage` cannot start that.
+
+- **`Tamp.Sarif`: a location without a `uri` stays without one, and a merge keeps the properties of the logs** ([#332](https://github.com/tamp-build/tamp/issues/332)).
+
+  - A location that points at a file with only an `index` was written back with an added `"uri": ""`. `Uri` still reads as an empty string there; the new `UriRaw` is null.
+  - `SarifMerge` dropped the property bag of a log itself, outside its runs. It is now in the result. Of a property that several logs have, the first log's value is kept, and `tags` are united. **In `sast.sarif`**, which goes to DefectDojo, such properties now appear if a scanner writes them.
+
 ### Added
 
 - **Docs: an agent playbook for finishing a NUKE migration, and a second dogfood** ([#200](https://github.com/tamp-build/tamp/issues/200), [#201](https://github.com/tamp-build/tamp/issues/201), part of [#58](https://github.com/tamp-build/tamp/issues/58)). The [playbook](docs/nuke-migration/agent-playbook.md) is what to do after `tamp migrate nuke`: what to record from NUKE first, the order to resolve markers in, what to run, and when to stop and ask. The [write-up](docs/nuke-migration/dogfood-ntfycator.md) follows a `Nuke.Components` build to green and says what is missing before the preview label can come off.

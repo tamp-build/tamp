@@ -88,7 +88,6 @@ internal static class Program
         {
             FileName = dotnet,
             UseShellExecute = false,
-            RedirectStandardOutput = false,
             RedirectStandardError = false,
         };
         psi.ArgumentList.Add("run");
@@ -100,7 +99,7 @@ internal static class Program
 
         try
         {
-            if (ForegroundProcess.Run(psi) is not { } build)
+            if (ForegroundProcess.Run(psi, PrintsJson(args)) is not { } build)
             {
                 Console.Error.WriteLine("tamp: failed to start dotnet.");
                 return ExitDispatchFailed;
@@ -120,6 +119,20 @@ internal static class Program
             Console.Error.WriteLine($"tamp: dispatch failed — {ex.Message}");
             return ExitDispatchFailed;
         }
+    }
+
+    /// <summary>
+    /// Whether the build prints only JSON on standard output: <c>--reporter json</c>, or <c>--format json</c> with <c>--list</c>,
+    /// <c>--list-tree</c> or <c>--plan</c> (without one of them it is ignored). Read as <c>TampBuild.ParseInvocation</c> reads them.
+    /// </summary>
+    internal static bool PrintsJson(IReadOnlyList<string> args)
+    {
+        bool Json(string option) => args.Select((a, i) =>
+                a == option && i + 1 < args.Count ? args[i + 1] : a.StartsWith(option + "=", StringComparison.Ordinal) ? a[(option.Length + 1)..] : "")
+            .Any(value => value.Trim().Equals("json", StringComparison.OrdinalIgnoreCase));
+
+        return Json("--reporter")
+            || (Json("--format") && args.Any(a => a.Split('=')[0] is "--list" or "--list-tree" or "--plan"));
     }
 
     /// <summary>The command of the package this was built for (CliFlavor in the project file): <c>tamp</c> or <c>dotnet-tamp</c>.</summary>

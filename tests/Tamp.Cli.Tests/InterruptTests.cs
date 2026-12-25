@@ -11,11 +11,11 @@ public sealed class InterruptTests(InterruptedBuild repository) : IClassFixture<
     private const int SigInt = 2, SigTerm = 15;
     private const char CtrlC = '\x03';
 
-    private static void AssertCleanedUp(InterruptedBuild.Run tamp, int expectedExitCode, string signal)
+    private static void AssertCleanedUp(InterruptedBuild.Run tamp, int expectedExitCode, string? signal)
     {
         var code = tamp.WaitForEnd();
         Assert.True(code == expectedExitCode, $"Exit code {code}, not the build's own {expectedExitCode}: {tamp.Report}");
-        AssertPrinted(tamp, $"tamp: {signal} received");
+        if (signal is not null) AssertPrinted(tamp, $"tamp: {signal} received"); // with --reporter json it is not printed
         AssertPrinted(tamp, "CLEANUP DONE.");
         AssertPrinted(tamp, "BUILD ENDS WITH");
         AssertNotPrinted(tamp, "forcing exit");   // what a second signal does
@@ -43,6 +43,16 @@ public sealed class InterruptTests(InterruptedBuild repository) : IClassFixture<
         tamp.WaitFor("RUNNING.");
         tamp.Type(CtrlC);
         AssertCleanedUp(tamp, InterruptedBuild.OwnCodeForSigInt, "SIGINT");
+    }
+
+    /// <summary>#332: <c>tamp</c> reads what the build prints then, and passes it on to the end.</summary>
+    [LinuxFact("script")]
+    public void Ctrl_C_On_A_Terminal_Leaves_A_Build_That_Prints_Json_Time_To_Clean_Up()
+    {
+        using var tamp = repository.StartOnTerminal("--reporter json");
+        tamp.WaitFor("RUNNING.");
+        tamp.Type(CtrlC);
+        AssertCleanedUp(tamp, InterruptedBuild.OwnCodeForSigInt, null);
     }
 
     [LinuxFact("script")]
@@ -94,9 +104,16 @@ public sealed class InterruptTests(InterruptedBuild repository) : IClassFixture<
     [UnixFact]
     public void SIGINT_During_The_Compile_Does_Not_Start_The_Build() => AssertStoppedBeforeTheBuild(SigInt);
 
-    private void AssertStoppedBeforeTheBuild(int signal)
+    /// <summary>#332: for JSON, <c>tamp</c> reads what the build prints.</summary>
+    [UnixFact]
+    public void SIGTERM_During_The_Compile_For_Json_Is_Not_A_Success() => AssertStoppedBeforeTheBuild(SigTerm, "--reporter", "json");
+
+    [UnixFact]
+    public void SIGINT_During_The_Compile_For_Json_Does_Not_Start_The_Build() => AssertStoppedBeforeTheBuild(SigInt, "--reporter", "json");
+
+    private void AssertStoppedBeforeTheBuild(int signal, params string[] options)
     {
-        using var tamp = repository.StartAndWaitForTheCompile();
+        using var tamp = repository.StartAndWaitForTheCompile(options);
         tamp.Signal(signal);
         var code = tamp.WaitForEnd();
         Assert.True(code == 128 + signal, $"Exit code {code}, not {128 + signal}: {tamp.Report}");
@@ -108,6 +125,13 @@ public sealed class InterruptTests(InterruptedBuild repository) : IClassFixture<
     {
         using var tamp = repository.StartOnConsoleThatGets(0); // CTRL_C_EVENT
         AssertCleanedUp(tamp, InterruptedBuild.OwnCodeForSigInt, "SIGINT");
+    }
+
+    [WindowsFact]
+    public void Ctrl_C_On_A_Windows_Console_Leaves_A_Build_That_Prints_Json_Time_To_Clean_Up()
+    {
+        using var tamp = repository.StartOnConsoleThatGets(0, "--reporter", "json");
+        AssertCleanedUp(tamp, InterruptedBuild.OwnCodeForSigInt, null);
     }
 
     [WindowsFact]

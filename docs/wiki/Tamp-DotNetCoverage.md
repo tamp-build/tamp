@@ -24,7 +24,7 @@ DotNetCoverage.Merge(tool, s => …)            // dotnet-coverage merge: combin
 Settings: `Output`, `OutputFormat`, `Settings` (coverage settings XML), `SessionId`, `IncludeFiles` (list; files to instrument), `LogFile`, `LogLevel`, `DisableConsoleOutput`, `NoLogo` (on by default), `WorkingDirectory`, `EnvironmentVariables`.
 
 - Set coverage options on `Collect`, not on `inner`. All arguments of `inner` go to the inner command.
-- An inner command that has a space in its path and no arguments throws `InvalidOperationException`: `dotnet-coverage` would split it at the space.
+- An inner command that has a space in its path, and no arguments or only its own path as the argument, throws `InvalidOperationException`: `dotnet-coverage` would split it at the space.
 
 - On Windows, the profiler of `dotnet-coverage` does not load from a path longer than 250 characters, also if long paths are enabled. `[NuGetPackage]` installs the tool below the repository, so with version 18.12.0 a repository path of more than 88 characters is too long. `dotnet-coverage` then writes an empty file and exits 0, and `Collect` fails with a message that names the path. Before 1.22.0, the target passed. Use a shorter path, or install the tool with `dotnet tool install --global dotnet-coverage` and set `UseSystemPath = true` on its `[NuGetPackage]`.
 

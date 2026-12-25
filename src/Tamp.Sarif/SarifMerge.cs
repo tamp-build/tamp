@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 namespace Tamp.Sarif;
 
 /// <summary>
@@ -23,8 +25,9 @@ public static class SarifMerge
     /// <remarks>
     /// Nothing is collapsed, so this is the safe default when results from different tools may
     /// overlap and the overlap is information — two independent scanners agreeing on a finding is a
-    /// signal, and it survives here. The runs are kept whole; a property bag on a log itself, outside its
-    /// runs, is not carried over.
+    /// signal, and it survives here. The runs are kept whole. The property bags of the logs themselves, outside their
+    /// runs, become one: of a property that several logs have, the first log's value is kept, and <c>tags</c> are united.
+    /// Any other member of a log itself (<c>inlineExternalProperties</c>) is not carried over.
     /// </remarks>
     /// <exception cref="ArgumentNullException">The input sequence is null.</exception>
     public static SarifLog Combine(IEnumerable<SarifLog> logs)
@@ -49,7 +52,34 @@ public static class SarifMerge
             Version = version,
             Schema = schema,
             Runs = runs,
+            AdditionalProperties = MergedProperties(materialised) is { } properties ? new() { [PropertiesMember] = properties } : null,
         };
+    }
+
+    private const string PropertiesMember = "properties";
+    private const string TagsMember = "tags";
+
+    private static JsonElement? MergedProperties(IEnumerable<SarifLog> logs)
+    {
+        var bags = logs
+            .Select(static l => l.AdditionalProperties is { } other && other.TryGetValue(PropertiesMember, out var bag) ? bag : default)
+            .Where(static bag => bag.ValueKind == JsonValueKind.Object)
+            .ToList();
+        if (bags.Count < 2) return bags.Count == 0 ? null : bags[0];
+
+        var merged = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        foreach (var property in bags.SelectMany(static bag => bag.EnumerateObject()))
+            if (!merged.TryAdd(property.Name, property.Value) && property.Name == TagsMember)
+                merged[TagsMember] = UnitedTags(merged[TagsMember], property.Value);
+        return JsonSerializer.SerializeToElement(merged, SarifJsonContext.Default.DictionaryStringJsonElement);
+    }
+
+    // §3.8.2: tags are a set of strings. Anything else is a value like any other, and the first one is kept.
+    private static JsonElement UnitedTags(JsonElement first, JsonElement second)
+    {
+        if (first.ValueKind != JsonValueKind.Array || second.ValueKind != JsonValueKind.Array) return first;
+        var tags = first.EnumerateArray().Concat(second.EnumerateArray()).DistinctBy(static t => t.GetRawText()).ToList();
+        return JsonSerializer.SerializeToElement(tags, SarifJsonContext.Default.ListJsonElement);
     }
 
     /// <summary>

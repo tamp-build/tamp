@@ -63,17 +63,17 @@ public sealed class InterruptedBuild : IDisposable
 
                 Target Hang => _ => _.Executes(async ct =>
                 {
-                    Console.WriteLine("RUNNING.");
+                    Console.Error.WriteLine("RUNNING."); // with --reporter json, a target has no standard output
                     if (Environment.GetEnvironmentVariable("RAISE") is { } control) GenerateConsoleCtrlEvent(uint.Parse(control), 0);
                     await Task.Delay(TimeSpan.FromSeconds(40), ct);
                 });
 
                 Target Cleanup => _ => _.DependsOn(nameof(Hang)).AssuredAfterFailure().Executes(async ct =>
                 {
-                    Console.WriteLine("CLEANUP STARTS.");
+                    Console.Error.WriteLine("CLEANUP STARTS.");
                     // Long enough that a process that does not wait for the build is gone well before the end of it.
                     await Task.Delay(TimeSpan.FromSeconds(Environment.GetEnvironmentVariable("LONG_CLEANUP") is null ? 2 : 120), ct);
-                    Console.WriteLine("CLEANUP DONE.");
+                    Console.Error.WriteLine("CLEANUP DONE.");
                 });
 
                 [DllImport("kernel32.dll")] static extern bool GenerateConsoleCtrlEvent(uint control, uint group);
@@ -92,24 +92,26 @@ public sealed class InterruptedBuild : IDisposable
     /// <c>tamp Cleanup</c> on a new Windows console, where the build raises <paramref name="control"/> itself: the event
     /// goes to everything on that console, and only that.
     /// </summary>
-    internal Run StartOnConsoleThatGets(int control)
+    internal Run StartOnConsoleThatGets(int control, params string[] options)
     {
         // "Ignore Ctrl+C" is inherited, and whatever started the tests may have set it: then nothing would be tested.
         Assert.True(SetConsoleCtrlHandler(0, false));
-        return Start(("RAISE", control.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+        return Start(options, ("RAISE", control.ToString(System.Globalization.CultureInfo.InvariantCulture)));
     }
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool SetConsoleCtrlHandler(nint handler, bool add);
 
     /// <summary><c>tamp Cleanup</c>.</summary>
-    internal Run Start(params (string Name, string Value)[] environment) => new(StartInfo("dotnet", Tamp, environment));
+    internal Run Start(params (string Name, string Value)[] environment) => Start([], environment);
 
-    /// <summary><c>tamp Cleanup</c>, once its <c>dotnet run</c> is compiling, which then takes a while.</summary>
-    internal Run StartAndWaitForTheCompile()
+    private Run Start(string[] options, params (string Name, string Value)[] environment) => new(StartInfo("dotnet", [.. Tamp, .. options], environment));
+
+    /// <summary><c>tamp Cleanup</c> with <paramref name="options"/>, once its <c>dotnet</c> is compiling, which then takes a while.</summary>
+    internal Run StartAndWaitForTheCompile(params string[] options)
     {
         var compiling = Path.Combine(_root, $"compiling-{Guid.NewGuid():N}");
-        var tamp = Start(("SLOW_COMPILE", compiling));
+        var tamp = Start(options, ("SLOW_COMPILE", compiling));
         tamp.WaitUntil(() => File.Exists(compiling), "start the compile");
         return tamp;
     }
@@ -118,8 +120,10 @@ public sealed class InterruptedBuild : IDisposable
     internal Run StartInOwnGroup() => new(StartInfo("/usr/bin/setsid", ["dotnet", .. Tamp]));
 
     /// <summary>The same as the foreground job of a pseudo-terminal (<c>exec</c>: no shell in between, which Ctrl+C would end too); what is written to its standard input is typed there.</summary>
-    internal Run StartOnTerminal(params (string Name, string Value)[] environment) =>
-        new(StartInfo("/usr/bin/script", ["-qec", $"exec dotnet '{Tamp[0]}' {Tamp[1]}", "/dev/null"], environment));
+    internal Run StartOnTerminal(params (string Name, string Value)[] environment) => StartOnTerminal("", environment);
+
+    internal Run StartOnTerminal(string options, params (string Name, string Value)[] environment) =>
+        new(StartInfo("/usr/bin/script", ["-qec", $"exec dotnet '{Tamp[0]}' {Tamp[1]} {options}", "/dev/null"], environment));
 
     private ProcessStartInfo StartInfo(string program, IEnumerable<string> arguments, params (string Name, string Value)[] environment)
     {

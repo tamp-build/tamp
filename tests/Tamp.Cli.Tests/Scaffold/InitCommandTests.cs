@@ -174,7 +174,9 @@ public sealed class InitCommandTests : IDisposable
 
         var stderr = _stderr.ToString();
         Assert.Contains(flag, stderr);
-        Assert.Contains("lands in", stderr);
+        Assert.Contains("not implemented yet", stderr);
+        Assert.DoesNotMatch(@"\d+\.\d+", stderr); // #332: it named a version of long ago
+        Assert.Empty(Directory.GetFileSystemEntries(_root));
     }
 
     // ─── TAM-122 / TAM-125: --template + --force ─────────────────────────

@@ -72,18 +72,17 @@ public static class InitCommand
             return ExitOk;
         }
 
-        // Reserved flags — fail with a clean message in v0.1.0.
+        // Reserved flags. No version is named: nobody knows it (#332).
         if (opts.UnsupportedFlag is { } flag)
         {
-            stderr.WriteLine($"tamp init: '{flag.Flag}' lands in {flag.Version}; not available in this CLI. " +
-                             "Use `tamp init` (with no template flag) for the minimal scaffold.");
+            await WriteLine(stderr, $"tamp init: '{flag}' is reserved and not implemented yet; nothing was written. Run `tamp init` without it.");
             return ExitNotImplemented;
         }
 
         // Not created: a directory that isn't there is more likely a typing mistake than a repository to scaffold.
         if (!Directory.Exists(repoRoot.Value))
         {
-            stderr.WriteLine($"tamp init: there is no directory '{repoRoot.Value}'.");
+            await WriteLine(stderr, $"tamp init: there is no directory '{repoRoot.Value}'.");
             return ExitUsage;
         }
 
@@ -92,23 +91,13 @@ public static class InitCommand
         var buildCsAlreadyPresent = File.Exists(Path.Combine(repoRoot.Value, "build", "Build.cs"));
         if (buildCsAlreadyPresent && !opts.Force)
         {
-            // CancellationToken.None, not ct, and deliberately so. This is the
-            // user-facing explanation of why the command refused, written
-            // immediately before `return ExitFileExists` -- cancelling it would
-            // trade a complete message and a clean exit code for a truncated
-            // message and an OperationCanceledException. S8949 accepts an
-            // explicit None as the opt-out; S6966 wants the async call. This
-            // satisfies both rather than moving the finding between them.
-            await stderr.WriteLineAsync(
-                ($"tamp init: build/Build.cs already exists at '{repoRoot.Value}'. " +
-                 "Pass --force to overwrite.").AsMemory(),
-                CancellationToken.None);
+            await WriteLine(stderr, $"tamp init: build/Build.cs already exists at '{repoRoot.Value}'. Pass --force to overwrite.");
             return ExitFileExists;
         }
 
         if (opts.SolutionOverride is { } requested && !IsSolutionFile(requested))
         {
-            stderr.WriteLine($"tamp init: --solution: no .slnx or .sln file at '{requested.Value}'.");
+            await WriteLine(stderr, $"tamp init: --solution: no .slnx or .sln file at '{requested.Value}'.");
             return ExitUsage;
         }
 
@@ -122,7 +111,7 @@ public static class InitCommand
         }
         if (template is null)
         {
-            stderr.WriteLine($"tamp init: no template named '{templateName}' registered. " +
+            await WriteLine(stderr, $"tamp init: no template named '{templateName}' registered. " +
                              "Run `tamp init --list-templates` to see available templates.");
             return ExitTemplateNotFound;
         }
@@ -154,7 +143,7 @@ public static class InitCommand
             var path = Path.GetRelativePath(buildRoot.Value, solution.Value);
             if (Path.IsPathRooted(path))
             {
-                stderr.WriteLine($"tamp init: --solution: '{solution.Value}' is on another drive than the repository " +
+                await WriteLine(stderr, $"tamp init: --solution: '{solution.Value}' is on another drive than the repository " +
                                  $"at '{buildRoot.Value}', so Build.cs can't refer to it.");
                 return ExitUsage;
             }
@@ -165,16 +154,16 @@ public static class InitCommand
         // Several solutions and no --solution: the build would fail on its first run, or pick one silently (#273).
         if (ctx.ProbeData.TryGetValue(DotnetSolutionProbe.CandidatesKey, out var candidates))
         {
-            stderr.WriteLine($"tamp init: found several solutions under '{repoRoot.Value}'. Pass --solution <path> to pick one:");
+            await WriteLine(stderr, $"tamp init: found several solutions under '{repoRoot.Value}'. Pass --solution <path> to pick one:");
             foreach (var candidate in candidates.Split('\n'))
-                stderr.WriteLine($"  {Path.GetRelativePath(Environment.CurrentDirectory, candidate)}");
+                await WriteLine(stderr, $"  {Path.GetRelativePath(Environment.CurrentDirectory, candidate)}");
             return ExitUsage;
         }
 
         // Drift check.
         if (!TampCoreVersionIsAtLeast(ctx.TampCoreVersion, template.MinimumTampCoreVersion))
         {
-            stderr.WriteLine(
+            await WriteLine(stderr,
                 $"tamp init: template '{template.Name}' requires Tamp.Core >= {template.MinimumTampCoreVersion}; " +
                 $"the scaffold would pin {ctx.TampCoreVersion}. " +
                 (resolution.Source == TampVersionSource.Flag
@@ -187,10 +176,10 @@ public static class InitCommand
 
         // Report probe diagnostics (informational; doesn't fail the run).
         if (ctx.ProbeData.TryGetValue("dotnet.solution.detection", out var msg))
-            stdout.WriteLine($"  note: solution probe — {msg}; generated Build.cs will use [Solution] auto-discovery.");
+            await WriteLine(stdout, $"  note: solution probe — {msg}; generated Build.cs will use [Solution] auto-discovery.");
 
         if (ctx.SolutionAttributePath is { } attributePath)
-            stdout.WriteLine($"  note: Build.cs uses [Solution(\"{attributePath}\")], relative to '{buildRoot.Value}'.");
+            await WriteLine(stdout, $"  note: Build.cs uses [Solution(\"{attributePath}\")], relative to '{buildRoot.Value}'.");
 
         // Render + run.
         var specs = template.Render(ctx).ToList();
@@ -202,7 +191,7 @@ public static class InitCommand
         }
         catch (IOException ex)
         {
-            stderr.WriteLine($"tamp init: {ex.Message}");
+            await WriteLine(stderr, $"tamp init: {ex.Message}");
             return ExitFileExists;
         }
 
@@ -217,23 +206,23 @@ public static class InitCommand
                 FileWriteOutcome.Planned     => "  would-write ",
                 _ => "  ?           ",
             };
-            stdout.WriteLine(verb + Relative(repoRoot, r.Path));
+            await WriteLine(stdout, verb + Relative(repoRoot, r.Path));
         }
 
         if (opts.DryRun)
         {
-            stdout.WriteLine();
-            stdout.WriteLine("(dry-run; nothing was written.)");
+            await WriteLine(stdout);
+            await WriteLine(stdout, "(dry-run; nothing was written.)");
         }
         else
         {
-            stdout.WriteLine();
-            stdout.WriteLine("Next steps:");
+            await WriteLine(stdout);
+            await WriteLine(stdout, "Next steps:");
             if (!ctx.DotnetToolsJsonExists)
-                stdout.WriteLine("  dotnet tool restore         # pulls dotnet-tamp into the local tool manifest");
-            stdout.WriteLine("  dotnet tamp Test            # run the scaffolded Test target");
-            stdout.WriteLine();
-            stdout.WriteLine("Docs: https://github.com/tamp-build/tamp/wiki/Getting-Started");
+                await WriteLine(stdout, "  dotnet tool restore         # pulls dotnet-tamp into the local tool manifest");
+            await WriteLine(stdout, "  dotnet tamp Test            # run the scaffolded Test target");
+            await WriteLine(stdout);
+            await WriteLine(stdout, "Docs: https://github.com/tamp-build/tamp/wiki/Getting-Started");
         }
 
         // Last, so that it is what the user sees: until it is done, their own project does not compile (#284).
@@ -242,6 +231,10 @@ public static class InitCommand
 
         return ExitOk;
     }
+
+    // CancellationToken.None, not the command's: these lines say what was done or why not, and a cancelled one would leave
+    // half a message and an exception in place of the exit code.
+    private static Task WriteLine(TextWriter to, string line = "") => to.WriteLineAsync(line.AsMemory(), CancellationToken.None);
 
     private static void ReportEnclosingProject(EnclosingProjects.Finding finding, TextWriter stdout)
     {
@@ -298,14 +291,14 @@ public static class InitCommand
 
     private static async Task ListTemplatesAsync(IReadOnlyList<IScaffoldTemplateSource> sources, TextWriter stdout, CancellationToken ct)
     {
-        stdout.WriteLine("Available templates:");
+        await WriteLine(stdout, "Available templates:");
         foreach (var src in sources)
         {
             IReadOnlyList<IScaffoldTemplate> templates;
             try { templates = await src.ListAsync(ct); }
             catch (System.NotImplementedException) { continue; }            // NuGet source stub; skip silently in v0.1.0
             foreach (var t in templates)
-                stdout.WriteLine($"  {t.Name,-16} ({src.Source})  {t.Description}");
+                await WriteLine(stdout, $"  {t.Name,-16} ({src.Source})  {t.Description}");
         }
     }
 
@@ -342,10 +335,10 @@ public static class InitCommand
                     }
                     break;
                 case "--template-source":
-                    opts.UnsupportedFlag = (a, "0.3.0"); if (++i < args.Length) { /* consume value */ }
+                    opts.UnsupportedFlag = a; if (++i < args.Length) { /* consume value */ }
                     break;
                 case "--offline":
-                    opts.UnsupportedFlag = (a, "0.3.0"); break;
+                    opts.UnsupportedFlag = a; break;
                 case "--force":
                     opts.Force = true;
                     break;
@@ -356,10 +349,10 @@ public static class InitCommand
                     opts.TampVersion = args[i];
                     break;
                 case "--with-ci":
-                    opts.UnsupportedFlag = (a, "0.3.0"); if (++i < args.Length) { /* consume value */ }
+                    opts.UnsupportedFlag = a; if (++i < args.Length) { /* consume value */ }
                     break;
                 case "--interactive":
-                    opts.UnsupportedFlag = (a, "0.4.0"); break;
+                    opts.UnsupportedFlag = a; break;
                 default:
                     if (a.StartsWith("--", System.StringComparison.Ordinal))
                     { error = $"unknown flag '{a}'"; return opts; }
@@ -450,11 +443,11 @@ public static class InitCommand
         w.WriteLine("  --list-templates           List templates from all registered sources");
         w.WriteLine("  -h | --help                This message");
         w.WriteLine();
-        w.WriteLine("RESERVED (parsed; not implemented):");
-        w.WriteLine("  --template-source <pkg>    (0.3.0)  Pin a specific NuGet template package");
-        w.WriteLine("  --offline                  (0.3.0)  Refuse network fallback");
-        w.WriteLine("  --with-ci <vendor>         (0.3.0)  Emit CI workflow files");
-        w.WriteLine("  --interactive              (0.4.0)  Prompt for choices");
+        w.WriteLine("RESERVED (not implemented yet; init stops with exit code 80 and writes nothing):");
+        w.WriteLine("  --template-source <pkg>    Pin a specific NuGet template package");
+        w.WriteLine("  --offline                  Refuse network fallback");
+        w.WriteLine("  --with-ci <vendor>         Emit CI workflow files");
+        w.WriteLine("  --interactive              Prompt for choices");
         w.WriteLine();
         w.WriteLine("ENVIRONMENT:");
         w.WriteLine($"  {NuGetFlatContainerVersionFeed.FeedUrlEnvironmentVariable}   NuGet v3 flat-container base URL for the version lookup");
@@ -473,6 +466,6 @@ public static class InitCommand
         public AbsolutePath? SolutionOverride;
         public SettingsStyle SettingsStyle = SettingsStyle.Fluent;
         public string? TampVersion;
-        public (string Flag, string Version)? UnsupportedFlag;
+        public string? UnsupportedFlag;
     }
 }

@@ -19,16 +19,22 @@ internal static class ForegroundProcess
     internal readonly record struct Outcome(int ExitCode, bool Interrupted);
 
     /// <summary>Start the child, wait until it has ended, and pass on the signals it did not get itself. Null when it could not be started.</summary>
-    internal static Outcome? Run(ProcessStartInfo startInfo)
+    /// <param name="startInfo">What to start.</param>
+    /// <param name="printsJson">The program prints JSON: only that goes to standard output, and what comes before it to standard error (<see cref="JsonOutput"/>).</param>
+    internal static Outcome? Run(ProcessStartInfo startInfo, bool printsJson = false)
     {
+        startInfo.RedirectStandardOutput = printsJson;
         var signals = new ChildSignals();
         try
         {
             using var child = Process.Start(startInfo);
             if (child is null) return null;
             signals.Attach(child);
+            var output = !printsJson ? null
+                : new JsonOutput(child.StandardOutput.BaseStream, Console.OpenStandardOutput(), Console.OpenStandardError());
             child.WaitForExit();
             signals.Detach();
+            output?.WaitForEnd();
             return new Outcome(signals.ExitCode(child.ExitCode), signals.Received);
         }
         finally { signals.Dispose(); }

@@ -72,7 +72,7 @@ public sealed class AgentEconomicsTests
         try
         {
             Assert.True(File.Exists(full));
-            Assert.Contains("HELLO-CAPTURE", File.ReadAllText(full));
+            Assert.Contains("HELLO-CAPTURE" + Environment.NewLine, File.ReadAllText(full)); // #332: \r\r\n on Windows
         }
         finally { TryCleanup(full); }
     }

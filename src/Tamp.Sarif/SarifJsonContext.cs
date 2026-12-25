@@ -15,4 +15,6 @@ namespace Tamp.Sarif;
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     WriteIndented = true)]
 [JsonSerializable(typeof(SarifLog))]
+[JsonSerializable(typeof(Dictionary<string, JsonElement>))]
+[JsonSerializable(typeof(List<JsonElement>))]
 internal sealed partial class SarifJsonContext : JsonSerializerContext;

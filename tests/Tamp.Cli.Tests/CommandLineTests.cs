@@ -33,6 +33,76 @@ public sealed class CommandLineTests : IDisposable
         Assert.True(lines.Length > 0 && lines.All(IsJson), run.Report);
     }
 
+    /// <summary>#332: <c>dotnet run</c> prints the warnings of the compile on standard output, before the JSON.</summary>
+    [Fact]
+    public void A_Compiler_Warning_Is_Not_On_The_Standard_Output_A_Program_Reads()
+    {
+        WriteBuild();
+        WarnInBuild();
+
+        foreach (var arguments in new[] { new[] { "--list", "--format", "json" }, ["Hello", "--plan", "--format=json"], ["Hello", "--reporter", "json"] })
+        {
+            File.AppendAllText(_root.File("build/Build.cs"), "// so that it is compiled again\n");
+            var run = Run("dotnet", [Tamp, .. arguments]);
+
+            Assert.True(run.ExitCode == 0 && run.Stderr.Contains("CS1030", StringComparison.Ordinal), run.Report);
+            var json = arguments.Contains("--reporter") ? run.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) : [run.Stdout];
+            Assert.True(json.Length > 0 && json.All(IsJson), run.Report);
+        }
+    }
+
+    [Fact]
+    public void A_Compile_Error_Is_Shown_When_Json_Was_Asked_For()
+    {
+        WriteBuild();
+        File.AppendAllText(_root.File("build/Build.cs"), "\n#error not today\n");
+
+        var run = Run("dotnet", [Tamp, "--list", "--format", "json"]);
+
+        Assert.True(run.ExitCode == 1 && run.Stdout.Length == 0, run.Report);
+        Assert.True(run.Stderr.Contains("error CS1029", StringComparison.Ordinal) && run.Stderr.Contains("not today", StringComparison.Ordinal), run.Report);
+    }
+
+    /// <summary>What the build's own <c>Main</c> prints before the JSON is not JSON either.</summary>
+    [Fact]
+    public void Text_Of_Main_Before_The_Json_Goes_To_Standard_Error()
+    {
+        WriteBuild();
+        var source = File.ReadAllText(_root.File("build/Build.cs"));
+        File.WriteAllText(_root.File("build/Build.cs"), source.Replace("=> Execute<Build>(args);",
+            "{ System.Console.WriteLine(\"{hello} from Main\"); return Execute<Build>(args); }", StringComparison.Ordinal));
+
+        var run = Run("dotnet", [Tamp, "--list", "--format", "json"]);
+
+        Assert.True(run.ExitCode == 0 && IsJson(run.Stdout) && run.Stderr.Trim() == "{hello} from Main", run.Report);
+    }
+
+    /// <summary>A person reads the warnings where they always were.</summary>
+    [Fact]
+    public void Without_Json_A_Compiler_Warning_Stays_On_Standard_Output()
+    {
+        WriteBuild();
+        WarnInBuild();
+
+        var run = Run("dotnet", [Tamp, "--list"]);
+
+        Assert.True(run.ExitCode == 0 && run.Stderr.Length == 0 && run.Stdout.Contains("CS1030", StringComparison.Ordinal), run.Report);
+    }
+
+    [Theory]
+    [InlineData(true, "--list", "--format", "json")]
+    [InlineData(true, "--format=JSON", "--list")]
+    [InlineData(true, "Ci", "--plan", "--format", "json")]
+    [InlineData(true, "--list-tree", "--format=json")]
+    [InlineData(true, "Ci", "--reporter", " json ")]
+    [InlineData(true, "Ci", "--reporter=json")]
+    [InlineData(false, "--list")]
+    [InlineData(false, "--list", "--format", "text")]
+    [InlineData(false, "--list", "--format")]
+    [InlineData(false, "Ci", "--format", "json")] // runs, and prints text
+    [InlineData(false, "json", "--formatter", "json")]
+    public void It_Is_Known_When_The_Build_Prints_Json(bool json, params string[] args) => Assert.Equal(json, Program.PrintsJson(args));
+
     /// <summary>A person sees which build is started, also when stdout goes to a file or another program.</summary>
     [LinuxFact("script")]
     public void At_A_Terminal_The_Build_Is_Named_But_Not_On_Standard_Output()
@@ -161,6 +231,8 @@ public sealed class CommandLineTests : IDisposable
             }
             """);
     }
+
+    private void WarnInBuild() => File.AppendAllText(_root.File("build/Build.cs"), "\n#warning look here\n");
 
     private static bool IsJson(string text)
     {

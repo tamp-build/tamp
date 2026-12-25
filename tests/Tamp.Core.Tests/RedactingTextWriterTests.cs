@@ -115,4 +115,38 @@ public sealed class RedactingTextWriterTests
         }
         Assert.Equal("trailing <Secret:A>", sink.ToString());
     }
+
+    /// <summary>#332: on Windows, each line of a captured log ended in <c>\r\r\n</c>.</summary>
+    [Fact]
+    public void A_Windows_Line_End_Is_Not_Doubled()
+    {
+        var sink = new StringWriter { NewLine = "\r\n" };
+        var w = new RedactingTextWriter(sink, new RedactionTable());
+
+        w.Write("one\r\ntwo\r\n");
+        w.WriteLine("three\r\nfour");
+        foreach (var ch in "five\r\n") w.Write(ch);
+        w.Write("six" + "\r");
+        w.Write("\n\r\n");
+        w.Write("50%\r100%\r\r\n"); // a progress line: only the end of the line is one
+
+        Assert.Equal("one\r\ntwo\r\nthree\r\nfour\r\nfive\r\nsix\r\n\r\n50%\r100%\r\r\n", sink.ToString());
+    }
+
+    [Fact]
+    public void Where_Lines_End_In_A_Line_Feed_A_Carriage_Return_Is_Kept()
+    {
+        var sink = new StringWriter { NewLine = "\n" };
+        new RedactingTextWriter(sink, new RedactionTable()).Write("one\r\ntwo\n");
+        Assert.Equal("one\r\ntwo\n", sink.ToString());
+    }
+
+    [Fact]
+    public void A_Secret_That_Ends_In_A_Carriage_Return_Is_Still_Redacted()
+    {
+        var (w, sink, _) = Setup(("A", "secret\r"));
+        sink.NewLine = "\r\n";
+        w.Write("x secret\r\n");
+        Assert.Equal("x <Secret:A>\r\n", sink.ToString());
+    }
 }
