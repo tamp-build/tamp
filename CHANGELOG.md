@@ -15,6 +15,13 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
   - A class of the build's own that extends NUKE's `ToolTasks` left compiler errors with no marker, and so did its settings classes (`ToolOptions`, or `ToolSettings` in NUKE 8), the extension methods that set those, and calls such as `AcmeTasks.AcmePush(s => s.SetFile("x"))`. `--verify` exited with `4`. The classes and each use now have a marker (`boilerplate.own-tool`).
   - Nothing of such a wrapper runs until you rewrite it: use Tamp's package for the tool if there is one, or declare the program as a `[FromPath]` or `[NuGetPackage]` `Tool` and write methods that return a `CommandPlan`. The marker says how.
 
+- **`tamp mcp` on Windows: a build that is stopped gets its whole grace period on a busy machine too** ([#358](https://github.com/tamp-build/tamp/issues/358)). When a `run_target` was cancelled, or the client went away, `tamp mcp` had 5 seconds to send Ctrl+C to the build, through a second process. If that process took longer to start, the build was killed at once and its cleanup targets did not run.
+
+  - The grace period now begins when Ctrl+C has been sent. Sending it may take as long as the grace period does (15 seconds by default). Only after that is the build killed without it. So on Windows a stop can take up to twice as long as before, if the build does not react.
+  - `run_target` said "interrupted, and killed" for a build that was never interrupted. It now says that this could not be done.
+  - After a build was killed, `get_result` answered "run_target first". It now gives the exit code of that run and what it said, on every OS. The same goes for a run that ended without a result for the target for another reason, such as a build that does not compile.
+  - Nothing to do after upgrading. Linux and macOS, and `tamp <target>` in a terminal, were not affected by the missing grace period.
+
 - **`tamp migrate nuke` marks a build's own CI generators and build attributes** ([#352](https://github.com/tamp-build/tamp/issues/352)).
 
   - A class of the build's own that extends one of NUKE's CI generators (`class MyActionsAttribute : GitHubActionsAttribute`), or a step, job or trigger of one, left compiler errors with no marker, and `--verify` exited with `4`. The class and each use now have one (`boilerplate.own-ci-generator`). Tamp doesn't generate CI configuration, so what the class changed, such as an overridden `GetJobs`, is no longer applied: keep the pipeline file NUKE wrote and make such changes there.

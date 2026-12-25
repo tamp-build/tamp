@@ -197,8 +197,7 @@ public sealed class McpServerProcessTests : IDisposable
     [Fact]
     public void A_Cancelled_Run_Is_Stopped_And_Its_Result_Can_Be_Read()
     {
-        using var server = _repository.Serve();
-        var run = Run(server);
+        using var server = Running(out var run);
 
         server.Cancel(run);
 
@@ -212,10 +211,12 @@ public sealed class McpServerProcessTests : IDisposable
         Assert.Equal("cancelled", result.GetProperty("payload").GetProperty("status").GetString());
     }
 
-    private McpServerProcess Running()
+    private McpServerProcess Running() => Running(out _);
+
+    private McpServerProcess Running(out int run)
     {
         var server = _repository.Serve(LongGrace);
-        Run(server);
+        run = Run(server);
         return server;
     }
 

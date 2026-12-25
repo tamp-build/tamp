@@ -299,6 +299,7 @@ or after it is left out. When there is no such JSON, they return an error object
   when it is longer than 4,000, with a note of how many were left out.
 - **When the build was not run**, or was stopped, there is only `error`, with the reason (see above). `describe_target` for
   a target that is not in the list, and `get_result` and `get_log` without a run to read from, have only `error` too.
+  When the last run ended without a result for the target, `get_result` adds its `exitCode` and `stderr`.
 - **A `target` that starts with `-`** (or is `/?`) would be an option on the build's command line. `plan` and `run_target`
   refuse it, with only `error`, and start nothing. To permit side effects use `allowSideEffects`.
 
@@ -321,7 +322,14 @@ cleanup targets run within the grace period (10 s, or `TAMP_SHUTDOWN_TIMEOUT`), 
 to the server are not passed on, because clients end a server with several in a row. If the client kills the server before
 the build has ended, the interrupted build finishes its cleanup on its own.
 
+On Windows, a second `tamp` process has to press Ctrl+C on the build's console, and on a busy machine it can take seconds to
+start. That time is not taken from the grace period, which begins when Ctrl+C has been sent. If it has not been sent within
+the same time again (15 s by default: the grace period and the 5 seconds), the build is killed without it.
+
 After a cancelled request the server goes on. `get_result` and `get_log` show how far the run got, with status `cancelled`.
+If the build was killed, it has no result for the target it was at. `get_result` for that target, or for the one you asked
+`run_target` for, then has an `error` with the `exitCode` (137) and `stderr`. The end of `stderr` says whether the build was
+interrupted first.
 A compile, a list, a plan or `compile_diagnostics` has nothing to clean up and is killed at once.
 
 What this does not cover: a server that is killed outright (SIGKILL, Task Manager) can't pass anything on, so its build runs

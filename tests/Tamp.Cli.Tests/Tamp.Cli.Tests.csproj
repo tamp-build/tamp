@@ -42,6 +42,7 @@
     <Compile Include="..\Shared\HangWatch.cs" Link="HangWatch.cs" />
     <Compile Include="..\Shared\MachineLoad.cs" Link="MachineLoad.cs" />
     <Compile Include="..\Shared\ProcessSnapshot.cs" Link="ProcessSnapshot.cs" />
+    <Compile Include="..\Tamp.Core.Tests\ManualClock.cs" Link="ManualClock.cs" />
   </ItemGroup>
 
 </Project>
