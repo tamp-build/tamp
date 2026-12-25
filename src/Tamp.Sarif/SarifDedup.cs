@@ -104,7 +104,9 @@ public static class SarifDedup
     /// <param name="log">The log to collapse.</param>
     /// <param name="keySelector">
     /// Identity for a result. Two results with equal keys are duplicates; the first one that is not
-    /// suppressed wins, or the first one if all are. Compose
+    /// suppressed wins, or the first one if all are. A result whose first location names its file only
+    /// by <c>index</c> is passed as a copy that has the uri of that artifact of its run, or a
+    /// placeholder that is unique to the run and index when the artifact has none. Compose
     /// onto <see cref="DefaultKey"/> rather than replacing it when the goal is "the default, plus
     /// component identity":
     /// <code>
@@ -130,15 +132,19 @@ public static class SarifDedup
         // chosen: the second tool to report a finding appears later in the input than the first.
         var owner = new Dictionary<string, (int Run, int Index)>(StringComparer.Ordinal);
         var reportingTools = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        var keys = new List<string[]>(log.Runs.Count);
 
         for (var runIndex = 0; runIndex < log.Runs.Count; runIndex++)
         {
             var results = log.Runs[runIndex].Results;
+            var runKeys = new string[results?.Count ?? 0];
+            keys.Add(runKeys);
             if (results is null) continue;
 
+            var uris = new SarifArtifactUris(log.Runs[runIndex]);
             for (var index = 0; index < results.Count; index++)
             {
-                var key = keySelector(results[index]);
+                var key = runKeys[index] = keySelector(WithFileNamed(results[index], uris, runIndex));
                 if (!owner.TryAdd(key, (runIndex, index))
                     && !results[index].IsSuppressed
                     && log.Runs[owner[key].Run].Results![owner[key].Index].IsSuppressed)
@@ -172,7 +178,7 @@ public static class SarifDedup
             for (var index = 0; index < run.Results.Count; index++)
             {
                 var result = run.Results[index];
-                var key = keySelector(result);
+                var key = keys[runIndex][index];
                 if (owner[key] != (runIndex, index)) continue;        // another copy; dropped
 
                 // Every other tool that reported it. The survivor's own tool is left out: that is the
@@ -187,6 +193,23 @@ public static class SarifDedup
         }
 
         return log with { Runs = rewrittenRuns };
+    }
+
+    /// <summary>
+    /// <paramref name="result"/> as the key selector gets it: a first location that names its file only by its position in
+    /// the run's <c>artifacts</c> has the uri from there. A selector sees no run, so it could not look it up (#343).
+    /// </summary>
+    private static SarifResult WithFileNamed(SarifResult result, SarifArtifactUris uris, int runIndex)
+    {
+        if (result.Locations is not { Count: > 0 } locations
+            || locations[0]?.PhysicalLocation is not { ArtifactLocation: { Uri.Length: 0 } file } physical
+            || SarifArtifactUris.IndexOf(file) is not { } index)
+            return result;
+
+        // Without a uri the index still tells the files of one run apart. The same index in another run is another file.
+        var uri = uris.Of(file) ?? $"(run {runIndex}, artifact {index})";
+        var named = locations[0] with { PhysicalLocation = physical with { ArtifactLocation = file with { Uri = uri } } };
+        return result with { Locations = [named, .. locations.Skip(1)] };
     }
 
     /// <summary>
@@ -254,6 +277,8 @@ public static class SarifDedup
     /// Public so a caller can compose onto it instead of reimplementing it — see
     /// <see cref="Distinct(SarifLog, Func{SarifResult, string})"/>. The exact string is an
     /// implementation detail: compare keys to each other, never parse one or persist one.
+    /// A result does not know its run, so for a location that names its file only by <c>index</c> the
+    /// key has that number; <see cref="Distinct(SarifLog)"/> looks up the uri first.
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="result"/> is null.</exception>
     public static string DefaultKey(SarifResult result)
@@ -264,7 +289,10 @@ public static class SarifDedup
 
         var firstLocation = result.Locations is { Count: > 0 } ? result.Locations[0] : null;
         var physical = firstLocation?.PhysicalLocation;
-        var uri = physical?.ArtifactLocation?.Uri ?? "(no-uri)";
+        var file = physical?.ArtifactLocation;
+        var uri = file is { Uri.Length: 0 } && SarifArtifactUris.IndexOf(file) is { } index
+            ? $"(artifact {index})"
+            : file?.Uri ?? "(no-uri)";
         var line = physical?.Region?.StartLine ?? 0;
         var col = physical?.Region?.StartColumn ?? 0;
 

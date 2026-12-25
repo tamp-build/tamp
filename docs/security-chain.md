@@ -450,7 +450,9 @@ Both emit SARIF. `SecurityScan` merges them via
 every tool that ran, and duplicate results are collapsed. That dedup is the point here: the Roslyn
 leg emits one copy of each source-level finding per target framework via `ErrorLog`, and
 `CombineDistinct` folds those back to one entry. If a finding is suppressed in one copy and active in
-another, the active copy is the one kept.
+another, the active copy is the one kept. A location that names its file by `index` into the run's
+`artifacts`, without a uri, is looked up there first; an index that leads to no uri never matches
+one of another run.
 
 > **Only code-scanner SARIF goes through this merge** ([#155](https://github.com/tamp-build/tamp/issues/155)).
 > The dedup key is `(ruleId, URI, line, column, logical fullyQualifiedName)` — it has no component or
