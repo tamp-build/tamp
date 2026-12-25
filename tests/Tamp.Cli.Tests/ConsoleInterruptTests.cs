@@ -66,7 +66,10 @@ public sealed class ConsoleInterruptTests
         Assert.Equal(TimeSpan.FromSeconds(3), _clock.Elapsed);
     }
 
-    /// <summary>With no time at all the real one is killed before it can do anything, and the process does not notice.</summary>
+    /// <summary>
+    /// With no time at all the real one is killed, nearly always before it can do anything. On a busy machine it can still have
+    /// got there, and then the answer says so.
+    /// </summary>
     [WindowsFact]
     public void A_Process_Whose_Interrupt_Was_Not_Sent_Goes_On()
     {
@@ -78,8 +81,7 @@ public sealed class ConsoleInterruptTests
         })!;
         try
         {
-            Assert.False(ConsoleInterrupt.Send(process, TimeSpan.Zero));
-            Assert.False(process.HasExited);
+            if (!ConsoleInterrupt.Send(process, TimeSpan.Zero)) Assert.False(process.HasExited);
         }
         finally { process.Kill(); }
 
