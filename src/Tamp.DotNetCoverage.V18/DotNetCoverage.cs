@@ -33,6 +33,10 @@ public static class DotNetCoverage
     /// The wrapped command follows a <c>--</c>, so it gets all of its arguments, also those that
     /// <c>dotnet-coverage</c> knows itself (<c>--settings</c>, <c>--output</c>, <c>--nologo</c>). In the plan, a double
     /// quote in one of them, and a backslash at its end, is escaped for <c>dotnet-coverage</c>.
+    /// <para>
+    /// On Windows, <c>dotnet-coverage</c> collects nothing and exits 0 when it is installed at a path that is too long for
+    /// its profiler. The run of the plan then fails, with a message that says so.
+    /// </para>
     /// </remarks>
     /// <exception cref="InvalidOperationException">
     /// <paramref name="inner"/> has no arguments and a space in its executable, which <c>dotnet-coverage</c> cannot start.
@@ -88,16 +92,26 @@ public static class DotNetCoverage
         var env = new Dictionary<string, string>(inner.Environment);
         foreach (var (k, v) in s.EnvironmentVariables) env[k] = v;
 
+        var directory = s.WorkingDirectory ?? inner.WorkingDirectory ?? tool.WorkingDirectory;
+        var output = Path.GetFullPath(Path.Combine(directory ?? "", string.IsNullOrEmpty(s.Output) ? DefaultOutput(s.OutputFormat) : s.Output));
         return new CommandPlan
         {
             Executable = tool.Executable.Value,
             Arguments = args,
             Environment = env,
-            WorkingDirectory = s.WorkingDirectory ?? inner.WorkingDirectory ?? tool.WorkingDirectory,
+            WorkingDirectory = directory,
             Secrets = WithEscapedForms(inner.Secrets),
             StandardInput = inner.StandardInput,
+            ProblemAfterSuccess = OperatingSystem.IsWindows() ? () => ProfilerPath.Problem(tool.Executable.Value, output) : null,
         };
     }
+
+    private static string DefaultOutput(CoverageFormat? format) => format switch
+    {
+        CoverageFormat.Cobertura => "output.cobertura.xml",
+        CoverageFormat.Xml => "output.xml",
+        _ => "output.coverage",
+    };
 
     /// <summary>
     /// dotnet-coverage puts each inner argument between double quotes and joins them to one command line, without

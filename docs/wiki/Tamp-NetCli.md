@@ -241,17 +241,17 @@ Pick the package by the SDK that runs the commands: the `dotnet` on your `PATH`,
 
 ### Driving the .NET 8 or .NET 9 SDK
 
-The build script itself needs the .NET 10 SDK or newer, so the `global.json` that applies to `build/` must not select SDK 8 or 9. Put a second `global.json` in a subdirectory with the projects that need the older SDK, and run the commands there. Also clear two variables: `dotnet tamp` starts the build with `dotnet run`, which points them at the newer SDK, and the older one then fails with `MSB4062`.
+The build script itself needs the .NET 10 SDK or newer, so the `global.json` that applies to `build/` must not select SDK 8 or 9. Put a second `global.json` in a subdirectory with the projects that need the older SDK, and run the commands there:
 
 ```csharp
 // src/global.json selects SDK 8
-Target Compile => _ => _.Executes(() => DotNet.Build(s =>
-{
-    s.SetProject("MyApp").SetWorkingDirectory(RootDirectory / "src");
-    s.EnvironmentVariables["MSBuildSDKsPath"] = "";
-    s.EnvironmentVariables["MSBuildExtensionsPath"] = "";
-}));
+Target Compile => _ => _.Executes(() => DotNet.Build(s => s
+    .SetProject("MyApp")
+    .SetWorkingDirectory(RootDirectory / "src")));
 ```
+
+- Before 1.22.0, this fails with `MSB4062` or `MSB4061` if the build itself runs on SDK 11. That SDK's `dotnet run`, which `dotnet tamp` uses, points `MSBuildSDKsPath` and `MSBuildExtensionsPath` at its own directories, and the older SDK inherited them. Set both to `""` in the `EnvironmentVariables` of the command.
+- Your own values for these two variables, from the shell or from `EnvironmentVariables`, reach the command. One exception: if you start the build with `dotnet run --project build` instead of `dotnet tamp`, a value from the shell that names the directory of an installed SDK is removed. Set it in `EnvironmentVariables` then.
 
 ## See also
 

@@ -96,6 +96,7 @@ internal static class Program
         psi.ArgumentList.Add(buildProject);
         psi.ArgumentList.Add("--");
         foreach (var a in args) psi.ArgumentList.Add(a);
+        SdkVariables.Record(psi.Environment);
 
         try
         {
