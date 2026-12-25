@@ -38,6 +38,12 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
   - The field is a `Secret` now, and its marker says how to make the type from it (`int.Parse(Pin.Reveal())`). Each use has a marker of its own (`injection.secret-use`), because some uses still compile and then get `<Secret:Pin>` in place of the value.
   - For a `[Secret]` property, which is left as written, the marker no longer says that it is a `Secret`. It says that the build doesn't start until the property is changed.
 
+- **`tamp migrate nuke` says where a secret's value no longer arrives** ([#375](https://github.com/tamp-build/tamp/issues/375)). In both cases `--verify` exits with `0`, as before:
+
+  - A `string` secret used in text or as an `object`, such as `$"{Token}"` or `Token.Equals("x")`, compiles and gets `<Secret:Token>` instead of the value. Each statement with such a use now has a marker (`injection.secret-use`). Write `.Reveal()` where the value is needed.
+  - NUKE reads secrets from `.nuke/parameters.json` and the files of its profiles. Tamp doesn't, so such a secret had no value after the migration. The marker on the field now names the file, and says where to put the secret. The tool doesn't decrypt or show the value.
+  - **If you migrated a build with an earlier version**, a second run doesn't add these markers. Look at the uses of each secret yourself.
+
 - **`tamp migrate nuke` marks a `[Parameter]` whose type Tamp can't make from text** ([#366](https://github.com/tamp-build/tamp/issues/366)). NUKE converted a value with the type's `TypeConverter`. Tamp takes strings, bools, numbers, `DateTime` and enums. A migrated build with another type compiled, `--verify` exited with `0`, and the build stopped with "No conversion from string to .." as soon as somebody gave the parameter a value.
 
   - Such a parameter now has a marker (`injection.parameter-type`) that says what to write. That goes for `AbsolutePath`, `Uri`, `Guid`, `TimeSpan`, `Version` and a few more of .NET's types, for a class of the build's own with a `[TypeConverter]`, and for arrays (`string[]`).
