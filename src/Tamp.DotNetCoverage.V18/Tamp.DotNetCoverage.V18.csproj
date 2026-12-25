@@ -8,7 +8,7 @@
 
   <PropertyGroup Label="Package">
     <PackageId>Tamp.DotNetCoverage.V18</PackageId>
-    <Description>Tamp wrapper for the Microsoft dotnet-coverage tool (current major v17). Cross-platform code-coverage collection + merge + format conversion (binary, xml, cobertura). For Sonar integration, the typical flow is collect → merge -f cobertura → feed the cobertura path to SonarScanner.</Description>
+    <Description>Tamp wrapper for the Microsoft dotnet-coverage tool, major version 18. Cross-platform code-coverage collection + merge + format conversion (binary, xml, cobertura). For Sonar integration, the typical flow is collect → merge -f cobertura → give SonarScanner the path in sonar.cs.cobertura.reportsPaths.</Description>
     <IsPackable>true</IsPackable>
   </PropertyGroup>
 

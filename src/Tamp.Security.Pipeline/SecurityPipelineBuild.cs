@@ -34,7 +34,7 @@ namespace Tamp.Security.Pipeline;
 ///
 /// v0 is .NET-focused: <see cref="Sbom"/> uses Tamp.CycloneDx.V6
 /// (dotnet-CycloneDX). Non-.NET adopters override <see cref="Sbom"/> to
-/// use Tamp.Syft.V1 instead.
+/// use Tamp.Syft instead.
 ///
 /// Most targets are <see langword="virtual"/> so adopters can override
 /// individual ones — e.g. add `.DependsOn(nameof(Compile))` to Sbom in

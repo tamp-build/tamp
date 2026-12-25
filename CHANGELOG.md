@@ -395,6 +395,16 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
 
 - **`tamp-beacon` is retired** ([ADR 0028](docs/adr/0028-retire-tamp-beacon.md)). The README, wiki, security-chain notes and four source comments no longer point at it. Nothing in Tamp ever depended on beacon at runtime: ADR-0018 telemetry is plain OpenTelemetry and goes to whatever OTLP endpoint `OTEL_EXPORTER_OTLP_ENDPOINT` names. Build status and build statistics are moving into `tamp-findings`.
 
+- **Documentation that contradicted the code is corrected** ([#241](https://github.com/tamp-build/tamp/issues/241), [#254](https://github.com/tamp-build/tamp/issues/254), [#262](https://github.com/tamp-build/tamp/issues/262)). If you followed the old text, check these:
+
+  - **README build script:** `Test` and `Pack` did not pass the configuration, so the build failed on CI and with `--configuration Release`. Add `.SetConfiguration(Configuration)` to both.
+  - **`TAMP_DT_ANALYSIS_TIMEOUT`, `TAMP_OPENGREP_RULES` and `TAMP_OPENGREP_BASELINE`** never had an effect. Remove them. For other OpenGrep rules, override `SecurityScanOpenGrep`.
+  - **`TAMP_INIT_FEED_URL`** needs the flat-container base URL of the mirror, not its `index.json`.
+  - **`dotnet clean`** without a configuration removes the `Debug` output only, not that of all configurations.
+  - **Cobertura files for Sonar** go in `sonar.cs.cobertura.reportsPaths`, not in `sonar.coverageReportPaths`.
+
+  New: a wiki page for `Tamp.DotNetCoverage.V18`, and how to [drive the .NET 8 or .NET 9 SDK](https://github.com/tamp-build/tamp/blob/main/docs/wiki/Tamp-NetCli.md#driving-the-net-8-or-net-9-sdk).
+
 ## [1.21.2] - 2026-12-22 - YamlDotNet 18.1.2 (GHSA-r5w3-c3gf-w53h)
 
 ### Security

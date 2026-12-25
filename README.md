@@ -31,7 +31,7 @@ What's different: Tamp's *architecture* is the resilience strategy. One small co
 
 ## Status
 
-**`Tamp.Core` 1.21.2** is the current public API; the `Tamp.*` NuGet prefix is reserved to the project ([nuget.org/profiles/tamp](https://www.nuget.org/profiles/tamp)). **89 first-party packages** are live and pin against core via standard `PackageReference`. The dogfood Release pipeline (3-OS × multi-TFM matrix, refuses to publish if the commit's CI hasn't passed) ships every satellite end-to-end through Tamp itself.
+**`Tamp.Core` 1.21.2** is the current public API; the `Tamp.*` NuGet prefix is reserved to the project ([nuget.org/profiles/tamp](https://www.nuget.org/profiles/tamp)). **91 first-party packages** are live and pin against core via standard `PackageReference`. The dogfood Release pipeline (refuses to publish if the commit's CI hasn't passed on Linux and Windows, on every target framework) ships every satellite end-to-end through Tamp itself.
 
 Tamp is actively maintained and in daily production use — it drives dev / test / prod pipelines for several private client projects. Public releases track that work: the security chain (1.11.0) came straight out of an adopter's compliance requirement. **The [agent-first toolchain](docs/agent-first.md) ([ADR 0019](docs/adr/0019-agent-first-toolchain.md)) shipped in 1.15.0** — the canonical event stream, `tamp mcp` control surface, typed results + remedies, capability enforcement, agent economics, and end-to-end attribution are all live. **Current focus: evidence integrity** — the security pipeline's collect → publish → enforce staging and its evidence receipt (1.20.0), and the attestation evidence contract ([ADR 0023](docs/adr/0023-attestation-evidence-contract.md)) that [`tamp-findings`](#downstream-consumers--dashboards--observability) ingests.
 
@@ -50,7 +50,7 @@ dotnet tamp init                          # writes build/Build.cs, build/Build.c
 dotnet tool restore && dotnet tamp Test
 ```
 
-Needs the **.NET 10 SDK or newer** — the scaffolded `build/Build.csproj` targets `net10.0`, so SDK 11 is only required if your own projects target `net11.0`. With only SDK 11 installed, the build runs on .NET 11. `tamp init` won't overwrite an existing scaffold (`--force` does). Its templates are embedded in the CLI, so the only network call is a nuget.org lookup for the version to pin — which falls back to the CLI's own version after 5s, leaving the on-ramp working offline. The global tool ships as two NuGet packages — `Tamp.Cli` (bare command: `tamp ci`) and `dotnet-tamp` (verb form: `dotnet tamp ci`) — same code, pick whichever you prefer.
+Needs the **.NET 10 SDK or newer** — the scaffolded `build/Build.csproj` targets `net10.0`, so SDK 11 is only required if your own projects target `net11.0`. With only SDK 11 installed, the build runs on .NET 11. `tamp init` won't overwrite an existing scaffold (`--force` does). Its templates are embedded in the CLI, so the only network call is a nuget.org lookup for the version to pin — which falls back to the CLI's own version after 5s, leaving the on-ramp working offline. The global tool ships as two NuGet packages — `Tamp.Cli` (bare command: `tamp Test`) and `dotnet-tamp` (verb form: `dotnet tamp Test`) — same code, pick whichever you prefer.
 
 ---
 
@@ -81,23 +81,25 @@ class Build : TampBuild
 
     Target Test => _ => _
         .DependsOn(Compile)
-        .Executes(() => DotNet.Test(s => s.SetProject(Solution.Path).SetNoBuild(true)));
+        .Executes(() => DotNet.Test(s => s.SetProject(Solution.Path).SetConfiguration(Configuration).SetNoBuild(true)));
 
     Target Pack => _ => _
         .DependsOn(Test)
         .Produces("artifacts/*.nupkg")
-        .Executes(() => DotNet.Pack(s => s.SetProject(Solution.Path).SetOutput("artifacts")));
+        .Executes(() => DotNet.Pack(s => s.SetProject(Solution.Path).SetConfiguration(Configuration).SetOutput("artifacts")));
 
     Target Ci => _ => _.DependsOn(Pack);
 }
 ```
 
 ```bash
-dotnet tamp ci                        # full pipeline
-dotnet tamp pack -c Release           # one target + parameter
-dotnet tamp ci --dry-run              # show what would happen, run nothing
-dotnet tamp --list-tree               # targets + their dependencies
+dotnet tamp Ci                             # full pipeline
+dotnet tamp Pack --configuration Release   # one target + parameter
+dotnet tamp Ci --dry-run                   # show what would happen, run nothing
+dotnet tamp --list-tree                    # targets + their dependencies
 ```
+
+Target names are case-sensitive: `Ci`, not `ci`. Parameters have no short form: `--configuration`, not `-c`.
 
 For deeper authoring patterns (target shapes, `[FromPath]` conventions, dependency declaration, `.Before(...)` ordering, the indirect-config pattern, cross-platform path helpers), see the wiki: **[Build Script Authoring](https://github.com/tamp-build/tamp/wiki/Build-Script-Authoring)** and **[Pitfalls](https://github.com/tamp-build/tamp/wiki/Pitfalls)**.
 
@@ -163,7 +165,7 @@ Tamp.{ToolFamily}.{TargetVersion?}
 
 - **`Tamp.`** — fixed brand prefix; reserved on NuGet.
 - **`{ToolFamily}`** — what's wrapped: `Core`, `NetCli`, `Docker`, `Sonar`, `Yarn`, `Kubectl`, ...
-- **`{TargetVersion}`** — `V{major}` of the wrapped tool, ONLY when the tool's CLI surface breaks across majors (`Tamp.NetCli.V10`, `Tamp.Docker.V27`). Stable-surface tools ship without a version suffix (`Tamp.Yarn`, `Tamp.Kubectl`).
+- **`{TargetVersion}`** — `V{major}` of the wrapped tool, ONLY when the tool's CLI surface breaks across majors (`Tamp.NetCli.V10`, `Tamp.Docker.V27`). Stable-surface tools ship without a version suffix (`Tamp.Cargo`, `Tamp.Kubectl`).
 
 The NuGet semver field tracks the *plugin's own* evolution within that line — so `Tamp.NetCli.V10` 1.0.0 → 1.0.1 → 1.1.0 → 2.0.0 are all wrappers for .NET 10; when .NET 11 shipped, a new package `Tamp.NetCli.V11` opened alongside it. (The `V{N}` packages that ship from *this* repo version in lockstep with `Tamp.Core`, so `Tamp.NetCli.V11` opened at 1.21.0 rather than at 1.0.0; satellites in their own repos do carry their own line.)
 
@@ -171,7 +173,7 @@ Full rationale: [ADR 0002 — Package naming convention](docs/adr/0002-package-n
 
 ---
 
-## Ecosystem — 89 first-party packages
+## Ecosystem — 91 first-party packages
 
 The wiki's **[Module Catalog](https://github.com/tamp-build/tamp/wiki/Module-Catalog)** is the canonical reference for every published `Tamp.*` package — what it wraps, latest version, and source repo. Categories include:
 
@@ -205,7 +207,7 @@ All satellites ship through Tamp itself — `dotnet tamp Ci && dotnet tamp Push`
 
 Tamp builds emit a frozen diagnostics contract (ADR-0018): three `ActivitySource`s (`Tamp.Build` / `Tamp.Build.Targets` / `Tamp.Build.Commands`), one `Meter` (`Tamp.Build`) with counters and histograms covering builds / targets / commands / memory / outcomes. Any OTel-compatible receiver picks it up — and two first-party consumers ship as self-hostable images so you can stand up the whole observability + evidence stack without an SaaS dependency:
 
-- **[`tamp-findings`](https://github.com/tamp-build/tamp-findings)** — security / quality dashboard with federal-readiness evidence ([dashboard overview](https://github.com/tamp-build/tamp-findings/blob/main/docs/dashboard-overview.png)). Ingests SARIF (via `/ingest/findings`), CycloneDX SBOMs, coverage reports, test results, SLSA / in-toto / DSSE provenance, and per-scanner receipts; scores each build against a configurable risk policy; produces CISA SSDF attestations, VEX, POA&M, KEV exposure tracking, and VDP metadata. Built on `Tamp.Security.Pipeline` and dogfooded on itself. Token-based ingest (`cli_` / `prj_` bearer tokens, SHA-256 hashed). The egress contract is published as the [**tamp-ingest-v1**](https://github.com/tamp-build/tamp-findings#tamp-ingest-v1) spec so other sinks can implement against the same shape. Repo: [`tamp-build/tamp-findings`](https://github.com/tamp-build/tamp-findings).
+- **[`tamp-findings`](https://github.com/tamp-build/tamp-findings)** — security / quality dashboard with federal-readiness evidence ([dashboard overview](https://github.com/tamp-build/tamp-findings/blob/main/docs/dashboard-overview.png)). Ingests SARIF (via `/ingest/findings`), CycloneDX SBOMs, coverage reports, test results, SLSA / in-toto / DSSE provenance, and per-scanner receipts; scores each build against a configurable risk policy; produces CISA SSDF attestations, VEX, POA&M, KEV exposure tracking, and VDP metadata. Built on `Tamp.Security.Pipeline` and dogfooded on itself. Token-based ingest (`cli_` / `prj_` bearer tokens, SHA-256 hashed). The egress contract is published as the [**tamp-ingest-v1**](https://github.com/tamp-build/tamp-ingest-v1) spec so other sinks can implement against the same shape. Repo: [`tamp-build/tamp-findings`](https://github.com/tamp-build/tamp-findings).
 
 If you build a different consumer (a defect tracker, an evidence vault, a CI insights surface) and want it to receive the same wrapper output without sink-specific glue, implement against the `tamp-ingest-v1` contract — the shape is stable and the producer side already exists.
 
@@ -246,8 +248,8 @@ Today: `net10.0;net11.0` (.NET 11 shipped 2026-11-10; .NET 8 and .NET 9 reached 
 
 Honest limits, so you find them here rather than halfway through a port:
 
-- **No automated NUKE → Tamp converter.** The [migration guide](https://github.com/tamp-build/tamp/wiki/Migrating-From-NUKE) is thorough, but conversion is manual. A tool has never been scoped.
-- **Wrapper codegen isn't built.** Wrappers are hand-authored, which is why `NetCli.V8/V9/V10` carry real duplication. Deferred in [ADR 0013](docs/adr/0013-schema-driven-wrappers.md); tractable by hand at current scale.
+- **NUKE → Tamp conversion is a preview, and not complete.** `tamp migrate nuke` rewrites what it has a mapping for and leaves a `// TAMP-MIGRATE(<rule-id>)` marker at every place it does not touch. You finish those by hand, with the [migration guide](https://github.com/tamp-build/tamp/wiki/Migrating-From-NUKE). There is no converter for Cake.
+- **Wrapper codegen isn't built.** Wrappers are hand-authored, which is why `NetCli.V8/V9/V10/V11` carry real duplication. Deferred in [ADR 0013](docs/adr/0013-schema-driven-wrappers.md); tractable by hand at current scale.
 - **Logging is in-house, not Serilog.** `Tamp.Core` ships a minimal `Logger` with no external dependencies, routed through a `RedactingTextWriter` so registered secrets are scrubbed. A `Tamp.Logging.Serilog` adapter would be a welcome satellite; nobody has written one.
 - **The community module registry is empty.** [`docs/community-modules.md`](docs/community-modules.md) exists and the inclusion criteria are written, but no third-party module is listed yet. Be the first.
 
@@ -264,7 +266,7 @@ How to engage, by size of change:
 - **Typo** → open a PR.
 - **Bug fix / new wrapper verb** → [open an issue](https://github.com/tamp-build/tamp/issues) first, then a PR. See [CONTRIBUTING.md](CONTRIBUTING.md).
 - **Wrap a new tool** → just publish it as `Tamp.{Tool}`. No permission needed. Then send a PR adding it to [`docs/community-modules.md`](docs/community-modules.md).
-- **Change a load-bearing design decision** (e.g. *design an automated NUKE → Tamp converter*) → open a PR adding an ADR with `Status: Proposed`. Anyone may propose one (ADR 0009 §3.1); lazy consensus carries it after 7 days without objection.
+- **Change a load-bearing design decision** (e.g. *generate CI YAML from the build script*) → open a PR adding an ADR with `Status: Proposed`. Anyone may propose one (ADR 0009 §3.1); lazy consensus carries it after 7 days without objection.
 
 Decision-making is currently BDFL with a single maintainer ([MAINTAINERS.md](MAINTAINERS.md)); ADR 0009 §2.5 retires that rule automatically once the team reaches four maintainers. Two process ADRs bound the review loop in both directions: [0016](docs/adr/0016-decision-silence-forfeits.md) (maintainer silence forfeits the right to weigh in) and [0017](docs/adr/0017-pr-staleness-autoclose.md) (contributor silence on review feedback auto-closes the PR — reopenable freely).
 
