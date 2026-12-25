@@ -135,6 +135,11 @@ internal sealed class HangWatch
         lines.Add("busiest others:");
         lines.AddRange(now.All.Where(p => p.Pid != 0 && !listed.Contains(p.Pid) && UsedSince(p) > TimeSpan.Zero)
             .OrderByDescending(UsedSince).Take(10).Select(p => $"  {Line(p)}"));
+
+        // On a busy machine, much less than all means many short processes, or one that does not say (a virus scanner).
+        var used = TimeSpan.FromTicks(now.All.Where(p => p.Pid != 0).Sum(p => UsedSince(p)?.Ticks ?? 0));
+        var silent = now.All.Where(p => p.Pid != 0 && p.Used is null).Select(p => p.Name).Distinct().Order(StringComparer.Ordinal).Take(20).ToList();
+        lines.Add($"all processes still there: +{Seconds(used)} s of the {Seconds(interval * Environment.ProcessorCount)} s there were; time unknown for: {(silent.Count > 0 ? string.Join(", ", silent) : "none")}");
         return string.Join(Environment.NewLine, lines);
     }
 

@@ -39,6 +39,7 @@ public sealed class HangWatchTests
             Assert.True(lines[root].Contains(" threads", StringComparison.Ordinal) && lines[root].Contains(" s (+", StringComparison.Ordinal), report);
             Assert.True(lines.Skip(root + 1).Any(l => l.StartsWith("    ", StringComparison.Ordinal) && l.Contains(Child, StringComparison.Ordinal)), report);
             Assert.True(report.Contains($"machine: {Environment.ProcessorCount} processors", StringComparison.Ordinal), report);
+            Assert.True(lines.Any(l => l.StartsWith("all processes still there: +", StringComparison.Ordinal)), report);
         }
         finally { process.Kill(entireProcessTree: true); }
     }

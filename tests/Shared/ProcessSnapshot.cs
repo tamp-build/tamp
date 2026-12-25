@@ -13,7 +13,7 @@ internal sealed class ProcessSnapshot
 {
     private readonly Dictionary<int, One> _all;
 
-    private ProcessSnapshot(Dictionary<int, One> all) => _all = all;
+    public ProcessSnapshot(Dictionary<int, One> all) => _all = all;
 
     /// <param name="Started">Null when this user may not know, or it has ended.</param>
     internal sealed record One(int Pid, int Parent, string Name, DateTime? Started, TimeSpan? Used);
@@ -22,7 +22,7 @@ internal sealed class ProcessSnapshot
 
     public One? Find(int pid) => _all.GetValueOrDefault(pid);
 
-    public static ProcessSnapshot Take() => new ProcessSnapshot(Table().Select(p =>
+    public static ProcessSnapshot Take() => new(Table().Select(p =>
     {
         var (started, used) = Times(p.Pid);
         return new One(p.Pid, p.Parent, p.Name, started, used);
