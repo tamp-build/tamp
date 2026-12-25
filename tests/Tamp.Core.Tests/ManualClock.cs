@@ -1,3 +1,5 @@
+using Tamp.Tests;
+
 namespace Tamp.Core.Tests;
 
 /// <summary>
@@ -40,11 +42,11 @@ internal sealed class ManualClock : TimeProvider
     /// Waits on how many deadlines are scheduled rather than on their values, so that a wrong deadline fails the
     /// caller's equality assertion straight away with a precise diff instead of failing as a timeout. Returning
     /// when <paramref name="orUntil"/> completes does the same for code that never schedules on this clock at all.
-    /// The 60s bound is a hang guard, not a timing assertion: a slow runner makes the test slower, never red.
+    /// The bound is a hang guard, not a timing assertion: a slow runner makes the test slower, never red.
     /// </remarks>
     public async Task<IReadOnlyList<TimeSpan>> WaitForPendingAsync(int count, Task orUntil)
     {
-        var guard = DateTime.UtcNow + TimeSpan.FromSeconds(60);
+        var guard = DateTime.UtcNow + HangWatch.Guard;
         while (true)
         {
             var pending = PendingDueTimes();

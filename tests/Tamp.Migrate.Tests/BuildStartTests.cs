@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO.Compression;
 using Tamp.Migrate.Verify;
+using Tamp.Tests;
 using Xunit;
 
 namespace Tamp.Migrate.Tests;
@@ -196,18 +197,25 @@ public sealed class BuildStartTests : IDisposable
         Assert.Equal(MigrateExitCodes.DoesNotStart, VerifyReport.Compiled("build/_build.csproj", []).With(start).ExitCode);
     }
 
-    /// <summary>The limit of the start alone is short here, however long the compile takes. The build would run for ever.</summary>
+    /// <summary>
+    /// The limit of the start alone is short here, however long the compile takes. The build would run for ever. On a machine
+    /// so slow that the build had not got to its constructor by then (#341), it is started again with a longer limit.
+    /// </summary>
     [Fact]
     public void A_Build_That_Hangs_Is_Stopped_And_Is_Not_Verified()
     {
         Write("repo/build/Build.cs", Build("File.WriteAllText(RootDirectory / \"pid.txt\", Environment.ProcessId.ToString()); System.Threading.Thread.Sleep(-1);"));
+        var pid = Path.Combine(_root, "pid.txt");
+        bool Started() => File.Exists(pid) && new FileInfo(pid).Length > 0;
+        var runs = new RunReport();
         var calls = new List<IReadOnlyList<string>>();
         var starter = new BuildStarter((dotnet, arguments, directory, limit) =>
         {
             calls.Add(arguments);
-            return arguments[0] == "run"
-                ? DotnetBuildCompiler.Run(dotnet, arguments, directory, TimeSpan.FromSeconds(15))
-                : RunReport.RunToItsEnd(dotnet, arguments, directory, limit);
+            if (arguments[0] != "run") return RunReport.RunToItsEnd(dotnet, arguments, directory, limit);
+            var run = runs.Run(dotnet, arguments, directory, TimeSpan.FromSeconds(15));
+            if (run.TimedOut && !Started()) run = runs.Run(dotnet, arguments, directory, HangWatch.Guard);
+            return run;
         });
 
         var start = starter.Start(_root, Path.Combine(_root, "build", "_build.csproj"), TimeSpan.FromMinutes(10));
@@ -218,12 +226,11 @@ public sealed class BuildStartTests : IDisposable
         // --list, and nothing else.
         Assert.Equal(["run", "--no-build", "--no-launch-profile", "--project", Path.Combine(_root, "build", "_build.csproj"), "--", "--list"], calls[^1]);
         Assert.Equal(["build", "run"], calls.Select(c => c[0]));
-        var pid = Path.Combine(_root, "pid.txt");
-        if (!File.Exists(pid)) return; // a machine so slow that the build had not got to its constructor
+        Assert.True(Started(), $"The build never got to its constructor: {runs}");
         // On Linux a process that was killed is listed until its parent has collected it, which takes a moment on a busy
         // machine. One that was not killed sleeps for ever, and is still there at the end.
         var id = int.Parse(File.ReadAllText(pid), CultureInfo.InvariantCulture);
-        Assert.True(SpinWait.SpinUntil(() => !IsRunning(id), TimeSpan.FromSeconds(30)), "the build is still running");
+        Assert.True(SpinWait.SpinUntil(() => !IsRunning(id), HangWatch.Guard), "the build is still running");
     }
 
     /// <summary>#321: a build that is fine, of which one of the two outputs was not read to the end: there is no verdict, whatever the part that was read says.</summary>
