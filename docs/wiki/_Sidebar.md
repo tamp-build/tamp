@@ -11,6 +11,7 @@
 - [Module Catalog](Module-Catalog) (every package, checked nightly against nuget.org)
 - *.NET toolchain*
   - [Tamp.NetCli](Tamp-NetCli)
+  - [Tamp.DotNetCoverage](Tamp-DotNetCoverage)
 - *Go toolchain*
   - [Tamp.Go](Tamp-Go)
 - *Containers*

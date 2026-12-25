@@ -1,20 +1,26 @@
 # Tamp.NetCli
 
-Wrapper for the `dotnet` SDK CLI. Four sibling packages — `Tamp.NetCli.V8`, `Tamp.NetCli.V9`, `Tamp.NetCli.V10`, `Tamp.NetCli.V11` — each pinned to its respective .NET major. Pick the package that matches the SDK version you're driving. The API is the same in all four, and so are the commands, except that V11 [passes NuGet API keys differently](#key-handling); the version pin in the package name is the consumer-facing contract per [ADR 0002](https://github.com/tamp-build/tamp/blob/main/docs/adr/0002-package-naming-convention.md).
+Wrapper for the `dotnet` SDK CLI. Four sibling packages — `Tamp.NetCli.V8`, `Tamp.NetCli.V9`, `Tamp.NetCli.V10`, `Tamp.NetCli.V11` — each pinned to the CLI of its .NET major. Pick the package that matches [the SDK that runs your commands](#v8--v9--v10--v11-differences). The API is the same in all four, and so are the commands, except that V11 [passes NuGet API keys differently](#key-handling); the version pin in the package name is the consumer-facing contract per [ADR 0002](https://github.com/tamp-build/tamp/blob/main/docs/adr/0002-package-naming-convention.md).
 
 The namespace mirrors the package: `using Tamp.NetCli.V10;`.
 
 ## Verbs
 
 ```csharp
-DotNet.Restore(s => …)   // dotnet restore
-DotNet.Build(s => …)     // dotnet build
-DotNet.Test(s => …)      // dotnet test
-DotNet.Pack(s => …)      // dotnet pack
-DotNet.Publish(s => …)   // dotnet publish
+DotNet.Restore(s => …)            // dotnet restore
+DotNet.Build(s => …)              // dotnet build
+DotNet.Clean(s => …)              // dotnet clean
+DotNet.Test(s => …)               // dotnet test
+DotNet.Pack(s => …)               // dotnet pack
+DotNet.Publish(s => …)            // dotnet publish
+DotNet.NuGetPush(s => …)          // dotnet nuget push
+DotNet.Format(s => …)             // dotnet format
+DotNet.FormatWhitespace(s => …)   // dotnet format whitespace
+DotNet.FormatStyle(s => …)        // dotnet format style
+DotNet.FormatAnalyzers(s => …)    // dotnet format analyzers
 ```
 
-Each takes an optional `Action<TSettings>` configurer and returns a `CommandPlan`. Calling with no configurer is permitted — produces `dotnet <verb>` with no arguments.
+Each takes an `Action<TSettings>` configurer and returns a `CommandPlan`. The configurer is optional, except for `NuGetPush`. Without it you get `dotnet <verb>` with no arguments.
 
 ## Common knobs (every verb)
 
@@ -22,7 +28,7 @@ Inherited from `DotNetSettingsBase`:
 
 | Setter | Effect |
 |---|---|
-| `SetProject(string?)` | The `.csproj` / `.sln` / directory the command targets. Null lets `dotnet` auto-discover. |
+| `SetProject(string?)` | The `.csproj` / `.sln` / directory the command targets. Null lets `dotnet` auto-discover. Not on `NuGetPush`, which has `SetPackagePath`. |
 | `SetVerbosity(DotNetVerbosity)` | `Quiet` / `Minimal` / `Normal` / `Detailed` / `Diagnostic` → `--verbosity <level>`. |
 | `SetWorkingDirectory(string?)` | Sets the spawned process's CWD. |
 | `EnvironmentVariables[k] = v` | Per-invocation env vars on top of the inherited environment. |
@@ -64,6 +70,20 @@ Pass the plain value to `SetProperty`; Tamp quotes it for MSBuild where that is 
 
 `%XX` keeps its MSBuild meaning, an escaped character. A list written as `win-x64%3Blinux-x64` therefore arrives as **one** item that contains a semicolon, and a literal `%41` is written `%2541`. A value that you already put in double quotes yourself is passed on as it is, and MSBuild drops those quotes.
 
+With Microsoft.Testing.Platform as the test runner in `global.json`, `dotnet test` also evaluates the projects once by itself, and there a quoted property keeps its literal quotes. The build that follows gets the right value.
+
+## DotNet.Clean
+
+```csharp
+DotNet.Clean(s => s
+    .SetProject(Solution.Path)
+    .SetConfiguration(Configuration.Release));
+```
+
+Settings: `Project`, `Configuration`, `Framework`, `Runtime`, `Output`, `NoLogo`.
+
+`dotnet clean` deletes the build output of **one** configuration, `Debug` if you set none. It leaves the restore files in `obj/`.
+
 ## DotNet.Test
 
 ```csharp
@@ -78,7 +98,9 @@ DotNet.Test(s => s
     .SetBlameHangTimeout(TimeSpan.FromMinutes(5)));
 ```
 
-Settings: `Project`, `Configuration`, `NoBuild`, `NoRestore`, `Filter`, `Loggers` (list, repeated), `ResultsDirectory`, `Settings`, `Runtime`, `Framework`, `BlameHang`, `BlameHangTimeout`, MSBuild properties.
+Settings: `Project`, `Configuration`, `NoBuild`, `NoRestore`, `Filter`, `Loggers` (list, repeated), `DataCollectors` (list, repeated as multiple `--collect`), `ResultsDirectory`, `Settings`, `Runtime`, `Framework`, `BlameHang`, `BlameHangTimeout`, `BlameCrash`, `BlameCrashDumpType` (`Mini` or `Full`; its setter turns `BlameCrash` on), `AutoExpandTrxForSolution`, MSBuild properties.
+
+`AutoExpandTrxForSolution` is on by default. When `Project` is a `.sln` or `.slnx`, it turns `trx;LogFileName=results.trx` into `trx;LogFilePrefix=results`, so that each test project gets its own file instead of overwriting the last one. Turn it off with `SetAutoExpandTrxForSolution(false)`.
 
 ## DotNet.Pack
 
@@ -109,7 +131,7 @@ Settings: `Project`, `Configuration`, `NoBuild`, `NoRestore`, `NoDependencies`, 
 
 ## DotNet.NuGetPush
 
-Publish a `.nupkg` (or a glob of them) to a NuGet feed. Wrapper-symmetric across local-dev and CI: the same target call works whether you're running `tamp push` from your laptop or the equivalent step in TeamCity / Azure DevOps / GitHub Actions. No need for vendor-specific publish plugins.
+Publish a `.nupkg` (or a glob of them) to a NuGet feed. Wrapper-symmetric across local-dev and CI: the same target call works whether you're running `tamp Push` from your laptop or the equivalent step in TeamCity / Azure DevOps / GitHub Actions. No need for vendor-specific publish plugins.
 
 ```csharp
 [Secret("NuGet API key", EnvironmentVariable = "NUGET_API_KEY")]
@@ -143,6 +165,23 @@ A key from `SetApiKey` wins over a `NUGET_API_KEY` that is already set. In every
 For CI publishes, **prefer trusted publishing** over long-lived API keys. NuGet's [Trusted Publishing](https://learn.microsoft.com/nuget/nuget-org/trusted-publishing) on GitHub Actions uses OIDC to mint a 1-hour API key per workflow run — no secret in CI configuration, automatic rotation, scoped to a specific workflow file. The same `DotNet.NuGetPush` wrapper handles both modes; only the source of the API key differs.
 
 A worked GitHub Actions release workflow using trusted publishing is in [this repo's `.github/workflows/release.yml`](https://github.com/tamp-build/tamp/blob/main/.github/workflows/release.yml).
+
+## DotNet.Format, FormatWhitespace, FormatStyle, FormatAnalyzers
+
+`Format` runs all three fixers. The other verbs run one each: white space, code style, or third-party analyzers. They change your files unless you set `VerifyNoChanges`.
+
+```csharp
+Target CheckFormat => _ => _.Executes(() => DotNet.Format(s => s
+    .SetProject(Solution.Path)
+    .SetVerifyNoChanges(true)               // CI gate: change nothing, fail if a file would change
+    .AddExclude("src/Generated")
+    .SetSeverity(DotNetFormatSeverity.Warn)));
+```
+
+Settings of all four: `Project`, `NoRestore`, `VerifyNoChanges`, `Include` and `Exclude` (lists of relative paths), `IncludeGenerated`, `BinaryLog`, `Report`.
+
+- `Format`, `FormatStyle` and `FormatAnalyzers` also have `DiagnosticIds` and `ExcludeDiagnosticIds` (lists, filled with `AddDiagnosticId` and `AddExcludeDiagnosticId`) and `Severity` (`Info`, `Warn`, `Error`).
+- `FormatWhitespace` also has `Folder`: treat `Project` as a folder of loose files.
 
 ## Recipes
 
@@ -198,7 +237,21 @@ Target Test => _ => _.Executes(() => DotNet.Test(s => s
 
 The wrapper surface is identical today. The one difference in what is run is how V11 passes NuGet API keys (see [Key handling](#key-handling)). Where the wrapped CLI surface diverges in the future (a new flag, a removed flag), the version-pinned packages will branch independently per [ADR 0002](https://github.com/tamp-build/tamp/blob/main/docs/adr/0002-package-naming-convention.md).
 
-Pick the V matching your build script's `<TargetFramework>`. Mixing — e.g., a `net10.0` build script that uses `Tamp.NetCli.V8` to drive `dotnet 8` builds — is also fine; the wrapper just emits commands, it doesn't run them itself.
+Pick the package by the SDK that runs the commands: the `dotnet` on your `PATH`, and the version in `global.json` if there is one. The package does not select the SDK. Your build script's `<TargetFramework>` does not matter for the choice: all four packages target `net10.0;net11.0`, and a build script that itself targets `net8.0` or `net9.0` cannot reference any of them.
+
+### Driving the .NET 8 or .NET 9 SDK
+
+The build script itself needs the .NET 10 SDK or newer, so the `global.json` that applies to `build/` must not select SDK 8 or 9. Put a second `global.json` in a subdirectory with the projects that need the older SDK, and run the commands there. Also clear two variables: `dotnet tamp` starts the build with `dotnet run`, which points them at the newer SDK, and the older one then fails with `MSB4062`.
+
+```csharp
+// src/global.json selects SDK 8
+Target Compile => _ => _.Executes(() => DotNet.Build(s =>
+{
+    s.SetProject("MyApp").SetWorkingDirectory(RootDirectory / "src");
+    s.EnvironmentVariables["MSBuildSDKsPath"] = "";
+    s.EnvironmentVariables["MSBuildExtensionsPath"] = "";
+}));
+```
 
 ## See also
 

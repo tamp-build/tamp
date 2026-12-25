@@ -1,15 +1,15 @@
 namespace Tamp.DotNetCoverage.V18;
 
 /// <summary>
-/// Wrapper for Microsoft's <c>dotnet-coverage</c> tool (current major
-/// v17). Two verbs are surfaced: <c>Collect</c> wraps a child
+/// Wrapper for Microsoft's <c>dotnet-coverage</c> tool, major
+/// version 18. Two verbs are surfaced: <c>Collect</c> wraps a child
 /// command with coverage collection, and <c>Merge</c> combines
 /// (and optionally converts the format of) collected coverage files.
 /// </summary>
 /// <remarks>
 /// Resolve the tool via <see cref="NuGetPackageAttribute"/>:
 /// <code>
-/// [NuGetPackage("dotnet-coverage", Version = "17.5.0")] readonly Tool Coverage;
+/// [NuGetPackage("dotnet-coverage", Version = "18.12.0")] readonly Tool Coverage;
 /// </code>
 /// or hand-construct from a known path. The tool is published as a
 /// .NET global tool — the <c>[NuGetPackage]</c> attribute installs and
@@ -17,7 +17,7 @@ namespace Tamp.DotNetCoverage.V18;
 /// <para>
 /// Sonar integration recipe: Collect into binary <c>.coverage</c>,
 /// Merge with <c>OutputFormat = Cobertura</c> to convert, then point
-/// <c>SonarScanner</c>'s <c>sonar.coverageReportPaths</c> at the
+/// <c>SonarScanner</c>'s <c>sonar.cs.cobertura.reportsPaths</c> at the
 /// resulting cobertura XML.
 /// </para>
 /// </remarks>

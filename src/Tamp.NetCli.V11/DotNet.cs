@@ -27,8 +27,8 @@ public static class DotNet
     }
 
     /// <summary>
-    /// <c>dotnet clean</c> — removes <c>bin/</c> and <c>obj/</c> outputs for the configured (or all)
-    /// configurations. Pair with a Clean target's <c>AbsolutePath.GlobDirectories("**/bin", "**/obj")</c>
+    /// <c>dotnet clean</c> — removes the build output of one configuration, <c>Debug</c> if
+    /// none is set. Pair with a Clean target's <c>AbsolutePath.GlobDirectories("**/bin", "**/obj")</c>
     /// loop when you need to nuke the artifact tree harder than <c>dotnet clean</c> goes.
     /// </summary>
     public static CommandPlan Clean(Action<DotNetCleanSettings>? configure = null)

@@ -14,9 +14,9 @@
       Two install conventions ship as separate NuGet packages from the
       same code:
         - CliFlavor=Bare         → package "Tamp.Cli"   command "tamp"
-                                    (NUKE-style; user types `tamp ci`)
+                                    (NUKE-style; user types `tamp Ci`)
         - CliFlavor=DotnetVerb   → package "dotnet-tamp" command "dotnet-tamp"
-                                    (Cake-style; user types `dotnet tamp ci`)
+                                    (Cake-style; user types `dotnet tamp Ci`)
       CI builds both flavors per release. Default during dev = Bare.
     -->
     <CliFlavor Condition="'$(CliFlavor)' == ''">Bare</CliFlavor>

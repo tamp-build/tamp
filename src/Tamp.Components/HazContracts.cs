@@ -7,11 +7,11 @@ namespace Tamp.Components;
 // injected member — explicit, type-safe, analyzer-visible. C#'s type system is the wiring; there
 // is no service locator. Example:
 //
-//     class Build : TampBuild, ICompile
+//     class Build : TampBuild, IDotNetCompile             // from Tamp.Components.NetCli.V10 or .V11
 //     {
 //         [Solution] readonly Solution _sln = null!;
-//         public Solution Solution => _sln;               // satisfies IHazSolution
-//         public string Configuration => "Release";        // satisfies IHazConfiguration
+//         public Solution Solution => _sln;                             // satisfies IHazSolution
+//         public Configuration Configuration => Configuration.Release;  // satisfies IHazConfiguration
 //     }
 
 /// <summary>A build that exposes its <see cref="Tamp.Solution"/> to components that need it.</summary>

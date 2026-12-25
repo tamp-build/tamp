@@ -1,29 +1,30 @@
-# Tamp Security & Compliance Chain (Wave 1)
+# Tamp Security & Compliance Chain
 
-The Wave 1 security chain wires six packages into a single end-to-end
-flow: build → SBOM → SAST → Dependency-Track → DefectDojo. Every step
+The security chain wires the packages below into a single end-to-end
+flow: build → SBOM → SAST → SCA → Dependency-Track → DefectDojo. Every step
 produces a standards-shaped artifact (CycloneDX or SARIF) that survives
 tool replacement.
 
 The chain is **opt-in**: adopters wire it into their `TampBuild` via the
-satellites below. Tamp itself dogfoods the chain — see
-[`build/Build.cs`](../build/Build.cs) `Sbom` / `SecurityScan` /
-`SecurityPush` / `Security` targets for a reference recipe.
+satellites below. Tamp itself dogfoods the chain: the build class in
+[`build/Build.cs`](../build/Build.cs) inherits `SecurityPipelineBuild`, which has
+the `Sbom` / `SecurityScan` / `SecurityPush` / `Security` targets.
 
 ## The packages
 
 | Package | Role | What it emits |
 |---|---|---|
 | [`Tamp.Sarif`](../src/Tamp.Sarif) | Contract package | Typed `SarifLog` record + `IFindingSource` interface (SARIF 2.1.0) |
-| [`Tamp.Sbom`](../src/Tamp.Sbom) | Contract package | Typed `CycloneDxBom` record + `ISbomSource`/`ISbomSink` (CycloneDX 1.6/1.7 with first-class VEX) |
-| [`Tamp.CycloneDx.V6`](../src/Tamp.CycloneDx.V6) | SBOM producer (.NET) | CommandPlan wrapping `dotnet-CycloneDX 6.x`; emits a CycloneDX JSON BOM. Best signal for managed .NET projects (just the NuGet graph; ~18 components on Tamp). |
-| [`Tamp.Syft.V1`](../src/Tamp.Syft.V1) | SBOM producer (universal) | CommandPlan wrapping Anchore `syft 1.x`. Three subcommands — `ScanDirectory` / `ScanImage` / `ScanArchive`. Catalogs every ecosystem syft knows (npm / PyPI / Cargo / Go / Maven / NuGet / Gem / Composer / Pub / Conan / etc.) plus file-level cataloging. The right SBOM producer for non-.NET source trees and for container images. Wave 2. |
-| [`Tamp.OpenGrep`](../src/Tamp.OpenGrep) | SAST producer (pattern) | CommandPlan wrapping `opengrep 1.x`; emits SARIF findings. See the package README for the GitHub-Releases install path (no winget / scoop / brew / PyPI / NuGet distribution). |
-| Roslyn analyzers (built-in path) | SAST producer (semantic) | `SonarAnalyzer.CSharp` + `Roslynator.Analyzers` + `Microsoft.CodeAnalysis.NetAnalyzers` activated via `/p:IncludeSecurityAnalyzers=true`; per-(project, TFM) SARIF via MSBuild's `/p:ErrorLog`. No separate satellite — see TAM-248. |
-| [`Tamp.OsvScanner.V2`](../src/Tamp.OsvScanner.V2) | SCA producer (cross-ecosystem) | CommandPlan wrapping `osv-scanner 2.x`; reads the CycloneDX SBOM and queries OSV.dev (npm / PyPI / Cargo / Go / Maven / NuGet / Packagist / Pub). SARIF output, slots into the chain like the SAST sources but kept as a separate file (tamp-cve.sarif) so DefectDojo can route SAST and SCA to different triage queues. Wave 2 — pulled forward for non-.NET coverage. |
-| [`Tamp.DependencyTrack.V1`](../src/Tamp.DependencyTrack.V1) | SBOM/CVE/VEX hub | REST client for OWASP Dependency-Track v4.x (upload BOM, wait for analysis, export FPF) |
-| [`Tamp.DefectDojo.V2`](../src/Tamp.DefectDojo.V2) | Findings sink | REST client for DefectDojo v2 (import / reimport SARIF or FPF) |
-| [`Tamp.Security.Pipeline`](../src/Tamp.Security.Pipeline) | One-import meta-package | Abstract `SecurityPipelineBuild : TampBuild`. Adopters inherit, override `SecurityProductName` + `SecuritySolutionPath`, and get every Sbom / SecurityScan* / SecurityPush / Security target above for free. The recipe below is what the base class implements. Wave 3. |
+| [`Tamp.Sbom`](../src/Tamp.Sbom) | Contract package | Typed `CycloneDxBom` record + `ISbomSource`/`ISbomSink` (CycloneDX 1.6 with first-class VEX) |
+| [`Tamp.CycloneDx.V6`](https://github.com/tamp-build/tamp-cyclonedx) | SBOM producer (.NET) | CommandPlan wrapping `dotnet-CycloneDX 6.x`; emits a CycloneDX JSON BOM. Best signal for managed .NET projects (just the NuGet graph; ~18 components on Tamp). |
+| [`Tamp.Syft`](https://github.com/tamp-build/tamp-syft) | SBOM producer (universal) | CommandPlan wrapping Anchore `syft 1.x`. `Syft.Scan` takes a directory, a file or a container image. Catalogs every ecosystem syft knows (npm / PyPI / Cargo / Go / Maven / NuGet / Gem / Composer / Pub / Conan / etc.) plus file-level cataloging. The right SBOM producer for non-.NET source trees and for container images. |
+| [`Tamp.OpenGrep`](https://github.com/tamp-build/tamp-opengrep) | SAST producer (pattern) | CommandPlan wrapping `opengrep 1.x`; emits SARIF findings. See the package README for the GitHub-Releases install path (no winget / scoop / brew / PyPI / NuGet distribution). |
+| Roslyn analyzers (built-in path) | SAST producer (semantic) | `SonarAnalyzer.CSharp` + `Roslynator.Analyzers` + `Microsoft.CodeAnalysis.NetAnalyzers` activated via `/p:IncludeSecurityAnalyzers=true`; per-(project, TFM) SARIF via MSBuild's `ErrorLog` property. No separate satellite — see TAM-248. |
+| [`Tamp.OsvScanner.V2`](https://github.com/tamp-build/tamp-osv-scanner) | SCA producer (cross-ecosystem) | CommandPlan wrapping `osv-scanner 2.x`; reads the CycloneDX SBOM and queries OSV.dev (npm / PyPI / Cargo / Go / Maven / NuGet / Packagist / Pub). SARIF output, slots into the chain like the SAST sources but kept as a separate file (`cve.sarif`) so DefectDojo can route SAST and SCA to different triage queues. |
+| [`Tamp.Trivy`](https://github.com/tamp-build/tamp-trivy) | Secrets + IaC misconfiguration | CommandPlan wrapping `trivy`. The pipeline runs a filesystem scan with the secret and misconfiguration scanners; its vulnerability scanner is off, because osv-scanner has that job. Writes `trivy.sarif`. |
+| [`Tamp.DependencyTrack.V1`](https://github.com/tamp-build/tamp-dependency-track) | SBOM/CVE/VEX hub | REST client for OWASP Dependency-Track v4.x (upload BOM, wait for analysis, export FPF) |
+| [`Tamp.DefectDojo.V2`](https://github.com/tamp-build/tamp-defectdojo) | Findings sink | REST client for DefectDojo v2 (import / reimport SARIF or FPF) |
+| [`Tamp.Security.Pipeline`](../src/Tamp.Security.Pipeline) | One-import meta-package | Abstract `SecurityPipelineBuild : TampBuild`. Adopters inherit, override `SecurityProductName` + `SecuritySolutionPath`, and get every Sbom / SecurityScan* / SecurityPush / Security target above for free. |
 
 Plus one Core addition:
 
@@ -33,8 +34,8 @@ Plus one Core addition:
 
 ## Quick adoption — `SecurityPipelineBuild`
 
-Drop the meta-package PackageReference into your build script and
-inherit. Override two properties. Done.
+Drop the meta-package PackageReference into your build script, inherit and
+override two properties:
 
 ```csharp
 using Tamp;
@@ -59,18 +60,25 @@ class Build : SecurityPipelineBuild
 }
 ```
 
-`tamp Security` now runs the whole chain. Set
+`tamp Security` now runs the whole chain. It starts `dotnet-CycloneDX`,
+`opengrep`, `osv-scanner` and `trivy`, so install them first and have them on
+your `PATH`.
+
+Set
 `TAMP_DT_URL/TAMP_DT_API_KEY/TAMP_DT_PROJECT_UUID` to push to
 Dependency-Track and/or `TAMP_DD_URL/TAMP_DD_TOKEN/TAMP_DD_ENGAGEMENT_ID`
 to push to DefectDojo. Without them `SecurityPush` logs a clean skip
 and the producer half still runs.
 
-For the Roslyn semantic-SAST leg you also need two MSBuild files, both
-conditioned on `IncludeSecurityAnalyzers=true`. Copy them from Tamp:
+The Roslyn semantic-SAST leg also needs two parts in your MSBuild files, both
+conditioned on `IncludeSecurityAnalyzers=true`. Without them the `roslyn` scan
+has no result and `SecurityGate` fails. Copy these parts from Tamp:
 
-- [`Directory.Build.props`](../Directory.Build.props) has the analyzer
-  PackageReferences (SonarAnalyzer.CSharp + Roslynator.Analyzers) for
-  projects that are not test projects.
+- The last `ItemGroup` of [`Directory.Build.props`](../Directory.Build.props)
+  has the analyzer PackageReferences (SonarAnalyzer.CSharp +
+  Roslynator.Analyzers) for projects that are not test projects. Tamp uses
+  Central Package Management. If you do not, add a `Version` to both;
+  otherwise add both to your `Directory.Packages.props`.
 - [`Directory.Build.targets`](../Directory.Build.targets) sets `<ErrorLog>`
   to a SARIF path per project and target framework. It has to be the
   `.targets` file: in `.props`, `IsTestProject` and a single
@@ -78,7 +86,7 @@ conditioned on `IncludeSecurityAnalyzers=true`. Copy them from Tamp:
 
 Every inherited target is `virtual` — override `Sbom`,
 `SecurityScanTrivy`, etc. when defaults don't fit your repo layout
-(e.g. non-.NET adopters swap `Sbom` to use `Tamp.Syft.V1`).
+(e.g. non-.NET adopters swap `Sbom` to use `Tamp.Syft`).
 
 ## Three stages: collect, publish, enforce
 
@@ -305,8 +313,9 @@ a single meaning.
 
 ## End-to-end recipe (manual wiring)
 
-This is the canonical flow the meta-package implements. Use this if
-you can't (or won't) inherit `SecurityPipelineBuild`.
+This is a shorter version of the flow, for when you can't (or won't) inherit
+`SecurityPipelineBuild`: SBOM, OpenGrep and the two pushes. It has no Roslyn, CVE
+or Trivy scan and no `SecurityGate`, so nothing checks that the evidence is complete.
 
 ```csharp
 using Tamp;
@@ -319,6 +328,10 @@ using Tamp.DefectDojo.V2;
 
 class Build : TampBuild
 {
+    public static int Main(string[] args) => Execute<Build>(args);
+
+    [Solution] readonly Solution Solution = null!;
+
     AbsolutePath SecurityDir => RootDirectory / "artifacts" / "security";
     AbsolutePath SbomFile    => SecurityDir / "bom.json";
     AbsolutePath SarifFile   => SecurityDir / "scan.sarif";
@@ -394,16 +407,15 @@ export TAMP_DD_ENGAGEMENT_ID=42
 tamp Security
 ```
 
-When the DT or DD env vars aren't set, `SecurityPush` logs a clean skip
-and returns success — the producer half stays green even before the
-hubs are reachable.
+When the DT or DD env vars aren't set, `SecurityPush` sends nothing there
+and succeeds, so the producer half stays green before you have either server.
 
 ## Is Dependency-Track required?
 
 **No.** The chain works with just OSV-Scanner → DefectDojo for SCA.
 Tamp.DependencyTrack.V1 is opt-in: when the `TAMP_DT_*` env vars are
-unset, `SecurityPush` skips the DT leg cleanly and only pushes the
-OSV-Scanner CVE SARIF to DefectDojo.
+unset, `SecurityPush` skips the DT leg cleanly. DefectDojo still gets the
+SAST, CVE and Trivy reports.
 
 DT is the right choice when you need any of:
 - **Continuous monitoring** — alerts when a newly-published CVE matches
@@ -426,7 +438,7 @@ the portfolio or compliance story is real.
 OpenGrep is a pattern-matcher. The C# ruleset on Semgrep Registry is
 ~30 rules vs. SonarQube's ~700 — structurally thin coverage for C#.
 The chain pairs it with Roslyn analyzers (SonarAnalyzer.CSharp +
-Roslynator + NetAnalyzers) emitted as SARIF via MSBuild's `/p:ErrorLog`.
+Roslynator + NetAnalyzers) emitted as SARIF via MSBuild's `ErrorLog` property.
 
 | Source | What it catches | What it misses |
 |---|---|---|
@@ -436,7 +448,7 @@ Roslynator + NetAnalyzers) emitted as SARIF via MSBuild's `/p:ErrorLog`.
 Both emit SARIF. `SecurityScan` merges them via
 `Tamp.Sarif.SarifMerge.CombineDistinct` — runs are preserved separately, so a consumer still sees
 every tool that ran, and duplicate results are collapsed. That dedup is the point here: the Roslyn
-leg emits one copy of each source-level finding per target framework via `/p:ErrorLog`, and
+leg emits one copy of each source-level finding per target framework via `ErrorLog`, and
 `CombineDistinct` folds those back to one entry. If a finding is suppressed in one copy and active in
 another, the active copy is the one kept.
 
@@ -467,9 +479,9 @@ reversal rationale:
 | **OpenGrep over Semgrep** | License stability — multi-vendor governance, no proprietary Pro tier that can paywall rules. The OSS engine is the same fork point; SARIF output is identical. |
 | **CycloneDX over SPDX** | First-class inline VEX (`vulnerability.analysis.state` / `.justification` / `.response`). SPDX needs a sidecar file for the same thing. |
 | **FPF flows raw end-to-end** | DT exports its Finding Packaging Format; DefectDojo ingests FPF as a known `scan_type`. No SARIF normalisation in the middle — preserves DT-specific suppression rationale. |
-| **`reimport-scan` is the default after the first push** | DefectDojo reconciles against the prior scan in the engagement: marks closed CVEs inactive, reactivates regressions, preserves triage notes. `import-scan` loses history. |
+| **Every push uses `reimport-scan`, the first one too** | DefectDojo reconciles against the prior scan in the engagement: marks closed CVEs inactive, reactivates regressions, preserves triage notes. `import-scan` loses history. |
 | **DT analysis-complete uses `Polling.Until`, not webhooks** | Webhooks aren't testable from build runners. Polling is honest, observable, and bounded. |
-| **Telemetry emits per-scan counts + durations only** | No per-finding events. High-cardinality cost; per-scan tags (tool, severity) are enough for trend dashboards. (Implementation pending — TAM-247.) |
+| **Telemetry emits per-scan counts + status only** | No per-finding events. High-cardinality cost; per-scan tags (tool, severity) are enough for trend dashboards. The `SecurityMetrics` target emits them. |
 
 ## Environment variables
 
@@ -482,17 +494,16 @@ defaults.
 | Artifact | Format | Where |
 |---|---|---|
 | Findings (SAST / IaC / secrets / container) | **SARIF 2.1.0** | OASIS-standard; ingested by every aggregator worth using |
-| SBOM | **CycloneDX 1.6+** | OWASP-standard; chosen over SPDX for inline VEX |
+| SBOM | **CycloneDX 1.6** | OWASP-standard; chosen over SPDX for inline VEX |
 
 Tooling rule: **if a tool can't emit SARIF (for findings) or CycloneDX
 (for SBOM), it doesn't join the chain.** That's the adoption gate.
 
-## Wave 2 / Wave 3 (preview)
+## Wave 2 / Wave 3
 
-| Wave | Adds |
-|---|---|
-| 2 | `Tamp.Syft` (non-.NET SBOM), `Tamp.Trivy` (container + IaC + secrets), `Tamp.Gitleaks` (specialised secrets), `Tamp.Checkov` (specialised IaC) |
-| 3 | `Tamp.Cosign` (artifact signing), `Tamp.Slsa` (provenance), `Tamp.Security.Pipeline` (curated meta-package wiring the whole chain) |
+| Wave | Shipped | Not shipped |
+|---|---|---|
+| 2 | `Tamp.Syft` (non-.NET SBOM), `Tamp.Trivy` (container + IaC + secrets) | `Tamp.Gitleaks` (specialised secrets), `Tamp.Checkov` (specialised IaC) |
+| 3 | `Tamp.Security.Pipeline` (curated meta-package wiring the whole chain) | `Tamp.Cosign` (artifact signing), `Tamp.Slsa` (provenance) |
 
-Tracked under TAM-235 (Wave 2) and TAM-236 (Wave 3). Both are blocked
-by Wave 1 (TAM-234) shipping to nuget.
+Tracked under TAM-235 (Wave 2) and TAM-236 (Wave 3).
