@@ -647,8 +647,8 @@ public sealed class BuildCancellationTests
             // a test it doesn't, so the target must not return while the forced exit is still being recorded. Waiting
             // on HasForcedExit did exactly that: it flips at the START of ForceExit, so the build could finish and
             // hand back its results before the forced exit reached them, and the test read an empty list (#153, seen
-            // on ubuntu and windows). The 60s bound is a hang guard.
-            else ForcedExitRecorded.Wait(TimeSpan.FromSeconds(60));
+            // on ubuntu and windows).
+            else ForcedExitRecorded.Wait(HangGuard);
         });
     }
 
@@ -818,7 +818,7 @@ public sealed class RealSignalTests
         public Target Run => _ => _.Executes(async ct =>
         {
             using (var kill = Process.Start("kill", $"-{Signal} {Environment.ProcessId}")) kill.WaitForExit();
-            await Task.Delay(TimeSpan.FromSeconds(30), ct);
+            await Task.Delay(Timeout.Infinite, ct); // only the signal ends it
         });
     }
 
@@ -826,13 +826,12 @@ public sealed class RealSignalTests
     [InlineData("TERM", 143)]
     [InlineData("INT", 130)]
     [InlineData("HUP", 129)]
-    public void A_Real_Signal_Cancels_The_Build_And_The_Process_Survives(string signal, int expected)
+    public async Task A_Real_Signal_Cancels_The_Build_And_The_Process_Survives(string signal, int expected)
     {
         if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows)) return;
         WaitForSignalBuild.Signal = signal;
-        var clock = Stopwatch.StartNew();
-        var (result, events, forced) = BuildCancellationTests.Run(new WaitForSignalBuild(), nameof(WaitForSignalBuild.Run), handleSignals: true);
-        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(20), $"the signal should have cancelled the 30s wait (took {clock.Elapsed})");
+        var (result, events, forced) = await HangWatch.Within(Task.Run(() =>
+            BuildCancellationTests.Run(new WaitForSignalBuild(), nameof(WaitForSignalBuild.Run), handleSignals: true)));
         Assert.Equal(expected, result.ExitCode);
         Assert.Empty(forced);
         Assert.Equal(BuildEventStatus.Cancelled,

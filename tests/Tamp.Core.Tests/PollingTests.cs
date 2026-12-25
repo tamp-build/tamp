@@ -1,3 +1,4 @@
+using Tamp.Tests;
 using Xunit;
 
 namespace Tamp.Core.Tests;
@@ -42,17 +43,19 @@ public class PollingTests
     public async Task Cancellation_Propagates_OperationCanceledException()
     {
         using var cts = new CancellationTokenSource();
+        var checking = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
         // A budget no runner stall can exhaust, so the only way out is the cancellation.
         var task = Polling.Until(
-            async ct => { await Task.Delay(100, ct).ConfigureAwait(false); return false; },
+            async ct => { checking.SetResult(); await Task.Delay(Timeout.Infinite, ct).ConfigureAwait(false); return false; },
             timeout: TimeSpan.FromMinutes(10),
             backoff: Backoff.Constant(TimeSpan.FromMilliseconds(20)),
             cancellationToken: cts.Token);
 
-        cts.CancelAfter(TimeSpan.FromMilliseconds(50));
+        await checking.Task;
+        cts.Cancel();
 
-        await Assert.ThrowsAsync<TaskCanceledException>(() => task);
+        await Assert.ThrowsAsync<TaskCanceledException>(() => HangWatch.Within(task));
     }
 
     [Fact]

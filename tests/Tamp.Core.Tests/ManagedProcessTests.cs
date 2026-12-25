@@ -25,18 +25,19 @@ public sealed class ManagedProcessTests
         ? new CommandPlan { Executable = "cmd.exe", Arguments = new[] { "/c", cmd } }
         : new CommandPlan { Executable = "/bin/sh", Arguments = new[] { "-c", sh } };
 
-    private static CommandPlan ReadyThenSleep(int seconds = 30) =>
+    // These run for longer than a test waits: one that ends was stopped, however slow the machine is.
+    private static CommandPlan ReadyThenSleep(int seconds = 600) =>
         Shell($"echo ready; sleep {seconds}", $"echo ready & ping -n {seconds + 1} 127.0.0.1 >nul");
 
-    private static CommandPlan Sleep(int seconds = 30) =>
+    private static CommandPlan Sleep(int seconds = 600) =>
         Shell($"sleep {seconds}", $"ping -n {seconds + 1} 127.0.0.1 >nul");
 
     private static ManagedProcessOptions Options(Readiness? readiness, TimeSpan? readyTimeout = null, TimeSpan? shutdownTimeout = null) => new()
     {
-        ShutdownTimeout = shutdownTimeout ?? TimeSpan.FromSeconds(10),
+        ShutdownTimeout = shutdownTimeout ?? HangWatch.Guard,
         Kind = "test-service",
         Readiness = readiness,
-        ReadyTimeout = readyTimeout ?? TimeSpan.FromSeconds(30),
+        ReadyTimeout = readyTimeout ?? HangWatch.Guard,
         PollInterval = TimeSpan.FromMilliseconds(50),
         ServiceUrl = "http://localhost:1234/",
         Port = 1234,
@@ -96,7 +97,7 @@ public sealed class ManagedProcessTests
 
         // A deliberately killed service doesn't raise the "tool exited non-zero but the target passed" advisory.
         Assert.DoesNotContain(events, e => e.Payload is DiagnosticEmittedPayload d && d.RuleId == "tamp.tool.nonzero_ignored");
-        Assert.True(BuildCancellationTests.WaitUntil(() => !IsAlive(pid), TimeSpan.FromSeconds(5)));
+        Assert.True(BuildCancellationTests.WaitUntil(() => !IsAlive(pid), HangWatch.Guard));
     }
 
     [Fact]
@@ -143,22 +144,21 @@ public sealed class ManagedProcessTests
         using var listener = new HttpListener();
         listener.Prefixes.Add($"http://localhost:{port}/");
         listener.Start();
-        var status = 503;
+        var refused = 0;
         _ = Task.Run(async () =>
         {
             while (listener.IsListening)
             {
                 HttpListenerContext ctx;
                 try { ctx = await listener.GetContextAsync(); } catch { return; }
-                ctx.Response.StatusCode = Volatile.Read(ref status);
+                ctx.Response.StatusCode = Volatile.Read(ref refused) < 2 ? 503 : 200;
+                if (ctx.Response.StatusCode == 503) Interlocked.Increment(ref refused);
                 ctx.Response.Close();
             }
         });
-        _ = Task.Run(async () => { await Task.Delay(600); Volatile.Write(ref status, 200); });
 
-        var clock = Stopwatch.StartNew();
         await using var p = await ManagedProcess.StartAsync(Sleep(), Options(Readiness.Http(new Uri($"http://localhost:{port}/health"))));
-        Assert.True(clock.Elapsed >= TimeSpan.FromMilliseconds(500), "a 503 must not count as ready");
+        Assert.True(Volatile.Read(ref refused) == 2, "a 503 must not count as ready");
         listener.Stop();
     }
 
@@ -196,14 +196,32 @@ public sealed class ManagedProcessTests
     {
         var port = FreePort();
         var listener = new TcpListener(IPAddress.Loopback, port);
-        _ = Task.Run(async () => { await Task.Delay(500); listener.Start(); });
+        // The port opens once a check has found it closed.
+        var closed = 0;
+        using var readiness = new Observed(Readiness.Tcp("127.0.0.1", port), result =>
+        {
+            if (!result.IsReady && closed++ == 0) listener.Start();
+        });
         try
         {
-            var clock = Stopwatch.StartNew();
-            await using var p = await ManagedProcess.StartAsync(Sleep(), Options(Readiness.Tcp("127.0.0.1", port)));
-            Assert.True(clock.Elapsed >= TimeSpan.FromMilliseconds(400));
+            await using var p = await ManagedProcess.StartAsync(Sleep(), Options(readiness));
+            Assert.True(closed > 0, "a closed port must not count as ready");
         }
         finally { listener.Stop(); }
+    }
+
+    private sealed class Observed(Readiness inner, Action<ReadinessResult> onResult) : Readiness
+    {
+        public override string Description => inner.Description;
+
+        public override async Task<ReadinessResult> CheckAsync(CancellationToken cancellationToken)
+        {
+            var result = await inner.CheckAsync(cancellationToken);
+            onResult(result);
+            return result;
+        }
+
+        protected override void Dispose(bool disposing) { if (disposing) inner.Dispose(); }
     }
 
     [Fact]
@@ -240,10 +258,10 @@ public sealed class ManagedProcessTests
                 p.DisposeAsync().AsTask(),
                 Task.Run(() => p.Dispose()),
             };
-            await Task.WhenAll(stops).WaitAsync(TimeSpan.FromSeconds(30), ct);
+            await HangWatch.Within(Task.WhenAll(stops));
             Assert.True(p.HasExited);
             Assert.False(IsAlive(p.Pid));
-            await p.WaitForExitAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct); // already complete
+            await HangWatch.Within(p.WaitForExitAsync(ct)); // already complete
         });
         Assert.Single(OnSpan(events, BuildEventTypes.ServiceStopped));
         Assert.Single(OnSpan(events, BuildEventTypes.ToolExited));
@@ -256,20 +274,26 @@ public sealed class ManagedProcessTests
         using var temp = new Tamp.Tests.TempDirectory();
         var pidFile = temp.File("grandchild.pid");
         var p = await ManagedProcess.StartAsync(
-            Shell($"sleep 30 & echo $! > '{pidFile}'; echo ready; wait", ""), Options(SaysReady()));
+            Shell($"sleep 600 & echo $! > '{pidFile}'; echo ready; wait", ""), Options(SaysReady()));
         var grandchild = int.Parse(File.ReadAllText(pidFile).Trim(), System.Globalization.CultureInfo.InvariantCulture);
         Assert.True(IsAlive(grandchild));
         await p.DisposeAsync();
-        Assert.True(BuildCancellationTests.WaitUntil(() => !IsAlive(grandchild), TimeSpan.FromSeconds(5)), "the service's own child must die too");
+        Assert.True(BuildCancellationTests.WaitUntil(() => !IsAlive(grandchild), HangWatch.Guard), "the service's own child must die too");
     }
 
     [Fact]
     public void Exiting_On_Its_Own_After_Ready_Is_Recorded_At_Once()
     {
+        // It exits when it is told to, so not before it has been seen ready.
+        using var temp = new Tamp.Tests.TempDirectory();
+        var go = temp.File("go");
+        var script = temp.File("service.cmd");
+        File.WriteAllText(script, $"@echo off\r\necho ready\r\n:wait\r\nif exist \"{go}\" exit 4\r\nping -n 2 127.0.0.1 >nul\r\ngoto wait\r\n");
         var (_, events) = RunBuild(async ct =>
         {
             var p = await ManagedProcess.StartAsync(
-                Shell("echo ready; sleep 1; exit 4", "echo ready & ping -n 2 127.0.0.1 >nul & exit 4"), Options(SaysReady()), ct);
+                Shell($"echo ready; while [ ! -e '{go}' ]; do sleep 1; done; exit 4", script), Options(SaysReady()), ct);
+            File.WriteAllText(go, "");
             await HangWatch.Within(p.WaitForExitAsync(ct));
             Assert.True(p.HasExited);
             Assert.Equal(4, p.ExitCode);
@@ -382,7 +406,7 @@ public sealed class ManagedProcessTests
             {
                 Kind = "graceful",
                 Readiness = SaysReady(),
-                GracefulStopTimeout = TimeSpan.FromSeconds(10),
+                GracefulStopTimeout = HangWatch.Guard,
                 Output = TextWriter.Null,
             });
         await p.DisposeAsync();
