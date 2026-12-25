@@ -72,7 +72,7 @@ internal sealed partial class FileMigration
         _migrated = build.Outside.Contains(tree) ? build.OutsideMigrated.Contains(tree) : build.Migrated;
         _sites = sites;
         var text = tree.GetText().ToString();
-        _eol = text.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
+        _eol = TextFile.LineEnd(text);
         var usings = tree.GetRoot().DescendantNodes().OfType<UsingDirectiveSyntax>().ToList();
         // The file's own usings and the ones that reach every file; the file's own alias is the nearer one.
         _usings = usings.Where(u => u.Name is not null)
@@ -375,7 +375,7 @@ internal sealed partial class FileMigration
             && ma.Expression is not (ThisExpressionSyntax or BaseExpressionSyntax or IdentifierNameSyntax { Identifier.Text: "NukeBuild" }) && !IsProtectedOnBuild(ma, out unknown))
         {
             if (unknown is not null && Rules("identifier").FirstOrDefault(r => r.Names.Contains(id.Identifier.Text)) is { } of && (!_migrated || IsMarked(id, of.Id)))
-                Mark(id, of.Id, Outcome.Manual, $"{ma} was left as written: {((IdentifierNameSyntax)ma.Expression).Identifier.Text} derives from {unknown}, which isn't in the build's files, so it isn't known whether this is NUKE's or one that {unknown} declares. NUKE's is protected in Tamp: read it in the build class.");
+                Mark(id, of.Id, Outcome.Manual, $"{ma} was left as written: {ma.Expression} derives from {unknown}, which isn't in the build's files, so it isn't known whether this is NUKE's or one that {unknown} declares. NUKE's is protected in Tamp: read it in the build class.");
             return;
         }
         if (id.Parent is MemberAccessExpressionSyntax { Parent: InvocationExpressionSyntax } ima && ima.Name == id) return;
@@ -1180,10 +1180,11 @@ internal sealed partial class FileMigration
         var text = rewritten.ToFullString();
 
         // What an earlier run marked and this one found no site for: still in the file, so still reported.
+        var written = rewritten.GetText().Lines;
         foreach (var trivia in rewritten.GetAnnotatedTrivia(ExistingMarker))
         {
             var position = int.Parse(trivia.GetAnnotations(ExistingMarker).First().Data!, System.Globalization.CultureInfo.InvariantCulture);
-            var line = text.AsSpan(0, trivia.SpanStart).Count('\n') + 1;
+            var line = written.IndexOf(trivia.SpanStart) + 1;
             foreach (var (id, marker) in _existingMarkers[position])
             {
                 if (!_rederived.Contains((position, id)))

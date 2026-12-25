@@ -63,7 +63,7 @@ internal sealed partial class FileMigration
         var access = id.Parent as MemberAccessExpressionSyntax;
         if (access is not null && access.Name != id) access = null;
         if (access?.Expression is BaseExpressionSyntax) return false;
-        if (access?.Expression is not IdentifierNameSyntax) // else NukeBuild.X, or a build class's: Identifier takes no other
+        if (access?.Expression is null or ThisExpressionSyntax) // else NukeBuild.X, or a build class's: Identifier takes no other
         {
             if (!(id.FirstAncestorOrSelf<TypeDeclarationSyntax>() is InterfaceDeclarationSyntax || (_nukeBuildStatic && !InBuildClass(id))) || IsBuildsOwn(id, id.Identifier.Text)) return false;
             if (!IsReference(id)) return false;
@@ -87,20 +87,26 @@ internal sealed partial class FileMigration
     private bool IsProtectedOnBuild(MemberAccessExpressionSyntax access, out string? unknown)
     {
         unknown = null;
-        if (!IsProtectedOnABuild(access)) return false;
-        foreach (var type in _build.Declarations.GetSymbolsWithName(((IdentifierNameSyntax)access.Expression).Identifier.Text, SymbolFilter.Type).OfType<INamedTypeSymbol>())
+        if (InBuildClass(access) || !Rules("identifier").Any(r => r.InInterface.TryGetValue(access.Name.Identifier.Text, out var to) && !PublicInTamp(to))) return false;
+        var types = BuildClasses(access.Expression);
+        foreach (var type in types)
         {
             var at = type;
             for (; at is { TypeKind: not TypeKind.Error }; at = at.BaseType)
                 if (!at.GetMembers(access.Name.Identifier.Text).IsEmpty) return false;
             if (at?.Name is not ("NukeBuild" or nameof(TampBuild))) unknown ??= at?.ToDisplayString() ?? "another class";
         }
-        return unknown is null;
+        return types.Count > 0 && unknown is null;
     }
 
-    private bool IsProtectedOnABuild(MemberAccessExpressionSyntax access) => access.Expression is IdentifierNameSyntax { Identifier.Text: var type } receiver
-        && _build.IsBuildClass(type) && !InBuildClass(access) && Model.LookupSymbols(receiver.SpanStart, name: type).All(s => s is INamedTypeSymbol)
-        && Rules("identifier").Any(r => r.InInterface.TryGetValue(access.Name.Identifier.Text, out var to) && !PublicInTamp(to));
+    // The build class an expression names: `Build`, `global::My.Build`, an alias of one. A name that isn't bound (a <Using> item
+    // of the project can bring its namespace) is every class of that name.
+    private List<INamedTypeSymbol> BuildClasses(ExpressionSyntax expression)
+    {
+        if (Model.GetSymbolInfo(expression).Symbol is { } bound) return bound is INamedTypeSymbol { TypeKind: TypeKind.Class } type && _build.IsBuildClass(type.Name) ? [type] : [];
+        return expression is IdentifierNameSyntax { Identifier.Text: var name } && _build.IsBuildClass(name) && Model.LookupSymbols(expression.SpanStart, name: name).All(s => s is INamedTypeSymbol)
+            ? _build.Declarations.GetSymbolsWithName(name, SymbolFilter.Type).OfType<INamedTypeSymbol>().ToList() : [];
+    }
 
     private bool InBuildClass(SyntaxNode node) => node.Ancestors().OfType<ClassDeclarationSyntax>().Any(c => _build.IsBuildClass(c.Identifier.Text));
 
@@ -166,7 +172,11 @@ internal sealed partial class FileMigration
     private void ExecuteCalls()
     {
         if (_mapping.Rules.FirstOrDefault(r => r.MatchKind == "entrypoint") is not { } rule) return;
-        foreach (var group in Root.DescendantNodes().OfType<InvocationExpressionSyntax>().Where(IsNukesExecute).GroupBy(c => c.FirstAncestorOrSelf<MemberDeclarationSyntax>()))
+        var all = Root.DescendantNodes().OfType<InvocationExpressionSyntax>().Select(c => (Call: c, Nukes: IsNukesExecute(c))).ToList();
+        foreach (var (call, _) in all.Where(c => c.Nukes is null && (!_migrated || IsMarked(c.Call, rule.Id))))
+            Mark(call, rule, Outcome.Manual, "The build declares an Execute<T> of its own, and the rewrite can't tell whether this call is for that one or for NUKE's, so it was left as written. "
+                + "If it is for NUKE's: Tamp's Execute<T> takes the command line, so pass Main's string[] parameter to it, Execute<T>(args), and mark the target NUKE ran by default .Default().");
+        foreach (var group in all.Where(c => c.Nukes == true).Select(c => c.Call).GroupBy(c => c.FirstAncestorOrSelf<MemberDeclarationSyntax>()))
         {
             var calls = group.ToList();
             var main = group.Key is MethodDeclarationSyntax { Identifier.Text: "Main" } m && m.Modifiers.Any(SyntaxKind.StaticKeyword) ? m : null;
@@ -245,16 +255,67 @@ internal sealed partial class FileMigration
     }
 
     // Unqualified, or on NukeBuild or a build class; and for a build class. Any other `Execute<T>` is the user's or a library's.
-    private bool IsNukesExecute(InvocationExpressionSyntax inv)
+    // One the build declares hides NUKE's only from the calls it can take. Null when it isn't known whether it can take this one.
+    private bool? IsNukesExecute(InvocationExpressionSyntax inv)
     {
         if (Syntax.InvokedName(inv) != "Execute" || Syntax.InvokedTypeArguments(inv)?.Arguments is not [var built] || !IsBuild(built, inv)) return false;
         var receiver = Syntax.Receiver(inv);
-        if (receiver is null ? IsBuildsOwn(inv, "Execute")
-            : !(receiver is IdentifierNameSyntax or MemberAccessExpressionSyntax && _build.IsBuildClass(receiver.ToString().Split('.')[^1]))) return false;
+        if (receiver is not (null or IdentifierNameSyntax or MemberAccessExpressionSyntax or AliasQualifiedNameSyntax)
+            || (receiver is not null && !_build.IsBuildClass(Syntax.WithoutGlobal(receiver.ToString()).Split('.')[^1]))) return false;
         var arguments = inv.ArgumentList.Arguments;
-        if (arguments.All(a => a.Expression is LambdaExpressionSyntax)) return true;
+        var lambdas = arguments.All(a => a.Expression is LambdaExpressionSyntax);
+        var taken = OwnMethods(inv.SpanStart, receiver, "Execute").Select(m => Takes(m, arguments, built)).ToList();
+        if (taken.Contains(true)) return false;
+        if (taken.Contains(null)) return lambdas ? null : false; // NUKE's takes no value but an expression held in a variable
+        if (lambdas) return true;
         // Anything but Main's own array: in a NUKE build it can only be an expression that yields a target.
         return !_migrated && !(arguments is [{ Expression: var passed }] && Named(passed) is [var symbol] && Declaration(symbol).Type is ArrayTypeSyntax);
+    }
+
+    // The build's own methods of a name that a call can mean, those with one type parameter.
+    private IEnumerable<IMethodSymbol> OwnMethods(int position, ExpressionSyntax? receiver, string name)
+    {
+        var symbols = receiver is null ? Model.LookupSymbols(position, name: name)
+            : Model.GetSymbolInfo(receiver).Symbol is INamedTypeSymbol type ? Model.LookupSymbols(position, container: type, name: name) : [];
+        return symbols.OfType<IMethodSymbol>().Where(m => m.Arity == 1);
+    }
+
+    // Can a method of the build's own be called with these arguments? Null when the files don't say.
+    private bool? Takes(IMethodSymbol method, SeparatedSyntaxList<ArgumentSyntax> arguments, TypeSyntax built)
+    {
+        if (method.MethodKind == MethodKind.LocalFunction) return true; // no method is looked at besides
+        bool? takes = true;
+        var given = new HashSet<IParameterSymbol>(SymbolEqualityComparer.Default);
+        for (var i = 0; i < arguments.Count; i++)
+        {
+            var parameter = arguments[i].NameColon is { } named ? method.Parameters.FirstOrDefault(p => p.Name == named.Name.Identifier.Text)
+                : i < method.Parameters.Length ? method.Parameters[i]
+                : method.Parameters.LastOrDefault() is { IsParams: true } last ? last : null;
+            if (parameter is null) return false;
+            given.Add(parameter);
+            var takesOne = arguments[i].Expression is LambdaExpressionSyntax lambda && parameter.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is ParameterSyntax { Type: { } type }
+                ? TakesTarget(parameter.IsParams && type is ArrayTypeSyntax array ? array.ElementType : type, method, DefaultTarget.Read(lambda), built) : null;
+            if (takesOne == false) return false;
+            takes = takesOne is null ? null : takes;
+        }
+        return method.Parameters.All(p => p.IsOptional || p.IsParams || given.Contains(p)) ? takes : false;
+    }
+
+    // Can a parameter of this type be given `x => x.Target`, a lambda that NUKE's Execute takes?
+    private bool? TakesTarget(TypeSyntax type, IMethodSymbol method, DefaultTarget lambda, TypeSyntax built)
+    {
+        while (type is NullableTypeSyntax or QualifiedNameSyntax) type = type is NullableTypeSyntax nullable ? nullable.ElementType : ((QualifiedNameSyntax)type).Right;
+        if (type is PredefinedTypeSyntax or ArrayTypeSyntax or TupleTypeSyntax) return false;
+        if (ModelOf(type).GetSymbolInfo(type).Symbol is ITypeSymbol { TypeKind: not TypeKind.Error } declared)
+            return declared.TypeKind == TypeKind.Delegate || declared is ITypeParameterSymbol { DeclaringMethod: null } ? null : false;
+        if (type is not GenericNameSyntax { Identifier.Text: var name, TypeArgumentList.Arguments: var of }) return null;
+        if (name == "Expression" && of.Count == 1) return TakesTarget(of[0], method, lambda, built);
+        if (name != "Func" || lambda.Name is null) return null;
+        if (of.Count != 2) return false;
+        // What the lambda gives is known when it is a target the build declares.
+        if (of[0].ToString() != method.TypeParameters[0].Name || DefaultTargets.Find(_build, built, lambda).Declaration is null) return null;
+        return of[1] is PredefinedTypeSyntax { Keyword.RawKind: not (int)SyntaxKind.ObjectKeyword } ? false
+            : of[1] is PredefinedTypeSyntax || ComponentSyntax.SimpleName(of[1]) is "Target" or "dynamic" ? true : null;
     }
 
     // A build class, or a type parameter that has to be one.

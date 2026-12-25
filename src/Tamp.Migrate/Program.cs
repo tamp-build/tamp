@@ -40,11 +40,7 @@ internal static class Program
             Usage(Console.Out);
             return args.Length == 0 ? ExitUsage : 0;
         }
-        if (args[0] is "--version")
-        {
-            Console.WriteLine($"tamp-migrate {ToolVersion.Current} (preview)");
-            return 0;
-        }
+        if (args[0] is "--version") return Version();
         if (args[0] != "nuke")
         {
             Console.Error.WriteLine($"tamp-migrate: unknown source '{args[0]}' (only 'nuke' is supported).");
@@ -74,6 +70,10 @@ internal static class Program
                 case "--dry-run": dryRun = true; break;
                 case "--allow-dirty": allowDirty = true; break;
                 case "--verify": verify = true; break;
+                case "--help" or "-h":
+                    Usage(Console.Out);
+                    return MigrateExitCodes.Success;
+                case "--version": return Version();
                 case "--verify-timeout" when i + 1 < args.Length && int.TryParse(args[i + 1], NumberStyles.None, CultureInfo.InvariantCulture, out var seconds) && seconds > 0:
                     verifyTimeout = TimeSpan.FromSeconds(seconds);
                     i++;
@@ -114,7 +114,7 @@ internal static class Program
             return MigrateExitCodes.Report;
         }
 
-        var files = SourceFiles(root, buildRoot);
+        var files = SourceFiles(root, buildRoot, TextFile.Read, out var nowhere);
         var repositoryFiles = Directory.EnumerateFileSystemEntries(root, "*", SearchOption.TopDirectoryOnly)
             .Concat(Directory.EnumerateFiles(buildRoot, "*", SearchOption.TopDirectoryOnly))
             .Concat(Existing(Path.Combine(root, ".config")))
@@ -129,9 +129,10 @@ internal static class Program
         var result = new NukeMigrator(mapping, options)
         {
             LinkedOut = path => LeadsOut(root, buildDir, path),
+            LeadNowhere = nowhere,
             Evaluate = evaluate is null ? null : () => Verifier.FindProject(buildRoot, out var none) is { } project ? evaluate(root, project) : new ProjectEvaluation { Problem = none },
         }
-            .Migrate(files, repositoryFiles, path => File.Exists(Path.Combine(root, path)) ? TextFile.Read(Path.Combine(root, path)) : null);
+            .Migrate(files, repositoryFiles, path => new FileInfo(Path.Combine(root, path)) is { Exists: true } file && !BuildInputs.LeadsNowhere(file) ? TextFile.Read(file.FullName) : null);
 
         var written = new List<string>();
         if (!dryRun && Rewrite(root, buildDir, result, written) is { } failed)
@@ -158,7 +159,7 @@ internal static class Program
             var takenAt = DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
             try
             {
-                result.Report.Verify = Verifier.Run(root, buildDir, SourceFiles(root, buildRoot), compiler, mapping, verifyTimeout);
+                result.Report.Verify = Verifier.Run(root, buildDir, SourceFiles(root, buildRoot, TextFile.ReadAsCompiled, out _), compiler, mapping, verifyTimeout);
             }
 #pragma warning disable CA1031 // whatever went wrong in verify, the migration itself is done and reported; say so and exit 5
             catch (Exception ex)
@@ -294,12 +295,23 @@ internal static class Program
         return v.ExitCode;
     }
 
-    // The build's C# files as they are on disk, the project's bin/ and obj/ aside. Paths relative to the root.
-    private static List<SourceFile> SourceFiles(string root, string buildRoot) =>
-        BuildInputs.Files(buildRoot).Where(f => Path.GetExtension(f).Equals(".cs", StringComparison.OrdinalIgnoreCase))
+    private static int Version()
+    {
+        Console.WriteLine($"tamp-migrate {ToolVersion.Current} (preview)");
+        return MigrateExitCodes.Success;
+    }
+
+    // The build's C# files as they are on disk, the project's bin/ and obj/ aside, and the links that lead nowhere. Paths
+    // relative to the root.
+    private static List<SourceFile> SourceFiles(string root, string buildRoot, Func<string, string> read, out List<string> nowhere)
+    {
+        var files = BuildInputs.Files(buildRoot, out var links);
+        nowhere = links.Select(l => Relative(root, l)).Order(StringComparer.Ordinal).ToList();
+        return files.Where(f => Path.GetExtension(f).Equals(".cs", StringComparison.OrdinalIgnoreCase))
             .OrderBy(f => f, StringComparer.Ordinal)
-            .Select(f => new SourceFile(Relative(root, f), TextFile.Read(f)))
+            .Select(f => new SourceFile(Relative(root, f), read(f)))
             .ToList();
+    }
 
     private static IEnumerable<string> Existing(string dir, SearchOption option = SearchOption.TopDirectoryOnly) =>
         Directory.Exists(dir) ? Directory.EnumerateFiles(dir, "*", option) : [];
@@ -330,6 +342,8 @@ internal static class Program
         w.WriteLine("  --allow-dirty    run even if the git working tree has uncommitted changes");
         w.WriteLine("  --package-major  major for versioned wrappers, e.g. 8 for Tamp.NetCli.V8 (default: newest)");
         w.WriteLine("  --tamp-version   version for the Tamp package references (default: this tool's version)");
+        w.WriteLine("  --help, -h       print this and exit");
+        w.WriteLine("  --version        print this tool's version and exit");
         w.WriteLine();
         w.WriteLine("  Exit codes: 0 done (with --verify: compiled, no unflagged error, and it starts if it has no error),");
         w.WriteLine("  2 usage, 3 uncommitted changes,");

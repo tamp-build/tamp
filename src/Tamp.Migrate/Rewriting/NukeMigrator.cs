@@ -59,6 +59,9 @@ public sealed class NukeMigrator
     /// </summary>
     internal Func<string, bool>? LinkedOut { get; init; }
 
+    /// <summary>The links in the build directory that lead nowhere: what they gave the build was not among the files.</summary>
+    internal IReadOnlyList<string> LeadNowhere { get; init; } = [];
+
     /// <summary>Asks MSBuild what the build project compiles, for the recorded graph. Without it the graph has a gap that says so.</summary>
     internal Func<ProjectEvaluation>? Evaluate { get; init; }
 
@@ -164,6 +167,14 @@ public sealed class NukeMigrator
         }
 
         warnings.AddRange(left.Select(f => $"{f.Path} is reached through a link and is outside the build directory, so it was not changed. It has code of NUKE's ({f.Where}): convert it by hand."));
+
+        foreach (var link in LeadNowhere)
+        {
+            var text = $"{link} is a link that leads nowhere, so what the build has through it was not looked at. "
+                + (build.Migrated ? "Restore what it leads to, or remove the link." : "If that is code of the build, restore it and run the migration again on the build as it was. Otherwise remove the link.");
+            warnings.Add(text);
+            if (!build.Migrated) sites.Add(new MigrationSite(link, 0, OutsideRule, Outcome.Manual, text));
+        }
 
         var ordered = sites.OrderBy(s => s.File, StringComparer.Ordinal).ThenBy(s => s.Line).ThenBy(s => s.RuleId, StringComparer.Ordinal).ToList();
         return new MigrationResult(output, generated, new MigrationReport

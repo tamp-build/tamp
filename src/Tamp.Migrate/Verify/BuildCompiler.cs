@@ -127,17 +127,20 @@ internal sealed class DotnetBuildCompiler(string? scratchRoot = null, Func<strin
             // of it. Read that first, and import it from the targets file.
             var evaluated = _run(dotnet, EvaluateArguments(projectPath), projectDirectory, timeout - clock.Elapsed);
             if (NoAnswer(evaluated, "The evaluation of the build project", timeout) is { } unevaluated) return unevaluated;
-            var chained = evaluated.ExitCode == 0 ? ChainedTargets(evaluated.StandardOutput, projectDirectory) : null;
+            // Without an answer the build below could be another one than the repository's: that value may be what doesn't evaluate.
+            if (evaluated.ExitCode != 0) return NotEvaluated(evaluated);
+            var chained = ChainedTargets(evaluated.StandardOutput, projectDirectory);
 
             // Every file the evaluated project is made of, each named on a line of its own.
             var whole = Path.Combine(scratch, "project.xml");
             var preprocessed = _run(dotnet, ["msbuild", projectPath, "-nologo", "-pp:" + whole], projectDirectory, timeout - clock.Elapsed);
             if (NoAnswer(preprocessed, "The evaluation of the build project", timeout) is { } unlisted) return unlisted;
+            if (preprocessed.ExitCode != 0) return NotEvaluated(preprocessed);
 
             var first = Path.Combine(scratch, "1") + Path.DirectorySeparatorChar;
             var build = _run(dotnet, BuildArguments(projectPath, targets, first, chained), projectDirectory, timeout - clock.Elapsed);
             if (NoAnswer(build, "dotnet build", timeout) is { } unbuilt) return unbuilt;
-            var inputs = preprocessed.ExitCode == 0 ? Inputs(whole, first, dotnet, scratch) : null;
+            var inputs = Inputs(whole, first, dotnet, scratch);
             if (build.ExitCode == 0) return new CompileResult { Succeeded = true, Inputs = inputs };
 
             var logs = Logs(first);
@@ -173,6 +176,8 @@ internal sealed class DotnetBuildCompiler(string? scratchRoot = null, Func<strin
                     Inputs = inputs,
                 }
                 : Failed(build.Output, build.ExitCode, projectDirectory, packages.Messages ?? []);
+
+            CompileResult NotEvaluated(Finished run) => Failed(run.Output, run.ExitCode, projectDirectory, packages.Messages ?? [], "The evaluation of the build project");
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
         {
@@ -395,7 +400,7 @@ internal sealed class DotnetBuildCompiler(string? scratchRoot = null, Func<strin
     /// task of its own. Those aren't in the compiler's log, so this is the one place console text is read, and only for
     /// which errors there were (<see cref="SafeOutput"/>).
     /// </summary>
-    internal static CompileResult Failed(string output, int exitCode, string projectDirectory, IReadOnlyList<NuGetMessage> nuget)
+    internal static CompileResult Failed(string output, int exitCode, string projectDirectory, IReadOnlyList<NuGetMessage> nuget, string what = "dotnet build")
     {
         var failures = SafeOutput.FailuresIn(output, projectDirectory);
         return new CompileResult
@@ -405,7 +410,7 @@ internal sealed class DotnetBuildCompiler(string? scratchRoot = null, Func<strin
             Failures = failures,
             NuGetMessages = nuget,
             BuildErrors = failures.Count > 0 ? []
-                : [$"dotnet build exited {exitCode} with no compiler error in its log and no error with an id in its output. Run `dotnet build` on the build project to see what it prints."],
+                : [$"{what} exited {exitCode} with no compiler error in its log and no error with an id in its output. Run `dotnet build` on the build project to see what it prints."],
         };
     }
 }

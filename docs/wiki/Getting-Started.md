@@ -171,7 +171,7 @@ All three Tamp pins — `Tamp.Core`, `Tamp.NetCli.V10` and `dotnet-tamp` in the 
 
 ### "You must install or update .NET"
 
-The build compiles and then stops with this message, exit code 150, if `build/Build.csproj` targets `net10.0` and only a newer .NET is installed. Add this to its `<PropertyGroup>`, as `tamp init` has done since the version after 1.21.2:
+The build compiles and then stops with this message, exit code 150, if `build/Build.csproj` targets `net10.0` and only a newer .NET is installed. Add this to its `<PropertyGroup>`, as `tamp init` and `tamp migrate nuke` have done since the version after 1.21.2:
 
 ```xml
 <RollForward>Major</RollForward>

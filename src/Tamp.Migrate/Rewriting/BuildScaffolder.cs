@@ -74,7 +74,7 @@ internal sealed class BuildScaffolder(
             switch (rule.Handler)
             {
                 case "build-project":
-                    foreach (var project in matched) BuildProject(rule, project, packages, usings, shared);
+                    foreach (var project in matched) BuildProject(rule, project, packages, usings, shared, usingsFiles.Where(f => f.From != UsingsFrom.Project).ToList());
                     if (_centralVersions && _versions.OwnFile(TampVersion) is { } versions) Generated.Add(versions);
                     break;
                 case "scaffold-bootstrap":
@@ -108,7 +108,7 @@ internal sealed class BuildScaffolder(
 
     // ------------------------------------------------------------------ build-project
 
-    private void BuildProject(MappingRule rule, string path, HashSet<string> packages, ProjectUsings usings, IReadOnlyList<UsingsFile> shared)
+    private void BuildProject(MappingRule rule, string path, HashSet<string> packages, ProjectUsings usings, IReadOnlyList<UsingsFile> shared, IReadOnlyList<UsingsFile> imported)
     {
         var text = readFile(path);
         if (text is null) return;
@@ -197,7 +197,11 @@ internal sealed class BuildScaffolder(
         marker = InComment(marker);
         // The usings' markers go below it: `--verify` takes the first one in the file for the project's.
         var references = References(project).First(r => Include(r).Equals("Tamp.Core", StringComparison.OrdinalIgnoreCase)).Parent!;
-        if (!ProjectMarkers(project, rule.Id).Any()) AddMarker(references, rule.Id, marker);
+        if (!ProjectMarkers(project, rule.Id).Any())
+        {
+            AddMarker(references, rule.Id, marker);
+            RollForward(project, imported);
+        }
         foreach (var m in usingMarkers) AddMarker(references, UsingsRule, m);
         foreach (var m in unsaid) AddMarker(references, NukeMigrator.OutsideRule, m);
         if (versioned.Count > 0)
@@ -214,6 +218,33 @@ internal sealed class BuildScaffolder(
         UsingSites(path, project);
         Generated.Add(new GeneratedFile(path, ProjectText.Of(doc, text), Created: false));
         Sites.Add(new MigrationSite(path, 0, rule.Id, Outcome.Assisted, marker));
+    }
+
+    // `dotnet run` starts a net10.0 program on .NET 10 only: where just a newer SDK is installed, the build would compile and not
+    // start (#240). As `tamp init` writes it. A build that says something about rolling forward itself, here or in a file it
+    // imports, keeps that; so does one for net11.0.
+    private static void RollForward(XElement project, IReadOnlyList<UsingsFile> imported)
+    {
+        const string property = "RollForward", framework = "TargetFramework";
+        var others = imported.Select(f => ProjectUsings.Load(f.Text)?.Root).OfType<XElement>().ToList();
+        if (Named(others.Prepend(project), property).Any()) return;
+        var own = Named([project], framework).ToList();
+        var targets = (own.Count > 0 ? own : Named(others, framework)).Where(t => t.Value.Trim().Equals(SupportedFrameworks[0], StringComparison.OrdinalIgnoreCase)).ToList();
+        if (targets.Count == 0) return;
+
+        object[] added = [new XComment(" Run on a newer .NET where .NET 10 is not installed. "), new XElement(project.Name.Namespace + property, "Major")];
+        // Beside the framework, and in any case where no condition is.
+        var beside = own.Intersect(targets).LastOrDefault(Always) ?? project.Elements(project.Name.Namespace + "PropertyGroup").Elements().LastOrDefault(Always);
+        if (beside is null)
+            project.AddFirst(new XText("\n  "), new XElement(project.Name.Namespace + "PropertyGroup", OnLines("    "), new XText("\n  ")));
+        else if (beside.PreviousNode is XText before && before.Value.Contains('\n', StringComparison.Ordinal))
+            beside.AddAfterSelf(OnLines(Indent(beside)));
+        else
+            beside.AddAfterSelf(added[1]); // a group on one line
+
+        object[] OnLines(string indent) => added.SelectMany(a => new[] { new XText("\n" + indent), a }).ToArray();
+        static IEnumerable<XElement> Named(IEnumerable<XElement> roots, string name) => roots.SelectMany(r => r.Descendants()).Where(e => e.Name.LocalName == name && e.Parent?.Name.LocalName == "PropertyGroup");
+        static bool Always(XElement e) => e.Attribute("Condition") is null && e.Parent!.Attribute("Condition") is null && e.Parent.Parent == e.Document!.Root;
     }
 
     private string UsingsRule => mapping.Rules.FirstOrDefault(r => r.Handler == "usings")?.Id ?? "boilerplate.usings";
@@ -374,7 +405,7 @@ internal sealed class BuildScaffolder(
         if (tools.ContainsKey("dotnet-tamp")) return;
         tools["dotnet-tamp"] = new JsonObject { ["version"] = TampVersion, ["commands"] = new JsonArray("dotnet-tamp") };
         var json = root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + "\n";
-        Generated.Add(new GeneratedFile(manifest, json.ReplaceLineEndings(existing.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n"), Created: false) { Change = "dotnet-tamp was added to the tool manifest" });
+        Generated.Add(new GeneratedFile(manifest, json.ReplaceLineEndings(TextFile.LineEnd(existing)), Created: false) { Change = "dotnet-tamp was added to the tool manifest" });
         if (tools.ContainsKey("nuke.globaltool"))
             Sites.Add(new MigrationSite(manifest, 0, "boilerplate.bootstrap-scripts", Outcome.Assisted,
                 "dotnet-tamp was added to the tool manifest. Remove nuke.globaltool once NUKE's scripts are gone."));
