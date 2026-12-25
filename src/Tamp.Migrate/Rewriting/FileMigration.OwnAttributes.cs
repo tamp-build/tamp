@@ -33,7 +33,9 @@ internal sealed partial class FileMigration
             switch (node)
             {
                 case ClassDeclarationSyntax cls when own.RuleOf(Typed.GetDeclaredSymbol(cls)) is { } rule && !IsWrittenOut(cls):
-                    Mark(cls, rule.Id, Outcome.Manual, $"{cls.Identifier.Text}: {(rule == own.Wrapper ? TampsWrapper(cls) : "")}{rule.Marker}");
+                    var first = rule == own.Wrapper ? TampsWrapper(cls)
+                        : rule.ConvertsTo is not null && cls.Identifier.Text == "Configuration" ? "It has values beyond Debug/Release, so Tamp's built-in Configuration isn't put in its place; give it another name, as here it hides that. " : "";
+                    Mark(cls, rule.Id, Outcome.Manual, $"{cls.Identifier.Text}: {first}{rule.Marker}");
                     break;
                 case ClassDeclarationSyntax setters when wrappers.Contains(setters):
                     Mark(setters, own.Wrapper!.Id, Outcome.Manual, $"{string.Join(", ", own.SetBy(setters).Prepend(setters.Identifier.Text))}: {own.Wrapper.Marker}");
@@ -43,13 +45,18 @@ internal sealed partial class FileMigration
                     break;
                 // `GetCustomAttribute<FeedAttribute>()`: it is no attribute any more. `steps.Add(new SetupStep())`: nor is that a step.
                 case SimpleNameSyntax name when name.FirstAncestorOrSelf<AttributeSyntax>() is null && name.FirstAncestorOrSelf<BaseTypeSyntax>() is null
-                    && name.FirstAncestorOrSelf<UsingDirectiveSyntax>() is null && Typed.GetSymbolInfo(name).Symbol is INamedTypeSymbol type && own.RuleOf(type) is { } rule:
+                    && name.FirstAncestorOrSelf<UsingDirectiveSyntax>() is null && Typed.GetSymbolInfo(name).Symbol is INamedTypeSymbol type && own.RuleOf(type) is { ConvertsTo: null } rule:
                     if (rule != own.Wrapper || !InWrapper(name)) found.Add((name, name.Identifier.Text, rule));
                     break;
                 case SimpleNameSyntax name when !InWrapper(name) && WrapperUsed(name) is { } wrapper:
                     found.Add((name, wrapper, own.Wrapper!));
                     break;
             }
+        }
+        foreach (var value in Root.DescendantNodes(n => !IsWrittenOut(n)).OfType<ExpressionSyntax>())
+        {
+            if (own.RuleOf(Typed.GetTypeInfo(value).Type) is { ConvertsTo: not null } rule && IsConverted(value, Typed.GetTypeInfo(value).Type!, InWrapper(value)))
+                found.Add((value, Typed.GetTypeInfo(value).Type!.Name, rule));
         }
         foreach (var at in found.GroupBy(f => (Anchor(f.Node), f.Rule)))
             Mark(at.First().Node, at.Key.Rule.Id, Outcome.Manual, $"{string.Join(", ", at.Select(f => f.Shown).Distinct(StringComparer.Ordinal))}: {at.Key.Rule.MarkerAtUse}");
@@ -71,6 +78,56 @@ internal sealed partial class FileMigration
             if (symbol is IMethodSymbol method && method.Parameters.FirstOrDefault(p => own.IsWrapper(p.Type)) is { } settings) return settings.Type.Name;
         }
         return null;
+    }
+
+    // A value of an own Enumeration that becomes something else, its text: `string s = Level`, `Take(Level)`, `$"{Level}"`, `"a" + Level`.
+    private bool IsConverted(ExpressionSyntax value, ITypeSymbol type, bool inWrapper)
+    {
+        var own = _build.OwnAttributes;
+        bool IsOwn(ITypeSymbol? t) => own.RuleOf(t)?.ConvertsTo is not null;
+        if (value.Parent is MemberAccessExpressionSyntax { Name: var member } && member == value) return false; // `High` of `AcmeLevel.High`, which is the value
+        if (Typed.GetSymbolInfo(value).Symbol is ITypeSymbol || value.FirstAncestorOrSelf<AttributeSyntax>() is not null) return false;
+        if (value.Ancestors().OfType<ClassDeclarationSyntax>().Any(c => IsOwn(Typed.GetDeclaredSymbol(c)))) return false; // the marker on it has them
+        switch (value.Parent)
+        {
+            // `Level ?? Level.High` is a value too, and that is what is converted.
+            case ParenthesizedExpressionSyntax or ConditionalExpressionSyntax or PostfixUnaryExpressionSyntax or BinaryExpressionSyntax { RawKind: (int)SyntaxKind.CoalesceExpression }
+                when IsOwn(Typed.GetTypeInfo(value.Parent).Type): return false;
+            case InterpolationSyntax: return true;
+            case BinaryExpressionSyntax { RawKind: (int)SyntaxKind.AddExpression }: return true;
+            case BinaryExpressionSyntax { RawKind: (int)SyntaxKind.EqualsExpression or (int)SyntaxKind.NotEqualsExpression } compared:
+                return Typed.GetTypeInfo(compared.Left == value ? compared.Right : compared.Left).Type is { SpecialType: SpecialType.System_String };
+            case MemberAccessExpressionSyntax access when access.Expression == value: return access.Name.Identifier.Text == "ToString";
+            case CastExpressionSyntax cast: return Typed.GetTypeInfo(cast.Type).Type is { SpecialType: SpecialType.System_String or SpecialType.System_Object };
+            case ArgumentSyntax { Parent.Parent: { } call } argument:
+                var bound = Typed.GetSymbolInfo(call);
+                var takes = (bound.Symbol is { } only ? [only] : bound.CandidateSymbols.ToArray()).Select(s => ParameterFor(s, argument)).OfType<ITypeSymbol>().ToList();
+                if (takes.Count > 0) return !takes.Exists(t => IsOwn(t) || t is ITypeParameterSymbol);
+                // A setter of NUKE's or of a lambda's parameter: only its name is known.
+                return !inWrapper && !(call is InvocationExpressionSyntax inv && Syntax.InvokedName(inv) is { } name && _build.Declarations.SyntaxTrees.SelectMany(t => t.GetRoot().DescendantNodes().OfType<MethodDeclarationSyntax>())
+                    .Any(m => m.Identifier.Text == name && m.ParameterList.Parameters.Any(p => p.Type is not null && ComponentSyntax.SimpleName(p.Type) == type.Name)));
+            default:
+                return Typed.GetTypeInfo(value).ConvertedType is { TypeKind: not TypeKind.Error } to && !IsOwn(to);
+        }
+    }
+
+    private static ITypeSymbol? ParameterFor(ISymbol called, ArgumentSyntax argument)
+    {
+        var parameters = called switch { IMethodSymbol m => m.Parameters, IPropertySymbol p => p.Parameters, _ => [] };
+        if (parameters.IsEmpty || argument.Parent is not BaseArgumentListSyntax list) return null;
+        var parameter = argument.NameColon is { Name.Identifier.Text: var named } ? parameters.FirstOrDefault(p => p.Name == named) : parameters[Math.Min(list.Arguments.IndexOf(argument), parameters.Length - 1)];
+        return parameter is { IsParams: true, Type: IArrayTypeSymbol array } ? array.ElementType : parameter?.OriginalDefinition.Type is ITypeParameterSymbol open && called is IMethodSymbol { IsGenericMethod: true } ? open : parameter?.Type;
+    }
+
+    // `Acme("push")` on a `Tool` that isn't injected by an attribute: `static Tool Acme => ToolResolver.GetPathTool("acme")`, a local, a parameter.
+    private void ToolCalls()
+    {
+        if (_migrated || Rules("tool_call").FirstOrDefault() is not { } rule) return;
+        var calls = Root.DescendantNodes(n => !IsWrittenOut(n)).OfType<InvocationExpressionSyntax>()
+            .Where(i => i.Expression is SimpleNameSyntax name ? !_build.ToolFields.Contains(name.Identifier.Text) : i.Expression is MemberAccessExpressionSyntax)
+            .Where(i => _build.OwnAttributes.IsNukesTool(i.Expression)).ToList();
+        foreach (var at in calls.GroupBy(Anchor))
+            Mark(at.First(), rule.Id, Outcome.Manual, $"{string.Join(", ", at.Select(i => Syntax.InvokedName(i)).Distinct(StringComparer.Ordinal))}: {rule.Marker}");
     }
 
     // The mapping knows the tool: the class extends NUKE's for it, or has the name that has in NUKE.

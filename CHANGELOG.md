@@ -15,6 +15,12 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
   - A class of the build's own that extends NUKE's `ToolTasks` left compiler errors with no marker, and so did its settings classes (`ToolOptions`, or `ToolSettings` in NUKE 8), the extension methods that set those, and calls such as `AcmeTasks.AcmePush(s => s.SetFile("x"))`. `--verify` exited with `4`. The classes and each use now have a marker (`boilerplate.own-tool`).
   - Nothing of such a wrapper runs until you rewrite it: use Tamp's package for the tool if there is one, or declare the program as a `[FromPath]` or `[NuGetPackage]` `Tool` and write methods that return a `CommandPlan`. The marker says how.
 
+- **`tamp migrate nuke` marks what goes with such a wrapper** ([#360](https://github.com/tamp-build/tamp/issues/360)). Each of these left errors with no marker, and `--verify` exited with `4`:
+
+  - A class of the build's own that extends NUKE's `Enumeration`, and each place that uses a value of it as text (`boilerplate.own-enumeration`). Make it an enum, or a static class of `const string` fields. The text of an enum is the member's name, where NUKE's was the `Value`. The `Configuration` of NUKE's template is still replaced with Tamp's.
+  - A call of a `Tool` that came from `ToolResolver` (`injection.tool-call`): write `Acme.Plan("push")`.
+  - A method for the settings of any tool (`where T : ToolOptions`), and Serilog's levels in `[LogLevelPattern]` and `[DefaultLogLevel]`. The markers that were there now say what to do instead.
+
 - **`tamp mcp` on Windows: a build that is stopped gets its whole grace period on a busy machine too** ([#358](https://github.com/tamp-build/tamp/issues/358)). When a `run_target` was cancelled, or the client went away, `tamp mcp` had 5 seconds to send Ctrl+C to the build, through a second process. If that process took longer to start, the build was killed at once and its cleanup targets did not run.
 
   - The grace period now begins when Ctrl+C has been sent. Sending it may take as long as the grace period does (15 seconds by default). Only after that is the build killed without it. So on Windows a stop can take up to twice as long as before, if the build does not react.

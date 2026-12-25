@@ -59,6 +59,9 @@ public sealed record MappingRule(
     /// <summary><c>match.extensions</c>: for a rule about tool wrappers, NUKE's extension methods for what a wrapper is made of. Empty for any other.</summary>
     public IReadOnlyList<string> Extensions { get; init; } = [];
 
+    /// <summary><c>match.converts_to</c>: what a value of the class turned into by itself (<c>string</c>). Null for any other rule.</summary>
+    public string? ConvertsTo { get; init; }
+
     /// <summary><c>marker_at_use</c>: for a class of the build's own, what to say where it is used; <see cref="Marker"/> is for the class.</summary>
     public string? MarkerAtUse { get; init; }
 
@@ -260,6 +263,7 @@ public sealed class MigrationMapping
             Arguments = Strings(match, "arguments"),
             Members = Strings(match, "members"),
             Extensions = Strings(match, "extensions"),
+            ConvertsTo = Str(match, "converts_to"),
             MarkerAtUse = Str(r, "marker_at_use"),
             PositionalOver = Str(match, "positional_over") is { } over ? int.Parse(over, System.Globalization.CultureInfo.InvariantCulture) : null,
             OnDefinition = Str(match, "on") switch

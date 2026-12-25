@@ -14,6 +14,7 @@ namespace Tamp.Migrate.Rewriting;
 /// generated pipeline file (#352). Tamp has nothing in place of those.</para>
 /// <para>And so is a tool wrapper: a class that extends <c>ToolTasks</c>, its settings classes, and the extension methods that
 /// set those (#356). A wrapper for Tamp is written another way.</para>
+/// <para>And a class that extends <c>Enumeration</c> (#360), but for the Configuration of NUKE's template, which Tamp has.</para>
 /// </summary>
 internal sealed class OwnAttributes
 {
@@ -39,7 +40,7 @@ internal sealed class OwnAttributes
         if (!_rules.Keys.Any(n => build.Identifiers.Contains(n[(n.LastIndexOf('.') + 1)..])) && !build.Identifiers.Any(IsNamedLikeAToolClass)) return;
         foreach (var tree in build.Declarations.SyntaxTrees)
         {
-            foreach (var cls in tree.GetRoot().DescendantNodes().OfType<ClassDeclarationSyntax>().Where(c => c.BaseList is not null))
+            foreach (var cls in tree.GetRoot().DescendantNodes().OfType<ClassDeclarationSyntax>().Where(c => c.BaseList is not null && !Syntax.IsTemplateConfiguration(c)))
             {
                 if (build.Typed.GetSemanticModel(tree).GetDeclaredSymbol(cls) is { } symbol && !_classes.ContainsKey(symbol) && NukeBase(symbol) is { } nuke) _classes[symbol] = nuke;
             }
@@ -71,6 +72,27 @@ internal sealed class OwnAttributes
         var set = cls.Members.OfType<MethodDeclarationSyntax>().Select(m => model.GetDeclaredSymbol(m)).OfType<IMethodSymbol>().Where(m => m.IsExtensionMethod)
             .Select(m => m.Parameters[0].Type).Select(t => t is ITypeParameterSymbol of ? of.ConstraintTypes.FirstOrDefault(IsWrapper) : IsWrapper(t) ? t : null).ToList();
         return set.Contains(null) ? [] : set.Select(t => t!.Name).Distinct(StringComparer.Ordinal).ToList();
+    }
+
+    /// <summary>The expression is a value that the build declares as NUKE's delegate <c>Tool</c>: a member, a local or a parameter.</summary>
+    public bool IsNukesTool(ExpressionSyntax expression)
+    {
+        var bound = _build.Typed.GetSemanticModel(expression.SyntaxTree).GetSymbolInfo(expression);
+        return (bound.Symbol ?? bound.CandidateSymbols.FirstOrDefault())?.DeclaringSyntaxReferences.Select(r => r.GetSyntax()).Any(d => d switch
+        {
+            PropertyDeclarationSyntax p => IsTool(p.Type),
+            ParameterSyntax p => IsTool(p.Type),
+            VariableDeclaratorSyntax { Parent: VariableDeclarationSyntax v } => IsTool(v.Type),
+            _ => false,
+        }) == true;
+    }
+
+    private bool IsTool(TypeSyntax? type)
+    {
+        const string ns = "Nuke.Common.Tooling";
+        var name = type is NullableTypeSyntax nullable ? nullable.ElementType : type;
+        return name is not null && _build.Typed.GetSemanticModel(name.SyntaxTree).GetTypeInfo(name).Type is null or { TypeKind: TypeKind.Error }
+            && (Syntax.WithoutGlobal(name!.ToString()) == ns + ".Tool" || (name is IdentifierNameSyntax { Identifier.Text: "Tool" } && UsingsAt(name).Any(u => u is { Alias: null, Static: false } && u.Name == ns)));
     }
 
     // Listed in a rule, or a class of one of NUKE's tools: DockerTasks and DockerRunSettings of Nuke.Common.Tools.Docker.

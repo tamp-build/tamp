@@ -150,6 +150,7 @@ internal sealed partial class FileMigration
         ExecutesOrder();
         AnalyseComponents();
         ExtendedAttributes();
+        ToolCalls();
         UnmappedNames();
         DropSuperseded();
         CommentsOfCutAttributes(); // last: it looks at what the other edits of the member left
@@ -797,8 +798,11 @@ internal sealed partial class FileMigration
     {
         if (b.FirstAncestorOrSelf<ClassDeclarationSyntax>() is not { } cls) return;
         var isTemplate = Syntax.IsTemplateConfiguration(cls);
+        // An own_attribute rule marks it, with what uses it (ExtendedAttributes); or the Enumeration is the build's.
+        if (!isTemplate && (OwnRule(cls) is not null || Typed.GetDeclaredSymbol(cls)?.BaseType is { TypeKind: not TypeKind.Error, SpecialType: not SpecialType.System_Object })) return;
         if (!isTemplate)
         {
+            // Only a class that an earlier version of this tool marked, or one written since.
             Mark(cls, rule.Id, Outcome.Manual, cls.Identifier.Text == "Configuration"
                 ? "This Configuration has values beyond Debug/Release, so it isn't replaced by Tamp's built-in Configuration. Keep it as a string parameter, or as an enum named differently: a build-declared Configuration hides Tamp's."
                 : "NUKE's Enumeration has no Tamp equivalent. Make this an enum, or a string with the allowed values checked in a target.");
