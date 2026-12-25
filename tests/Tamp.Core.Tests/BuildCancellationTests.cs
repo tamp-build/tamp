@@ -61,33 +61,48 @@ public sealed class BuildCancellationTests
     private static void InterruptWhen(Timeline timeline, Action ready)
     {
         var interrupt = BuildInterrupt.Active!;
-        interrupt.Trace = timeline.Mark;
+        interrupt.Trace = timeline.OnTrace;
         new Thread(() =>
         {
             ready();
             timeline.Mark("interrupt sent");
             interrupt.RequestInterrupt("SIGINT", 2);
-            timeline.Mark("interrupt handled (kill sent)");
+            timeline.Mark("interrupt handled");
         }) { IsBackground = true, Name = "test interrupt" }.Start();
     }
 
     /// <summary>
     /// What a cancellation test needs to say when it fails (#295, #316): when each step happened, whether the thread
-    /// pool was keeping up, and the build's own log, which names a kill that failed or an output that stayed open.
+    /// pool and the machine were keeping up, which processes were alive, and the build's own log, which names a kill
+    /// that failed or an output that stayed open.
     /// </summary>
-    internal sealed class Timeline
+    internal sealed class Timeline : IDisposable
     {
         private readonly Stopwatch _clock = Stopwatch.StartNew();
         private readonly List<string> _steps = new();
         private readonly List<string> _lines = new();
+        private readonly MachineWatch _machine;
         public StringWriter Log { get; } = new();
 
-        /// <summary>Forced exits of the run, once it has ended.</summary>
-        public List<int> Forced { get; set; } = new();
+        /// <summary>The process that holds the output, if the test has one.</summary>
+        public OutputHolder? Holder { get; set; }
+
+        public Timeline() => _machine = new MachineWatch(() => _clock.Elapsed);
+
+        public void Dispose() => _machine.Dispose();
+
+        /// <summary>What <see cref="BuildInterrupt.Trace"/> is set to.</summary>
+        public void OnTrace(string step, Process process)
+        {
+            if (step == ProcessRunner.ToolStarted) _machine.Watch(process.Id);
+            Mark(step);
+        }
 
         public void Mark(string step)
         {
-            var line = $"{_clock.Elapsed.TotalSeconds,8:0.000}s {step} (pool threads {ThreadPool.ThreadCount}, queued {ThreadPool.PendingWorkItemCount})";
+            var at = _clock.Elapsed.TotalSeconds;
+            var holder = Holder is null ? "" : Holder.IsAlive ? ", holder alive" : ", holder not alive";
+            var line = $"{at,8:0.000}s {step} ({_machine.ProcessState()}{holder}, pool threads {ThreadPool.ThreadCount}, queued {ThreadPool.PendingWorkItemCount})";
             lock (_lines)
             {
                 _steps.Add(step);
@@ -110,17 +125,29 @@ public sealed class BuildCancellationTests
             if (condition) return;
             lock (_lines)
                 Assert.Fail($"expected: {expected}{Environment.NewLine}{string.Join(Environment.NewLine, _lines)}{Environment.NewLine}" +
-                    $"forced exits: {Forced.Count}{Environment.NewLine}build log:{Environment.NewLine}{Log}");
+                    $"{_machine.Describe()}{Environment.NewLine}build log:{Environment.NewLine}{Log}");
         }
 
-        /// <summary>The build was cancelled by the interrupt, and ended without the forced exit.</summary>
+        /// <summary>The build was cancelled by the interrupt.</summary>
         public void CheckCancelled(ExecutionResult result, List<BuildEvent> events, string target)
         {
-            Check(Forced.Count == 0, "the build ends by itself, not on the forced exit");
             Check(result.ExitCode == 130, $"exit code 130, was {result.ExitCode}");
             var status = Finished(events, target).Status;
             Check(status == BuildEventStatus.Cancelled, $"target status cancelled, was {status}");
         }
+
+        /// <summary>The build's one tool was killed. If nothing had killed it, it would have ended by itself, with 0.</summary>
+        public void CheckKilled(List<BuildEvent> events)
+        {
+            var exits = events.Where(e => e.Type == BuildEventTypes.ToolExited).Select(e => ((ToolExitedPayload)e.Payload).ExitCode).ToList();
+            Check(exits.SequenceEqual(new[] { KilledExitCode }), $"one tool.exited, with the exit code of a kill ({KilledExitCode}); got [{string.Join(", ", exits)}]");
+        }
+
+        /// <summary>
+        /// The build did not wait for the holder: it has ended, and the holder, killed or not, never came to its own end.
+        /// A fact that a slow machine can't change, unlike how long the build took (#316).
+        /// </summary>
+        public void CheckDidNotWaitForHolder() => Check(!Holder!.EndedByItself, "the build ends before the process that holds the output does so by itself");
 
         public bool LogContains(string text) => Log.ToString().Contains(text, StringComparison.Ordinal);
     }
@@ -217,28 +244,31 @@ public sealed class BuildCancellationTests
         public Target Run => _ => _.Executes(() =>
         {
             InterruptWhen(Timeline, () => Timeline.WaitFor(ProcessRunner.ToolStarted));
-            return SleepPlan(30);
+            return SleepPlan(120);
         });
+    }
+
+    // These builds run real processes, on a clock that stands still, so that no grace period runs out. On a runner that
+    // has no CPU to spare, a process has taken 25 s to die once it was killed: there the forced exit after 12 s is right,
+    // and says nothing about what is tested here (#316). The forced exit has tests of its own.
+    internal static (ExecutionResult Result, List<BuildEvent> Events) RunWithProcess(TampBuild build, string target, Timeline timeline)
+    {
+        timeline.Mark("build starting");
+        var (result, events, _) = Run(build, target, clock: new ManualClock(), output: timeline.Log);
+        timeline.Mark("build ended");
+        return (result, events);
     }
 
     [Fact]
     public void Declarative_Plan_Is_Killed_On_Cancellation_And_Its_Tool_Exit_Recorded()
     {
         var build = new ProcessBuild();
-        var timeline = build.Timeline;
-        timeline.Mark("build starting");
-        var (result, events, forced) = Run(build, nameof(ProcessBuild.Run), output: timeline.Log);
-        timeline.Forced = forced;
-        timeline.Mark("build ended");
+        using var timeline = build.Timeline;
+        var (result, events) = RunWithProcess(build, nameof(ProcessBuild.Run), timeline);
 
-        // Two facts, no stopwatch: the child was killed rather than left to finish, and the build ended on that kill,
-        // inside its own grace period, rather than on the forced exit.
-        var exits = events.Where(e => e.Type == BuildEventTypes.ToolExited).ToList();
-        timeline.Check(exits.Count == 1, $"one tool.exited, got {exits.Count}");
-        var exitCode = ((ToolExitedPayload)exits[0].Payload).ExitCode;
-        timeline.Check(exitCode == KilledExitCode, $"the child is killed (exit {KilledExitCode}), but it exited {exitCode}");
+        timeline.CheckKilled(events);
         timeline.CheckCancelled(result, events, nameof(ProcessBuild.Run));
-        Assert.Equal(events.Single(e => e.Type == BuildEventTypes.ToolInvoked).SpanId, exits[0].SpanId);
+        Assert.Equal(events.Single(e => e.Type == BuildEventTypes.ToolInvoked).SpanId, events.Single(e => e.Type == BuildEventTypes.ToolExited).SpanId);
     }
 
     private sealed class ImperativeBuild : TampBuild
@@ -257,8 +287,8 @@ public sealed class BuildCancellationTests
             });
             // A tool with a child of its own: the whole tree must go.
             var plan = RuntimeInformation.IsOSPlatform(OSPlatform.Windows)
-                ? SleepPlan(30)
-                : new CommandPlan { Executable = "/bin/sh", Arguments = new[] { "-c", $"sleep 30 & echo $! > '{GrandchildPidFile}'; wait" } };
+                ? SleepPlan(120)
+                : new CommandPlan { Executable = "/bin/sh", Arguments = new[] { "-c", $"sleep 120 & echo $! > '{GrandchildPidFile}'; wait" } };
             try { ProcessRunner.Run(plan, TextWriter.Null, TextWriter.Null); }
             finally
             {
@@ -276,19 +306,17 @@ public sealed class BuildCancellationTests
         ImperativeBuild.GrandchildPidFile = temp.File("grandchild.pid");
         ImperativeBuild.SecondPlanStarted = false;
         var build = new ImperativeBuild();
-        var timeline = build.Timeline;
-        var (result, events, forced) = Run(build, nameof(ImperativeBuild.Run), output: timeline.Log);
-        timeline.Forced = forced;
+        using var timeline = build.Timeline;
+        var (result, events) = RunWithProcess(build, nameof(ImperativeBuild.Run), timeline);
         timeline.CheckCancelled(result, events, nameof(ImperativeBuild.Run));
         timeline.Check(!ImperativeBuild.SecondPlanStarted, "nothing new starts after the cancellation");
         // The imperative dispatch is still visible on the stream (#66), with its exit.
-        var exits = events.Count(e => e.Type == BuildEventTypes.ToolExited);
-        timeline.Check(exits == 1, $"one tool.exited, got {exits}");
+        timeline.CheckKilled(events);
 
         if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
         {
             var grandchild = int.Parse(File.ReadAllText(ImperativeBuild.GrandchildPidFile).Trim(), System.Globalization.CultureInfo.InvariantCulture);
-            timeline.Check(WaitUntil(() => !IsRunning(grandchild), TimeSpan.FromSeconds(5)), "the tool's own child is killed too");
+            timeline.Check(WaitUntil(() => !IsRunning(grandchild), HangGuard), "the tool's own child is killed too");
         }
     }
 
@@ -296,16 +324,45 @@ public sealed class BuildCancellationTests
 
     /// <summary>
     /// A process that keeps a tool's output open until the test lets it go, by a file: not one that lives for a fixed
-    /// time, which a slow runner can outlast (#316). It also ends by itself, after two minutes or more.
+    /// time, which a slow runner can outlast (#316). It also ends by itself, after five minutes or more: well after
+    /// <see cref="HangGuard"/>, so that it can't end by itself while a test still counts on it.
     /// </summary>
     internal sealed class OutputHolder : IDisposable
     {
         private static readonly bool Windows = RuntimeInformation.IsOSPlatform(OSPlatform.Windows);
         private readonly Tamp.Tests.TempDirectory _directory = new();
 
-        public OutputHolder() => WriteScript("holder",
-            "for /l %%i in (1,1,120) do (\r\n  if exist release exit\r\n  echo tick\r\n  ping -n 2 127.0.0.1 >nul\r\n)",
-            "i=0\nwhile [ $i -lt 120 ] && [ ! -e release ]; do echo tick; sleep 1; i=$((i+1)); done");
+        /// <param name="writes">
+        /// Write a line a second. Otherwise it says nothing: a script that writes to a pipe nobody reads any more is ended
+        /// by that, and would look as if it had been killed.
+        /// </param>
+        public OutputHolder(bool writes = false) => WriteScript("holder",
+            // Windows has the file open for as long as the script runs; Unix puts its pid in it.
+            $"(for /l %%i in (1,1,300) do (\r\n  if exist release exit\r\n{(writes ? "  echo tick\r\n" : "")}  ping -n 2 127.0.0.1 >nul\r\n)) 3>alive\r\necho x> ended",
+            $"echo $$ > alive.new; mv alive.new alive\ni=0\nwhile [ $i -lt 300 ] && [ ! -e release ]; do {(writes ? "echo tick; " : "")}sleep 1; i=$((i+1)); done\n[ -e release ] || echo x > ended");
+
+        /// <summary>Whether it was neither released nor killed, and has come to the end of its script.</summary>
+        public bool EndedByItself => File.Exists(_directory.File("ended"));
+
+        /// <summary>Whether it has started and has not ended.</summary>
+        public bool IsAlive
+        {
+            get
+            {
+                var file = _directory.File("alive");
+                if (!File.Exists(file)) return false;
+                if (!Windows) return IsRunning(int.Parse(File.ReadAllText(file).Trim(), System.Globalization.CultureInfo.InvariantCulture));
+                try
+                {
+                    using var _ = new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+                    return false;
+                }
+                catch (IOException) { return true; }
+            }
+        }
+
+        /// <summary>Wait until it has started.</summary>
+        public void WaitForStart() => WaitForFile("alive");
 
         /// <summary>The command, for a script, that starts the holder in the background. It has when it returns.</summary>
         public static string Start => Windows ? "start /b cmd /c holder.cmd" : "sh holder.sh &";
@@ -329,7 +386,9 @@ public sealed class BuildCancellationTests
         public void Dispose()
         {
             Release();
-            // It looks once a second, and its working directory can't be deleted before it has ended.
+            // It looks once a second. Don't delete anything before it has ended: that would take away the file it looks
+            // for. If it takes long, leave the directory: that is no reason to hold up the tests.
+            if (!WaitUntil(() => !IsAlive, TimeSpan.FromSeconds(10))) return;
             WaitUntil(() => { _directory.Dispose(); return !Directory.Exists(_directory.Path); }, TimeSpan.FromSeconds(10));
         }
 
@@ -347,23 +406,25 @@ public sealed class BuildCancellationTests
         public required CommandPlan Plan { get; init; }
         public required Action<Timeline> InterruptOnce { get; init; }
         public bool Capture { get; init; }
-        public Timeline Timeline { get; } = new();
+
+        /// <summary>The exit code the cancellation was reported with. (Capture puts no <c>tool.exited</c> on the stream.)</summary>
+        public int? ToolExitCode { get; private set; }
+        public required Timeline Timeline { get; init; }
         public Target Run => _ => _.Executes(() =>
         {
             Timeline.Mark("target started");
             InterruptWhen(Timeline, () => InterruptOnce(Timeline));
-            if (Capture) ProcessRunner.Capture(Plan);
-            else ProcessRunner.Run(Plan, TextWriter.Null, TextWriter.Null);
+            try
+            {
+                if (Capture) ProcessRunner.Capture(Plan);
+                else ProcessRunner.Run(Plan, TextWriter.Null, TextWriter.Null);
+            }
+            catch (ProcessCancelledException ex)
+            {
+                ToolExitCode = ex.ExitCode;
+                throw;
+            }
         });
-    }
-
-    // If the build waits for the holder, the forced exit is what ends the wait: it lets the holder go.
-    private static (ExecutionResult Result, List<BuildEvent> Events) RunHeld(HeldOutputBuild build, OutputHolder holder)
-    {
-        var (result, events, forced) = Run(build, nameof(HeldOutputBuild.Run), afterForcedExit: holder.Release, output: build.Timeline.Log);
-        build.Timeline.Forced = forced;
-        build.Timeline.Mark("build ended");
-        return (result, events);
     }
 
     [Theory]
@@ -372,27 +433,31 @@ public sealed class BuildCancellationTests
     public void A_Process_The_Kill_Cannot_Reach_Does_Not_Hold_Up_The_Cancellation(bool capture)
     {
         using var holder = new OutputHolder();
+        using var timeline = new Timeline { Holder = holder };
         var build = new HeldOutputBuild
         {
+            Timeline = timeline,
             Capture = capture,
             // The holder's own parent, the inner shell, has exited by the time the file is there: the holder is no
             // longer in the tool's process tree.
             Plan = holder.Plan(
                 $"cmd /c {OutputHolder.Start}\r\necho x> detached\r\nping -n 121 127.0.0.1 >nul",
                 $"sh -c '{OutputHolder.Start}'\necho x > detached\nsleep 120"),
-            InterruptOnce = timeline => { holder.WaitForFile("detached"); timeline.Mark("holder detached"); },
+            InterruptOnce = t => { holder.WaitForStart(); holder.WaitForFile("detached"); t.Mark("holder detached"); },
         };
-        var (result, events) = RunHeld(build, holder);
+        var (result, events) = RunWithProcess(build, nameof(HeldOutputBuild.Run), timeline);
 
-        build.Timeline.CheckCancelled(result, events, nameof(HeldOutputBuild.Run));
-        build.Timeline.Check(build.Timeline.LogContains(OutputStillOpen), $"the log says '{OutputStillOpen}'");
+        timeline.CheckDidNotWaitForHolder();
+        timeline.Check(build.ToolExitCode == KilledExitCode, $"the tool is killed (exit {KilledExitCode}), but it exited {build.ToolExitCode?.ToString() ?? "without being cancelled"}");
+        timeline.CheckCancelled(result, events, nameof(HeldOutputBuild.Run));
+        timeline.Check(timeline.LogContains(OutputStillOpen), $"the log says '{OutputStillOpen}'");
     }
 
     [Fact]
     public void Abandoned_Output_No_Longer_Reaches_The_Caller()
     {
         // The caller's writers may be disposed once the run has returned, and a process that outlived it still writes.
-        using var holder = new OutputHolder();
+        using var holder = new OutputHolder(writes: true);
         var plan = holder.Plan("holder.cmd", "exec sh holder.sh");
         var psi = new ProcessStartInfo(plan.Executable) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, WorkingDirectory = plan.WorkingDirectory! };
         foreach (var arg in plan.Arguments) psi.ArgumentList.Add(arg);
@@ -423,19 +488,26 @@ public sealed class BuildCancellationTests
     public void Children_Left_Behind_By_A_Tool_That_Has_Exited_Do_Not_Hold_Up_The_Cancellation()
     {
         using var holder = new OutputHolder();
+        using var timeline = new Timeline { Holder = holder };
         var build = new HeldOutputBuild
         {
+            Timeline = timeline,
             Plan = holder.Plan(OutputHolder.Start, OutputHolder.Start),
-            InterruptOnce = timeline => timeline.WaitFor(ProcessRunner.ToolExited),
+            InterruptOnce = t => { holder.WaitForStart(); t.WaitFor(ProcessRunner.ToolExited); },
         };
-        var (result, events) = RunHeld(build, holder);
+        var (result, events) = RunWithProcess(build, nameof(HeldOutputBuild.Run), timeline);
 
-        build.Timeline.CheckCancelled(result, events, nameof(HeldOutputBuild.Run));
+        timeline.CheckDidNotWaitForHolder();
+        timeline.CheckCancelled(result, events, nameof(HeldOutputBuild.Run));
         // On Windows the child is still found through the exited tool's id, and killed. On Unix it is out of reach.
         if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
-            build.Timeline.Check(!build.Timeline.LogContains(OutputStillOpen), "the holder is killed, so its output ends");
+        {
+            timeline.Check(WaitUntil(() => !holder.IsAlive, HangGuard), "the holder is killed");
+        }
         else
-            build.Timeline.Check(build.Timeline.LogContains(OutputStillOpen), $"the log says '{OutputStillOpen}'");
+        {
+            timeline.Check(timeline.LogContains(OutputStillOpen), $"the log says '{OutputStillOpen}'");
+        }
     }
 
     /// <summary>A log that sends another signal while the first is being announced, before the build is cancelled.</summary>
@@ -499,9 +571,10 @@ public sealed class BuildCancellationTests
             .Executes(async ct => await Task.Delay(Timeout.Infinite, ct));
     }
 
-    // How long a test waits for a build it is driving on a ManualClock. A hang guard, not a timing assertion: it only
-    // trips if the build never finishes, so a slow runner makes these tests slower but never red (#153).
-    private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(60);
+    // How long a test waits for a build it is driving on a ManualClock, or for a process to do something. A hang guard,
+    // not a timing assertion: it only trips if that never happens, so a slow runner makes these tests slower but never
+    // red (#153). On the slowest runner seen, a killed process and its output took 72 s to end (#316).
+    internal static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(180);
 
     [Fact]
     public async Task A_Cleanup_Target_Is_Cancelled_When_The_Grace_Period_Runs_Out()

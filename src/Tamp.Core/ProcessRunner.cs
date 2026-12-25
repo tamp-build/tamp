@@ -229,19 +229,19 @@ public static class ProcessRunner
         var interrupt = BuildInterrupt.Active;
         using var tracking = interrupt?.TrackChild(process);
         using var killOnCancel = cancellation.Register(() => interrupt?.Kill(process));
-        interrupt?.Trace?.Invoke(ToolStarted);
+        interrupt?.Trace?.Invoke(ToolStarted, process);
         process.BeginOutputReadLine();
         process.BeginErrorReadLine();
         WriteStandardInput(process, plan);
 
         // With a timeout, WaitForExit waits for the process only, not for its output. int.MaxValue ms is 24 days.
         while (!process.WaitForExit(int.MaxValue)) { }
-        interrupt?.Trace?.Invoke(ToolExited);
+        interrupt?.Trace?.Invoke(ToolExited, process);
 
         // Not cancelled: wait for all of the output, however long another holder keeps it open.
         if (output.WaitForEnd(Timeout.InfiniteTimeSpan, cancellation))
         {
-            interrupt?.Trace?.Invoke(OutputEnded);
+            interrupt?.Trace?.Invoke(OutputEnded, process);
             return;
         }
 
@@ -251,11 +251,11 @@ public static class ProcessRunner
         interrupt?.Kill(process);
         if (output.WaitForEnd(ChildOutput.AfterKill, CancellationToken.None)) // already cancelled
         {
-            interrupt?.Trace?.Invoke(OutputEndedAfterKill);
+            interrupt?.Trace?.Invoke(OutputEndedAfterKill, process);
             return;
         }
         output.Abandon();
-        interrupt?.Trace?.Invoke(OutputAbandoned);
+        interrupt?.Trace?.Invoke(OutputAbandoned, process);
         interrupt?.Note($"{plan.Executable} (pid {process.Id}) was stopped, but its output is still open {ChildOutput.AfterKill.TotalSeconds:0.#}s later. A process it started may still be running.");
     }
 
