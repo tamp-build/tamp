@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Text;
 
 namespace Tamp.Migrate;
@@ -8,7 +9,8 @@ namespace Tamp.Migrate;
 /// Western Windows code page, which is how the C# compiler goes on too.
 /// <para>
 /// A file can have UTF-8's mark and bytes that aren't UTF-8. Each of those stands in the text as a character that the file
-/// has no other use for, and is that byte again when the text is written.
+/// has no other use for, and is that byte again when the text is written. In UTF-16 half a character pair stays what it is,
+/// and the bytes at the end that are no whole character are not in the text and stay in the file.
 /// </para>
 /// </summary>
 internal static class TextFile
@@ -20,7 +22,9 @@ internal static class TextFile
         var bytes = File.ReadAllBytes(path);
         var encoding = Of(bytes);
         var content = bytes.AsSpan(encoding.Preamble.Length);
-        return StandIn(encoding, content) is { } standIn ? Decode(content, standIn) : encoding.GetString(content);
+        content = content[..^Rest(encoding, content)];
+        return StandIn(encoding, content) is { } standIn ? Decode(content, standIn)
+            : encoding is UnicodeEncoding ? Units(encoding, content) : encoding.GetString(content);
     }
 
     /// <summary>The text as the compiler has it, for the places it reports: what isn't valid is U+FFFD, which can be fewer characters than bytes.</summary>
@@ -38,9 +42,37 @@ internal static class TextFile
     {
         var bytes = File.ReadAllBytes(path);
         var encoding = Of(bytes);
-        var standIn = StandIn(encoding, bytes.AsSpan(encoding.Preamble.Length));
-        File.WriteAllBytes(path, [.. encoding.Preamble, .. standIn is { } first ? Encode(text, first) : encoding.GetBytes(text)]);
+        var content = bytes.AsSpan(encoding.Preamble.Length);
+        var written = StandIn(encoding, content) is { } first ? Encode(text, first) : encoding is UnicodeEncoding ? Units(encoding, text) : encoding.GetBytes(text);
+        // Not File.WriteAllBytes: Windows refuses that for a hidden file.
+        using var file = new FileStream(path, FileMode.Truncate, FileAccess.Write, FileShare.Read);
+        file.Write([.. encoding.Preamble, .. written, .. content[^Rest(encoding, content)..]]);
     }
+
+    // How many bytes at the end are no whole character.
+    private static int Rest(Encoding encoding, ReadOnlySpan<byte> content) => content.Length % (encoding is UnicodeEncoding ? 2 : encoding is UTF32Encoding ? 4 : 1);
+
+    // UTF-16, unit for unit. Its Encoding makes U+FFFD of a surrogate without the other.
+    private static string Units(Encoding encoding, ReadOnlySpan<byte> content)
+    {
+        var text = new char[content.Length / 2];
+        for (var i = 0; i < text.Length; i++)
+            text[i] = (char)(IsBigEndian(encoding) ? BinaryPrimitives.ReadUInt16BigEndian(content[(2 * i)..]) : BinaryPrimitives.ReadUInt16LittleEndian(content[(2 * i)..]));
+        return new string(text);
+    }
+
+    private static byte[] Units(Encoding encoding, string text)
+    {
+        var bytes = new byte[text.Length * 2];
+        for (var i = 0; i < text.Length; i++)
+        {
+            if (IsBigEndian(encoding)) BinaryPrimitives.WriteUInt16BigEndian(bytes.AsSpan(2 * i), text[i]);
+            else BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(2 * i), text[i]);
+        }
+        return bytes;
+    }
+
+    private static bool IsBigEndian(Encoding encoding) => encoding.Preamble[0] == 0xFE;
 
     /// <summary>What a line of the text ends with; for a text with several, CRLF before LF before CR.</summary>
     public static string LineEnd(string text) => text.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : text.Contains('\n') || !text.Contains('\r') ? "\n" : "\r";

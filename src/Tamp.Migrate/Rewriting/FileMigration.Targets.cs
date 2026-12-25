@@ -317,7 +317,7 @@ internal sealed partial class FileMigration
         {
             var bodies = AddedBodies(target).OrderBy(b => b.At).ToList();
             var moved = bodies.FirstOrDefault(b => bodies.Any(later => later.At > b.At && later.Kind < b.Kind && !Exclusive(b.Call, later.Call)));
-            if (moved.Call is not null && IsNukes(moved.Call, rule, "Executes")) Resolve(moved.Call, rule, rewritten: false);
+            if (moved.Call is not null && IsNukesByName(moved.Call, rule, "Executes")) Resolve(moved.Call, rule, rewritten: false);
         }
     }
 

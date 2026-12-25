@@ -142,7 +142,12 @@ internal sealed class ProjectUsings(MigrationMapping mapping, MigrationOptions o
     private static XDocument? Load(string text, out string? problem)
     {
         problem = null;
-        try { return XDocument.Parse(text, LoadOptions.PreserveWhitespace | LoadOptions.SetLineInfo); }
+        try
+        {
+            var document = XDocument.Parse(text, LoadOptions.PreserveWhitespace | LoadOptions.SetLineInfo);
+            ProjectText.WithoutNamespace(document);
+            return document;
+        }
         catch (XmlException ex) // the build doesn't load either: MSBuild says so
         {
             problem = $"line {ex.LineNumber}";

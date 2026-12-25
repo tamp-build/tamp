@@ -62,7 +62,8 @@
 #               inactive_code {}                 an #if branch that isn't compiled and has a name the mapping knows
 #             any kind may add `build_names: [Identifier, ...]`: the rule applies only in a build whose files write
 #             one of these identifiers somewhere. For a rule that goes by a common member name (`x.Tags`), which
-#             can't see the receiver's type: it stays out of builds that never name the type the member belongs to.
+#             sees the receiver's type only if the build or .NET declares it: it stays out of builds that never name
+#             the type the member belongs to.
 #   rewrite   (omit for none):
 #               keep                             valid Tamp as written
 #               rename   {to}                    swap the matched name
@@ -644,6 +645,15 @@ rules:
     match: { kind: base_type, names: [NukeBuild] }
     rewrite: { kind: rename, to: TampBuild }
     verify: [Tamp.TampBuild]
+  - id: boilerplate.build-type
+    category: boilerplate
+    tier: auto
+    nuke: "where T : NukeBuild / typeof(NukeBuild) / Nuke.Common.NukeBuild"
+    tamp: "where T : TampBuild / typeof(TampBuild) / Tamp.TampBuild"
+    match: { kind: type, names: [NukeBuild], namespace: Nuke.Common }
+    rewrite: { kind: rename, to: TampBuild }
+    note: "The class named as a type anywhere but in a base list, which boilerplate.base-class has."
+    verify: [Tamp.TampBuild]
   - id: boilerplate.entrypoint-default
     category: boilerplate
     tier: auto
@@ -788,7 +798,7 @@ rules:
     tamp: "foreach (var x in items) ..."
     match: { kind: invocation, names: [ForEach, ForEachLazy], namespace: Nuke.Common.Utilities.Collections }
     marker: "ForEach and ForEachLazy on a sequence are NUKE's extensions, and Tamp has neither. Write a foreach loop, or .ToList().ForEach(...). ForEachLazy ran its action while the result was enumerated: Select(x => { ...; return x; })."
-    note: "Only in a file that imports the namespace. List<T> has a ForEach of its own: a receiver that is plainly a List is not marked."
+    note: "Only in a file that imports the namespace. List<T> has a ForEach of its own: a receiver that is plainly a List is not marked, and neither is a ForEach that the build or .NET declares."
 
   # ---- injection ----
   - id: injection.parameter
@@ -852,7 +862,7 @@ rules:
     tamp: "Environment.GetEnvironmentVariable(\"GITHUB_REPOSITORY_OWNER\")"
     match: { kind: member_access, names: [RepositoryOwner, EventPath, RefType, RunAttempt, ServerUrl, StepSummaryFile, JobId, GitHubEvent, PullRequestNumber, PullRequestAction], build_names: [GitHubActions] }
     marker: "Tamp's GitHubActionsHost doesn't have this member. Read the environment variable: RepositoryOwner is GITHUB_REPOSITORY_OWNER, EventPath GITHUB_EVENT_PATH, RefType GITHUB_REF_TYPE, RunAttempt GITHUB_RUN_ATTEMPT, ServerUrl GITHUB_SERVER_URL, StepSummaryFile GITHUB_STEP_SUMMARY (or AppendStepSummary). GitHubEvent, PullRequestNumber and PullRequestAction come from the JSON file at GITHUB_EVENT_PATH; JobId from the GitHub API. If this is not NUKE's GitHubActions, delete the marker."
-    note: "Matched by member name, in a build that names GitHubActions anywhere."
+    note: "Matched by member name, in a build that names GitHubActions anywhere. A member that the build or .NET declares is left alone."
     verify: [Tamp.GitHubActionsHost, Tamp.GitHubActionsHost.AppendStepSummary]
   - id: injection.nuget-package
     category: injection
@@ -922,7 +932,7 @@ rules:
     tamp: "GitRepository.Root / .Branch / .Commit / .RemoteUrl / .IsDetachedHead (nothing else)"
     match: { kind: member_access, names: [Tags, Head, HttpsUrl, SshUrl, Identifier, Endpoint, Protocol, LocalDirectory, RemoteName, RemoteBranch], build_names: [GitRepository] }
     marker: "Tamp's GitRepository has Root, Branch, Commit, RemoteUrl and IsDetachedHead, and this member is not one of them. NUKE's LocalDirectory is Root; Endpoint, Identifier, Protocol, HttpsUrl and SshUrl are parts of RemoteUrl; Head, Tags, RemoteName and RemoteBranch need a git call ([FromPath(\"git\")] Tool). If this is not a GitRepository, delete the marker."
-    note: "Matched by member name: the rewriter has no types, so in a build that names GitRepository anywhere, another type's `.Tags` or `.Protocol` gets the marker too. A marker that is not needed costs a deleted comment; a miss is a compile error nothing points at."
+    note: "Matched by member name, in a build that names GitRepository anywhere. A member that the build or .NET declares is left alone; the `.Tags` or `.Protocol` of a type from a package gets the marker too. A marker that is not needed costs a deleted comment; a miss is a compile error nothing points at."
     verify: [Tamp.GitRepository.Root, Tamp.GitRepository.Branch, Tamp.GitRepository.Commit, Tamp.GitRepository.RemoteUrl, Tamp.GitRepository.IsDetachedHead]
   - id: injection.git-repository-branch-tests
     category: injection

@@ -27,6 +27,7 @@ public sealed partial class MigratorTests
     public static TheoryData<string, string, string> AutoCases => new()
     {
         { "boilerplate.base-class", "", "" },
+        { "boilerplate.build-type", "    bool Is(object o) => o is NukeBuild && o.GetType() != typeof(Nuke.Common.NukeBuild);\n", "    bool Is(object o) => o is TampBuild && o.GetType() != typeof(Tamp.TampBuild);\n" },
         {
             "boilerplate.entrypoint-default",
             "    public static int Main() => Execute<Build>(x => x.Compile);\n    Target Compile => _ => _\n        .Executes(() => { });\n",

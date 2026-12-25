@@ -433,6 +433,9 @@ public sealed class TargetGraphTests : IDisposable
     [InlineData("new", "Pack>Yes", "abstract class Root : NukeBuild { protected Target Pack => _ => _.DependsOn(Yes); } abstract class Shared : Root { MOD Target Pack => _ => _; } class Build : Shared { }")]
     [InlineData("new public static", "Pack>Yes", "abstract class Shared : NukeBuild { public Target Pack => _ => _.DependsOn(Yes); } class Build : Shared { MOD Target Pack => _ => _; }")]
     [InlineData("new", "Pack>Yes", "abstract class Shared : NukeBuild { public Target Pack => _ => _.DependsOn(Yes); } class Build : Shared { MOD string Pack => \"\"; }")]
+    [InlineData("private", "Own", "abstract class Shared<T> : NukeBuild { MOD Target Base => _ => _; } class Build : Shared<Build> { MOD Target Own => _ => _; }")]
+    [InlineData("protected", "Base,Own", "abstract class Shared<T> : NukeBuild where T : NukeBuild { MOD Target Base => _ => _; } class Build : Shared<Build> { MOD Target Own => _ => _; }")]
+    [InlineData("", "Own,Pack", "interface IMine<T> : INukeBuild { MOD Target Pack => _ => _; } class Build : NukeBuild, IMine<string> { MOD Target Own => _ => _; }")]
     public void The_Targets_Are_The_Properties_Nuke_Lists(string modifiers, string listed, string source)
     {
         var graph = Extract("using Nuke.Common;\nclass Program { static int Main() => NukeBuild.Execute<Build>(); }\n" + source.Replace("MOD", modifiers, StringComparison.Ordinal));
@@ -456,6 +459,8 @@ public sealed class TargetGraphTests : IDisposable
     [InlineData("interface IMine { } namespace Ci { class Build : NukeBuild, IMine { Target A => _ => _; } }", "a package could have one in Ci")]
     [InlineData("interface IMine { } namespace Ci { using Acme; class Build : NukeBuild, IMine { Target A => _ => _; } }", "in a namespace used there")]
     [InlineData("interface IMine { } class Outer { class Build : NukeBuild, IMine { Target A => _ => _; } }", "nested in another type")]
+    [InlineData("interface IMine<T> { } namespace Ci { class Build : NukeBuild, IMine<int> { Target A => _ => _; } }", "a package could have one in Ci")]
+    [InlineData("interface IMine<T> { Target M => _ => _; } class Build : NukeBuild, IMine<int>, IMine<string> { Target A => _ => _; }", "IMine<int> and IMine<string>")]
     [InlineData("namespace Legacy { class NukeBuild { } } class Build : NukeBuild { Target A => _ => _; }", "was taken for NUKE's")]
     [InlineData("delegate object Target(object o); class Build : NukeBuild { Target A => _ => _; }", "whether that is a target was not determined")]
     public void A_Base_That_Could_Be_Another_Type_Is_A_Gap(string source, string named)
@@ -473,6 +478,11 @@ public sealed class TargetGraphTests : IDisposable
     [InlineData("namespace Ci { using Parts; class Build : NukeBuild, IMine { Target A => _ => _; } } namespace Parts { interface IMine { Target M => _ => _; } }")]
     [InlineData("namespace Parts { interface IMine { Target M => _ => _; } } class Build : NukeBuild, Parts.IMine { Target A => _ => _; }")]
     [InlineData("static class Parts { public interface IMine { Target M => _ => _; } } class Build : Nuke.Common.NukeBuild, global::Parts.IMine { Target A => _ => _; }")]
+    // #300: a generic one is as much in the source as any other.
+    [InlineData("abstract class BuildBase<T> : NukeBuild where T : NukeBuild { protected Target M => _ => _; } class Build : BuildBase<Build> { Target A => _ => _; }")]
+    [InlineData("namespace Parts { abstract class BuildBase<T> : Nuke.Common.NukeBuild { protected Target M => _ => _; } } class Build : Parts.BuildBase<int> { Target A => _ => _; }")]
+    [InlineData("interface IMine<T> { Target M => _ => _; } class Build : NukeBuild, IMine<string> { Target A => _ => _; }")]
+    [InlineData("abstract class Root<T> : NukeBuild { public Target M => _ => _; } abstract class Shared<T> : Root<T> { } class Build : Shared<Build> { Target A => _ => _; }")]
     public void A_Base_Found_In_The_Source_Is_Part_Of_The_Build(string source)
     {
         var graph = Extract("using Nuke.Common;\n" + source);
@@ -939,9 +949,21 @@ public sealed class TargetGraphTests : IDisposable
         Assert.Empty(Directory.EnumerateFiles(_root, "*.tmp"));
     }
 
-    /// <summary>A failure halfway through the rewrite: which files are already Tamp's, and which one stopped it.</summary>
+    /// <summary>A failure halfway through the rewrite, that could not be seen before it: which files are already Tamp's, and which one stopped it.</summary>
     [Fact]
     public void A_Rewrite_That_Fails_Halfway_Names_What_It_Had_Changed()
+    {
+        // The second needs a directory where the first makes a file.
+        var result = new MigrationResult([], [new GeneratedFile("new", "1", Created: true), new GeneratedFile("new/other", "2", Created: true)], new MigrationReport { MappingVersion = "1", Files = [], ChangedFiles = [], Sites = [] });
+        var written = new List<string>();
+        Assert.Contains("new/other could not be written", Program.Rewrite(_root, "build", result, written), StringComparison.Ordinal);
+        Assert.Contains("already been changed: new.", Program.Rewritten(written), StringComparison.Ordinal);
+        Assert.Equal("1", File.ReadAllText(Path.Combine(_root, "new")));
+    }
+
+    /// <summary>One that could: every file that is in the way is named, and none is changed.</summary>
+    [Fact]
+    public void Files_That_Cannot_Be_Written_Are_Named_Before_Any_Is_Changed()
     {
         Write(TwoTargets);
         var build = Path.Combine(_root, "build");
@@ -950,6 +972,9 @@ public sealed class TargetGraphTests : IDisposable
         File.WriteAllText(second, "using Nuke.Common;\nabstract class Extra : NukeBuild { }\n");
         FileStream held = new(second, FileMode.Open, FileAccess.Read, FileShare.Read);
         File.SetAttributes(second, FileAttributes.ReadOnly);
+        File.WriteAllText(Path.Combine(_root, "build.sh"), "#!/bin/sh\n"); // so that Tamp's bootstrap is made
+        File.WriteAllText(Path.Combine(_root, ".config"), "a file, where the directory of dotnet-tools.json goes");
+        var before = File.ReadAllText(Path.Combine(build, "Build.cs"));
         var (exit, said) = (0, "");
         try { said = Said(() => exit = Program.Run(["nuke", "--root", _root, "--allow-dirty"], new NoCompile())); }
         finally
@@ -959,10 +984,8 @@ public sealed class TargetGraphTests : IDisposable
         }
 
         Assert.Equal(MigrateExitCodes.Report, exit);
-        Assert.Contains("build/Extra.cs could not be written", said, StringComparison.Ordinal);
-        Assert.Contains("already been changed: build/Build.cs", said, StringComparison.Ordinal);
-        Assert.Contains("No report was written", said, StringComparison.Ordinal);
-        Assert.Contains("TampBuild", File.ReadAllText(Path.Combine(build, "Build.cs")), StringComparison.Ordinal);
+        Assert.Contains("can't be written: build/Extra.cs (it is read-only), .config/dotnet-tools.json (its directory can't take a file). No file of the build was changed. No report was written", said, StringComparison.Ordinal);
+        Assert.Equal(before, File.ReadAllText(Path.Combine(build, "Build.cs")));
         Assert.False(File.Exists(Path.Combine(_root, "tamp-migration.json")));
     }
 

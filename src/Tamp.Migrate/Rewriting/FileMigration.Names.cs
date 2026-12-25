@@ -86,6 +86,7 @@ internal sealed partial class FileMigration
         if (start.Parent is not MemberAccessExpressionSyntax access || access.Expression != start) return;
         if (start == first && !_aliasTargets.ContainsKey(name) && name != "Nuke") return;
         if (!IsNukesName(Namespace(InOneLine(start.Ancestors().OfType<MemberAccessExpressionSyntax>().TakeWhile(m => m.Expression.Span.Start == start.Span.Start).Last())))) return;
+        if (start.AncestorsAndSelf().OfType<ExpressionSyntax>().TakeWhile(e => e.Span.Start == start.Span.Start).Any(_toolClassesInFull.Contains)) return; // ToolCall's
         if (start == first && Model.LookupSymbols(first.SpanStart, name: name).Any(s => s is not (INamespaceSymbol or IAliasSymbol))) return;
 
         var components = _mapping.Components;
@@ -104,9 +105,28 @@ internal sealed partial class FileMigration
                 if (_mapping.Rules.FirstOrDefault(r => r.Handler == "usings") is { } usings) Site(part, usings, Outcome.Applied, null);
                 return;
             }
-            if (part.Parent is MemberAccessExpressionSyntax next && next.Expression == part) continue;
-            NoCounterpart(part);
-            return;
+            if (part.Parent is not MemberAccessExpressionSyntax next || next.Expression != part)
+            {
+                NoCounterpart(part);
+                return;
+            }
+            if ($"{ns}.{type}" != NukeBuildClass) continue;
+            // `Nuke.Common.NukeBuild.RootDirectory`: what `NukeBuild.RootDirectory` becomes.
+            var member = next.Name.Identifier.Text;
+            if (Rules("identifier").FirstOrDefault(r => r.InInterface.ContainsKey(member)) is { } known)
+            {
+                WriteOut(next, member, known.InInterface[member]);
+                Site(next, known, Outcome.Applied, null);
+                return;
+            }
+            // `Nuke.Common.NukeBuild.Execute<T>(..)`: the class is written as Tamp's, and ExecuteCalls speaks for the call.
+            if (member == "Execute" && next.Parent is InvocationExpressionSyntax run && run.Expression == next && _mapping.Namespaces.ContainsKey(ns))
+            {
+                var tamp = part.Expression is NameSyntax qualifier ? InTampNamespace(qualifier) : (start == first ? "" : "global::") + _mapping.Namespaces[ns];
+                Edit(part, n => SyntaxFactory.ParseExpression($"{tamp}.{nameof(TampBuild)}").WithTriviaFrom(n));
+                if (_mapping.Rules.FirstOrDefault(r => r.Handler == "usings") is { } usings) Site(part, usings, Outcome.Applied, null);
+                return;
+            }
         }
     }
 
@@ -129,6 +149,35 @@ internal sealed partial class FileMigration
     private void NoCounterpart(ExpressionSyntax name)
     {
         if (_mapping.Rules.FirstOrDefault(r => r.Handler == "usings") is not { } rule) return;
-        Mark(name, rule.Id, Outcome.Unmapped, $"`{InOneLine(name)}` is NUKE's, named in full, and has no Tamp counterpart that the mapping knows: replace the reference.");
+        Mark(name, rule.Id, Outcome.Unmapped, $"`{InOneLine(name)}` is NUKE's, named in full"
+            + (InsteadOf(Namespace(InOneLine(name)).Split('.')) is { } instead ? $": {instead}" : ", and has no Tamp counterpart that the mapping knows: replace the reference."));
+    }
+
+    // What the mapping has for a name in full that nothing converts; null when it has nothing.
+    private string? InsteadOf(string[] name)
+    {
+        var major = _options.PackageMajor;
+        for (var n = name.Length; n > 1; n--)
+        {
+            var (ns, type) = (string.Join(".", name[..(n - 1)]), name[n - 1]);
+            var member = n < name.Length ? name[n] : null;
+            if (_mapping.Tools.FirstOrDefault(t => t.NukeNamespace == ns) is { } family)
+            {
+                var instead = $"{family.PackageFor(major)}, `using {family.NamespaceFor(major)};`";
+                if (type == family.NukeClass && member is not null && family.Verbs.TryGetValue(member, out var verb))
+                    return $"in Tamp it is {family.Facade}.{verb.To} ({instead}). Port this call and its settings by hand."
+                        + (family.Tier == Tier.Auto ? $" With `using {ns};` in the file instead of the name in full, this tool converts the calls it has a mapping for." : "");
+                if (type.EndsWith("Settings", StringComparison.Ordinal) && family.Verbs.TryGetValue(type[..^"Settings".Length], out var made))
+                    return $"it is the settings of {family.NukeClass}.{type[..^"Settings".Length]}, which is {family.Facade}.{made.To} in Tamp ({instead}), and Tamp's settings have other setters: set them in the {family.Facade}.{made.To} call.";
+                return $"no row of the mapping has it. Write what it was for with {family.Facade} ({instead}), or a [FromPath] Tool.";
+            }
+            if (_mapping.Gaps.FirstOrDefault(g => g.NukeClasses.Contains(type)) is { } gap) return gap.Text;
+            if ($"{ns}.{type}" == NukeBuildClass)
+                return member is null ? "in Tamp it is TampBuild."
+                    : _mapping.Rules.FirstOrDefault(r => r.MatchKind is "build_member" or "identifier" && r.Marker is not null && r.Names.Contains(member))?.Marker;
+            if (_mapping.NukeNames.TryGetValue(ns, out var names) && names.CiHost == type) return Rules("attribute").FirstOrDefault(r => r.Names.Contains("CI"))?.Marker;
+            if (_mapping.IsNukeNamespace(ns) && _mapping.NukeNameHints.TryGetValue(type, out var hint)) return $"Tamp has no counterpart. {hint}.";
+        }
+        return null;
     }
 }

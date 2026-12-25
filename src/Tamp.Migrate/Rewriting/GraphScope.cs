@@ -91,6 +91,10 @@ internal sealed class GraphScope
         foreach (var root in roots) ReadDirectives(root);
         foreach (var root in roots) ReadSyntaxErrors(root);
         foreach (var type in InBuild) ReadType(type);
+        // The declaration is read once, and NUKE sees one interface per type argument, each with targets of the same names.
+        foreach (var twice in InBuild.SelectMany(Bases).Where(b => Local(b) is { IsGenericType: true, TypeKind: TypeKind.Interface })
+                     .GroupBy(Local, SymbolEqualityComparer.Default).Where(g => g.Select(b => b.ToString()).Distinct(StringComparer.Ordinal).Count() > 1))
+            _gaps.Add($"The build implements {string.Join(" and ", twice.Select(b => b.ToString()).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal))}, and which of their targets NUKE runs was not determined.");
         var leaves = BuildClasses.Where(c => !BuildClasses.Any(other => Derives(other, c))).Select(c => c.Name).Order(StringComparer.Ordinal).ToList();
         if (Executed is null)
             _gaps.Add($"Which build class NUKE ran, and so its default target, was not determined: {WhyNotOne()}."
@@ -243,11 +247,20 @@ internal sealed class GraphScope
 
     private IEnumerable<TypeSyntax> Bases(INamedTypeSymbol type) => _types[type].SelectMany(t => t.BaseList?.Types.Select(b => b.Type) ?? []);
 
+    // The declaration, for a generic type too: BuildBase<T> for `BuildBase<Build>`.
     private INamedTypeSymbol? Found(TypeSyntax type) =>
-        _compilation.GetSemanticModel(type.SyntaxTree).GetSymbolInfo(type).Symbol is INamedTypeSymbol found && _types.ContainsKey(found) ? found : null;
+        _compilation.GetSemanticModel(type.SyntaxTree).GetSymbolInfo(type).Symbol is INamedTypeSymbol { OriginalDefinition: var found } && _types.ContainsKey(found) ? found : null;
 
-    // The type of the source that C# finds for a base-list entry, or null. Not for a generic or an aliased name.
-    private INamedTypeSymbol? Local(TypeSyntax type) => Name(type) is { } name && !_aliases.Contains(name.Split('.')[0]) ? Found(type) : null;
+    // The type of the source that C# finds for a base-list entry, or null. Not for an aliased name.
+    private INamedTypeSymbol? Local(TypeSyntax type) => FirstName(type) is { } name && !_aliases.Contains(name) ? Found(type) : null;
+
+    private static string? FirstName(TypeSyntax type) => type switch
+    {
+        SimpleNameSyntax simple => simple.Identifier.ValueText,
+        QualifiedNameSyntax q => FirstName(q.Left),
+        AliasQualifiedNameSyntax { Alias.Identifier.ValueText: "global" } a => a.Name.Identifier.ValueText,
+        _ => null,
+    };
 
     private bool IsNukes(TypeSyntax type, string name) =>
         Found(type) is null && (Name(type) == "Nuke.Common." + name || (type is IdentifierNameSyntax && Name(type) == name && !_aliases.Contains(name)));
@@ -267,7 +280,7 @@ internal sealed class GraphScope
     {
         if (NukeComponents.Contains(found.Name) || found.Name.StartsWith("IHaz", StringComparison.Ordinal)) return "NUKE has a component of that name";
         if (_names[found.Name] > 1) return "the source has more than one type of that name";
-        if (written is not IdentifierNameSyntax) return null;
+        if (written is not SimpleNameSyntax) return null;
         // The scopes C# looks in, from the inside out. Any scope before the one it was found in could have it from a package.
         switch (declaration.Parent)
         {
