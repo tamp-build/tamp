@@ -16,7 +16,7 @@ This wiki is the developer-facing reference. The [main README](https://github.co
 ## Modules
 
 - **[Module Catalog](Module-Catalog)** — every published `Tamp.*` package with its live version, checked nightly against nuget.org, plus the version-pin convention. It includes the typed contract packages (`Tamp.Sarif`, `Tamp.Sbom`) and the `Tamp.Security.Pipeline` one-import meta-package.
-  - **.NET toolchain**: [Tamp.NetCli.V8 / V9 / V10 / V11](Tamp-NetCli), Tamp.DotNetCoverage.V18, Tamp.Coverlet.V6, Tamp.ReportGenerator.V5, Tamp.EFCore.V8/V9/V10, Tamp.GitVersion.V6.
+  - **.NET toolchain**: [Tamp.NetCli.V8 / V9 / V10 / V11](Tamp-NetCli), [Tamp.DotNetCoverage.V18](Tamp-DotNetCoverage), Tamp.Coverlet.V6, Tamp.ReportGenerator.V5, Tamp.EFCore.V8/V9/V10, Tamp.GitVersion.V6.
   - **Containers / cluster ops**: [Tamp.Docker.V27](Tamp-Docker) (incl. compose + buildx), Tamp.Helm.V3, Tamp.Kubectl, Tamp.Sccache, Tamp.AdjacentContainer (+ `.Local`, `.Provisioning`), Tamp.Testcontainers.V4.
   - **JS toolchain**: [Tamp.Yarn.V4](Tamp-Yarn), Tamp.Npm.V10, [Tamp.Pnpm.V12](Tamp-Pnpm), [Tamp.Turbo.V2](Tamp-Turbo), [Tamp.Vite.V5](Tamp-Vite), [Tamp.GraphQLCodegen.V5](Tamp-GraphQLCodegen), [Tamp.Playwright.V1](Tamp-Playwright), Tamp.Eslint.V9.
   - **Rust + Microsoft Store ship chain**: Tamp.Cargo → Tamp.Tauri.V2 → Tamp.Msix → Tamp.MicrosoftStoreCli.

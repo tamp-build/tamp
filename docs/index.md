@@ -20,12 +20,12 @@ Needs the **.NET 10 SDK or newer**. (As of Tamp 1.21.0 first-party assemblies ta
 Tamp **1.20.1**.)
 
 ```bash
-dotnet tool install -g Tamp.Cli         # then: tamp ci
+dotnet tool install -g Tamp.Cli         # then: tamp Test
 # or
-dotnet tool install -g dotnet-tamp      # then: dotnet tamp ci
+dotnet tool install -g dotnet-tamp      # then: dotnet tamp Test
 
-cd your-repo && tamp init               # scaffold build/Build.cs
-dotnet tool restore && tamp Test
+cd your-repo && tamp init               # scaffold build/Build.cs (or: dotnet tamp init)
+dotnet tool restore && tamp Test        # (or: dotnet tamp Test)
 ```
 
 → **[5-minute Getting Started ↗](https://github.com/tamp-build/tamp/wiki/Getting-Started)**
@@ -86,7 +86,7 @@ Every load-bearing design choice is recorded as an ADR. Read these before propos
 
 ## Releases
 
-`Tamp.Core 1.21.1` is live, the `Tamp.*` NuGet prefix is reserved to the project, and 89 first-party packages are shipping. See the [changelog ↗](https://github.com/tamp-build/tamp/blob/main/CHANGELOG.md) and the [main README ↗](https://github.com/tamp-build/tamp#readme) for the current package matrix.
+`Tamp.Core` is live on [nuget.org ↗](https://www.nuget.org/packages/Tamp.Core), the `Tamp.*` NuGet prefix is reserved to the project, and 91 first-party packages are shipping. See the [changelog ↗](https://github.com/tamp-build/tamp/blob/main/CHANGELOG.md) and the [main README ↗](https://github.com/tamp-build/tamp#readme) for the current package matrix.
 
 Tamp is actively maintained and in daily production use across several private client projects. Current focus: **evidence integrity** — security-pipeline staging and the attestation evidence contract ([ADR 0023](adr/0023-attestation-evidence-contract)).
 

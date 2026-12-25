@@ -82,10 +82,22 @@ The first three are code the migration left broken without saying so at the site
 
 **Three of the ten "flagged at a declaration".** `--verify` ties seven of the ten to a marker: the four `using Microsoft.Build.*` directives go to the `boilerplate.build-project` marker, which the migrator now writes into `_build.csproj` as an XML comment so it is there to point at; `GitRepository.Tags`, `RootDirectory / Configuration` and the `Secret` used as a `string` go to the markers on the members they start from. The other three it reports as unflagged: `MSBuildLocator`, `ProjectCollection` and `ForEach`. The table above put them under "the csproj marker" and "the kept `using Nuke.Common.Utilities.Collections`", and a person reading the file would agree. But nothing in the source says which namespace a name that cannot be found used to come from, and the same inference would hide a real mapping gap (a NUKE extension method whose namespace was mapped and dropped looks exactly the same). `--verify` does not guess, so these stay on the list until the marker rules cover them or a person resolves them. `ProjectOptions` above is the same case. (`ForEach` has a rule since [#235](https://github.com/tamp-build/tamp/issues/235), which leaves 51 unflagged, 6 of them outside `Build.CI.GitHubActions.cs`.)
 
+**After [#229](https://github.com/tamp-build/tamp/issues/229) and [#311](https://github.com/tamp-build/tamp/issues/311)**, which mark a NUKE name with no mapping where it is used, the same commit gives:
+
+| | Before | After |
+|---|---|---|
+| Sites: applied / assisted / manual / unmapped | 74 / 27 / 46 / 17 | 74 / 27 / 48 / 35 |
+| Compiler errors | 116 | 116 |
+| Errors under a marker | 59 | 85 |
+| At a flagged declaration | 6 | 9 |
+| **Unflagged** | **51** | **22** |
+
+("Before" is the last version without it; it differs from the table above by what other changes did since.) The four errors listed above are all accounted for: `NuGetPack`, `ChocolateyPush` and `OutputType.Std` have a marker at the line, and `ProjectOptions`, like `MSBuildLocator` and `ProjectCollection`, goes to the build project's marker, because the file imports `Microsoft.Build.*` and that package came with NUKE's. The 22 that are left are all in `Build.CI.GitHubActions.cs`. 17 are the uses of the build's own `[CustomGitHubActions]` and the properties they set. Five are in the class itself, which is marked now because it derives from NUKE's `GitHubActionsAttribute`: the call of the base constructor, the inherited `PublishArtifacts`, and the build's own step classes where NUKE's base type is gone. A marker accounts for the names it lists and for nothing that follows from them.
+
 Two more things the tool's count makes visible:
 
 - **A plain `dotnet build` of the migrated build shows 65 errors, not 118.** The compiler stops at declaration errors and never binds the method bodies. `--verify` counts every stage; the hand count did too, because it called Roslyn directly.
-- **The 45 in `Build.CI.GitHubActions.cs` are unflagged at the site.** The file has three markers, all on its `Nuke.*` usings. `boilerplate.ci-generation` matches NUKE's own `[GitHubActions]`, not this build's `[CustomGitHubActions]` subclass, so the sentence above about a marker on that usage describes the intent, not what the tool emits. The report still says to delete the file.
+- **The 45 in `Build.CI.GitHubActions.cs` were unflagged at the site** (22 are now, see above). The file had three markers, all on its `Nuke.*` usings. `boilerplate.ci-generation` matches NUKE's own `[GitHubActions]`, not this build's `[CustomGitHubActions]` subclass, so the sentence above about a marker on that usage describes the intent, not what the tool emits. The report still says to delete the file.
 
 ## What the run changed
 
@@ -106,7 +118,7 @@ The run found real gaps. Each fix below has tests (`tests/Tamp.Migrate.Tests`).
 
 ## Verdict
 
-The tool is good enough for a **preview**. On a real, non-trivial build it applied 74 mappings. By the hand count, everything it couldn't convert was flagged either at the site or at the declaration the site depends on; `--verify`, which is stricter about what a marker covers, finds seven errors outside the CI-generation file that nothing flags (listed above). What's left is the long tail ADR 0021 assigns to the agent path: unconverted tool calls, unmapped NUKE APIs, CI generation. Before the tool loses the preview label:
+The tool is good enough for a **preview**. On a real, non-trivial build it applied 74 mappings. By the hand count, everything it couldn't convert was flagged either at the site or at the declaration the site depends on; `--verify`, which is stricter about what a marker covers, found seven errors outside the CI-generation file that nothing flagged (listed above; all seven are flagged since #229). What's left is the long tail ADR 0021 assigns to the agent path: unconverted tool calls, unmapped NUKE APIs, CI generation. Before the tool loses the preview label:
 - The `compile_diagnostics` / `migration_status` MCP tools and the agent playbook (delivery step 5), so that tail has a loop.
 - A second dogfood build that uses `Nuke.Components`.
 

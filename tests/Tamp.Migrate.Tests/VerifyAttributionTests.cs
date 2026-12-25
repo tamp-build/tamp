@@ -517,6 +517,106 @@ public sealed class VerifyAttributionTests
         Assert.Equal(marker, errors[1].FlaggedBy);
     }
 
+    [Theory]
+    [InlineData("using Microsoft.Build.Evaluation;", "ProjectCollection", true)]
+    [InlineData("using Microsoft.Build.Evaluation;", "SomethingElse", false)] // not a type NUKE is known to have brought in
+    [InlineData("using System;", "ProjectCollection", false)] // nothing says that it is MSBuild's
+    public void A_Type_Of_A_Package_Nuke_Brought_In_Is_Flagged_By_The_Build_Projects_Marker(string directive, string type, bool flagged)
+    {
+        var source = Lines(directive, "class Build", "{", $"    object X() => new {type}();", "}");
+        var error = Assert.Single(Attribute(source, new SourceFile("build/_build.csproj", Project), Error(source, type, "CS0246")));
+        Assert.Equal(flagged ? new FlaggedBy(FlaggedVia.BuildProject, "boilerplate.build-project", "build/_build.csproj", 3) : null, error.FlaggedBy);
+        Assert.Null(Assert.Single(Attribute(source, Error(source, type, "CS0246"))).FlaggedBy); // no such marker in the project
+    }
+
+    [Fact]
+    public void A_Marker_On_A_Class_Has_The_Nuke_Names_In_Its_Attributes_And_Its_Attribute_Base()
+    {
+        var source = Lines(
+            "// TAMP-MIGRATE(boilerplate.unmapped-name): GitHubActionsImage.UbuntuLatest: text.",
+            "[Mine(GitHubActionsImage.UbuntuLatest, Other.Value)]",
+            "class Build { }",
+            "// TAMP-MIGRATE(boilerplate.ci-generation): text.",
+            "class MineAttribute : GitHubActionsAttribute { Gone X; }");
+
+        var errors = Attribute(source, Error(source, "GitHubActionsImage", "CS0103", occurrence: 2), Error(source, "Other", "CS0103"),
+            Error(source, "GitHubActionsAttribute", "CS0246"), Error(source, "Gone", "CS0246"));
+
+        Assert.Equal("boilerplate.unmapped-name", errors[0].FlaggedBy?.RuleId);
+        Assert.Null(errors[1].FlaggedBy);
+        Assert.Equal("boilerplate.ci-generation", errors[2].FlaggedBy?.RuleId);
+        Assert.Null(errors[3].FlaggedBy);
+    }
+
+    /// <summary>
+    /// A marker that says which names it is for has those names where they stand. Many are ordinary words, and a field that
+    /// is called <c>Paths</c> or has <c>[Required]</c> on it is no less the build's own: what goes wrong with it is unflagged.
+    /// </summary>
+    [Theory]
+    [InlineData("boilerplate.unmapped-name): [Required]: text.", "[Parameter] [Required] readonly AbsolutePath Out;", "Out.ZipTo(1);", "ZipTo")]
+    [InlineData("boilerplate.unmapped-name): [Required]: text.", "[Required] [Solution] readonly Solution Solution;", "Solution.SaveAs(1);", "SaveAs")]
+    [InlineData("boilerplate.unmapped-name): [Required]: text.", "[Parameter] [Required] readonly string Name;", "Name.Capitalize();", "Capitalize")]
+    [InlineData("boilerplate.unmapped-name): EnvironmentInfo.GetVariable: text.", "AbsolutePath Output => RootDirectory / EnvironmentInfo.GetVariable(1);", "Output.ZipTo(1);", "ZipTo")]
+    [InlineData("boilerplate.unmapped-name): EnvironmentInfo.WorkingDirectory: text.", "readonly AbsolutePath Paths = EnvironmentInfo.WorkingDirectory;", "Paths.TarGZipTo(1);", "TarGZipTo")]
+    [InlineData("boilerplate.unmapped-name): EnvironmentInfo.IsWin: text.", "static AbsolutePath Arguments => EnvironmentInfo.IsWin ? A : B;", "Arguments.TarGZipTo(1);", "TarGZipTo")]
+    [InlineData("boilerplate.unmapped-name): Output: text.", "List<Output> Output;", "Output.ZipTo(1);", "ZipTo")]
+    [InlineData("boilerplate.build-members): text.", "AbsolutePath Help => IsFailing ? A : B;", "Help.ZipTo(1);", "ZipTo")]
+    public void A_Marker_About_Names_Flags_No_Declaration(string marker, string member, string use, string failing)
+    {
+        var source = Lines("class Build", "{", "    // TAMP-MIGRATE(" + marker, "    " + member, "    void Run() { " + use + " }", "}");
+        Assert.Null(Attribute(source, Error(source, failing, "CS1061"))[0].FlaggedBy);
+    }
+
+    [Theory]
+    // The name it is for, whatever else in the member has a name of the list: `Combine`, `Count` and `All` are in it.
+    [InlineData("boilerplate.unmapped-name): EnvironmentInfo.IsWin: text.", "string P => EnvironmentInfo.IsWin ? A.B : System.IO.Path.Combine(Gone);", "EnvironmentInfo")]
+    [InlineData("boilerplate.unmapped-name): EnvironmentInfo.IsWin: text.", "bool P => EnvironmentInfo.IsWin && Gone.Count() == 1;", "EnvironmentInfo")]
+    [InlineData("boilerplate.unmapped-name): EnvironmentInfo.Variables, EnvironmentInfo.IsWin: text.", "bool Q() => EnvironmentInfo.Variables.All(x => Gone) && EnvironmentInfo.IsWin;", "EnvironmentInfo")]
+    [InlineData("boilerplate.unmapped-name): LogLevel.Normal: text.", "bool L => LogLevel.Normal == Gone;", "Normal")] // Tamp has a LogLevel too
+    [InlineData("boilerplate.unmapped-name): Verbosity, ProcessException: text.", "void M() { try { } catch (ProcessException e) { Gone(); } }", "ProcessException")]
+    [InlineData("boilerplate.unmapped-tool): SignTool: text.", "object S => SignTool(s => Gone);", "SignTool")]
+    [InlineData("boilerplate.build-members): text.", "bool F => this.IsFailing || Gone;", "IsFailing")]
+    [InlineData("boilerplate.unmapped-name): [Required]: text.", "[Required] [Gone] string R;", "Required")]
+    public void A_Marker_About_Names_Has_Them_Where_They_Stand_And_Nothing_Beside(string marker, string member, string name)
+    {
+        var source = Lines("class Build", "{", "    // TAMP-MIGRATE(" + marker, "    " + member, "}");
+        var occurrence = marker.Split(name).Length; // past the one, or two, in the marker
+
+        var errors = Attribute(source, Error(source, name, "CS0103", occurrence), Error(source, "Gone", "CS0103"));
+
+        Assert.NotNull(errors[0].FlaggedBy);
+        Assert.Null(errors[1].FlaggedBy);
+    }
+
+    [Fact]
+    public void An_Enum_Value_In_An_Attribute_Of_A_Marked_Class_Is_Flagged()
+    {
+        var source = Lines("// TAMP-MIGRATE(boilerplate.unmapped-name): LogLevel.Normal: text.", "[Mine(LogLevel.Normal)]", "class Build { object X => LogLevel.Gone; }");
+        var errors = Attribute(source, Error(source, "Normal", "CS0117", occurrence: 2), Error(source, "Gone", "CS0117"));
+        Assert.NotNull(errors[0].FlaggedBy);
+        Assert.Null(errors[1].FlaggedBy); // in the class, not on it
+    }
+
+    /// <summary>
+    /// A file outside the build directory was left as it was for NUKE, and has no marker in it. The one in the project
+    /// accounts for what NUKE's names give there; not for an error that would be unflagged in a file that was migrated.
+    /// </summary>
+    [Fact]
+    public void A_Name_Of_Nukes_In_A_File_Outside_The_Build_Is_Flagged_By_The_Projects_Marker()
+    {
+        var source = Lines("using Nuke.Common;", "using Serilog;", "class Shared : NukeBuild", "{", "    AbsolutePath P => Mine(EnvironmentInfo.IsWin);", "    void M() => P.ZipTo(1);", "}");
+        var project = new SourceFile("build/_build.csproj", "<Project>\n  <!-- TAMP-MIGRATE(boilerplate.outside-file): `build/Build.cs` (through a link; line 1) is outside. -->\n</Project>\n");
+
+        CompilerError[] errors = [Error(source, "Nuke", "CS0246"), Error(source, "NukeBuild", "CS0246"), Error(source, "AbsolutePath", "CS0246"), Error(source, "EnvironmentInfo", "CS0103"),
+            Error(source, "Mine", "CS0103"), Error(source, "ZipTo", "CS1061"), Error(source, "Serilog", "CS0246")];
+        var flagged = Attribute(source, project, errors).Select(e => e.FlaggedBy).ToList();
+
+        Assert.All(flagged[..4], f => Assert.Equal(new FlaggedBy(FlaggedVia.BuildProject, "boilerplate.outside-file", "build/_build.csproj", 2), f));
+        Assert.All(flagged[4..], Assert.Null);
+        // A marker for another file says nothing about this one.
+        Assert.All(Attribute(source, project with { Text = project.Text.Replace("Build.cs", "Other.cs", StringComparison.Ordinal) }, errors), e => Assert.Null(e.FlaggedBy));
+    }
+
     [Fact]
     public void Without_The_Projects_Marker_An_Unresolved_Using_Is_Unflagged()
     {

@@ -15,18 +15,21 @@ internal enum UsingsFrom
     /// <summary>The build project.</summary>
     Project,
 
-    /// <summary>A <c>Directory.Build</c> file in the build's own directory.</summary>
+    /// <summary>A <c>Directory.Build</c> or imported file in the build's own directory.</summary>
     Own,
 
     /// <summary>A <c>Directory.Build.props</c> above it, which other projects can take in too. Read before the project.</summary>
     SharedProps,
 
-    /// <summary>The same, <c>Directory.Build.targets</c>. Read after the project.</summary>
+    /// <summary>The same, <c>Directory.Build.targets</c> or a file the project itself imports. Read after the project's first items.</summary>
     SharedTargets,
 }
 
-/// <summary>A file the build project's <c>&lt;Using&gt;</c> items are in.</summary>
-internal sealed record UsingsFile(string Path, string Text, UsingsFrom From);
+/// <summary>A file the build project's <c>&lt;Using&gt;</c> items are in. <paramref name="Linked"/>: a link leads out of the build directory to it.</summary>
+internal sealed record UsingsFile(string Path, string Text, UsingsFrom From, bool Linked = false);
+
+/// <summary>A file, or an import in one, that could not be read. <paramref name="Malformed"/>: it isn't XML.</summary>
+internal sealed record UnreadFile(string Path, string Why, bool Malformed);
 
 /// <summary>What changes about one item. <paramref name="Include"/> is null when it goes; <paramref name="Sibling"/> is a second item's.</summary>
 internal sealed record UsingEdit(XElement Item, string? Include, string? Sibling, IReadOnlyList<string> Markers);
@@ -42,8 +45,11 @@ internal sealed record UsingEdit(XElement Item, string? Include, string? Sibling
 /// <param name="options">The package major the wrappers are referenced at.</param>
 /// <param name="build">The build: the tool families with a call the rewrite left, and the names it declares.</param>
 /// <param name="bodies">The namespace of the component bodies, when some file names one.</param>
-internal sealed class ProjectUsings(MigrationMapping mapping, MigrationOptions options, BuildIndex build, string? bodies)
+/// <param name="serilog">The build has Serilog from NUKE's package alone, so its namespaces go with it.</param>
+internal sealed class ProjectUsings(MigrationMapping mapping, MigrationOptions options, BuildIndex build, string? bodies, bool serilog = false)
 {
+    private const string Serilog = "Serilog";
+
     // The unconditional and conditional items there are after the migration: a duplicate is one under the same conditions.
     private readonly HashSet<(string Name, string Condition)> _present = [];
 
@@ -51,9 +57,10 @@ internal sealed class ProjectUsings(MigrationMapping mapping, MigrationOptions o
 
     /// <summary>
     /// The build project(s) and the Directory.Build files MSBuild takes in for them: the nearest one, and the next one up
-    /// for as long as the file imports it.
+    /// for as long as the file imports it. Then what any of those imports by a path that can be read off it. One that
+    /// leads out of the build directory through a link (<paramref name="linkedOut"/>) is not the build's to change.
     /// </summary>
-    public static List<UsingsFile> Files(string buildDirectory, IEnumerable<string>? repositoryFiles, Func<string, string?>? readFile)
+    public static List<UsingsFile> Files(string buildDirectory, IEnumerable<string>? repositoryFiles, Func<string, string?>? readFile, List<UnreadFile>? unread = null, Func<string, bool>? linkedOut = null)
     {
         if (readFile is null) return [];
         var directory = buildDirectory.Trim('/');
@@ -64,9 +71,36 @@ internal sealed class ProjectUsings(MigrationMapping mapping, MigrationOptions o
             .Select(f => new UsingsFile(f.Path, f.Text!, UsingsFrom.Project)).ToList();
         foreach (var (name, shared) in new[] { ("Directory.Build.props", UsingsFrom.SharedProps), ("Directory.Build.targets", UsingsFrom.SharedTargets) })
         {
-            files.AddRange(PropsFile.Imported(directory, name, readFile).Select(f => new UsingsFile(f.Path, f.Text, f.Own ? UsingsFrom.Own : shared)));
+            files.AddRange(PropsFile.Imported(directory, name, readFile, linkedOut).Select(f => new UsingsFile(f.Path, f.Text, f.Own ? UsingsFrom.Own : shared, f.Linked)));
+        }
+        for (var i = 0; i < files.Count; i++) // it grows: an imported file has imports too
+        {
+            var file = files[i];
+            if (Load(file.Text, out var malformed)?.Root is not { } root)
+            {
+                unread?.Add(new UnreadFile(file.Path, $"it isn't valid XML ({malformed})", Malformed: true));
+                continue;
+            }
+            foreach (var import in root.Descendants().Where(e => e.Name.LocalName == "Import" && e.Attribute("Sdk") is null))
+            {
+                var written = import.Attribute("Project")?.Value.Trim() ?? "";
+                if (written.Length == 0 || ByName(written)) continue;
+                if (Resolved(written, Parent(file.Path), directory) is not { } path)
+                {
+                    unread?.Add(new UnreadFile(file.Path, $"it imports `{written}`, a path the migration can't follow", Malformed: false));
+                    continue;
+                }
+                if (files.Exists(f => f.Path.Equals(path, StringComparison.OrdinalIgnoreCase)) || readFile(path) is not { } text) continue;
+                var inBuild = directory.Length == 0 || path.StartsWith(directory + "/", StringComparison.OrdinalIgnoreCase);
+                var linked = inBuild && linkedOut?.Invoke(path) == true;
+                files.Add(new UsingsFile(path, text, inBuild && !linked ? UsingsFrom.Own : file.From == UsingsFrom.SharedProps ? UsingsFrom.SharedProps : UsingsFrom.SharedTargets, linked));
+            }
         }
         return files;
+
+        // The files found above, and the SDK's.
+        static bool ByName(string written) => new[] { "Directory.Build.props", "Directory.Build.targets", "Directory.Packages.props", "$(MSBuildExtensionsPath", "$(MSBuildToolsPath", "$(MSBuildSDKsPath", "$(VSToolsPath" }
+            .Any(n => written.Contains(n, StringComparison.OrdinalIgnoreCase));
 
         static string Parent(string path) => path[..Math.Max(0, path.LastIndexOf('/'))];
     }
@@ -79,10 +113,41 @@ internal sealed class ProjectUsings(MigrationMapping mapping, MigrationOptions o
             .SelectMany(e => Names(e).Where(n => f.From == UsingsFrom.Project || !removed.Contains(n)).Select(n => new GlobalUsing(n, IsStatic(e), Metadata(e, "Alias"))))).ToList();
     }
 
-    public static XDocument? Load(string text)
+    // The repository-relative path of an import; null when a property or a wildcard is in it, or it leaves the repository.
+    private static string? Resolved(string written, string importing, string buildDirectory)
     {
+        var path = written.Replace('\\', '/').Replace("$(MSBuildThisFileDirectory)", "", StringComparison.OrdinalIgnoreCase).TrimStart('/');
+        var from = importing;
+        const string project = "$(MSBuildProjectDirectory)";
+        if (path.StartsWith(project, StringComparison.OrdinalIgnoreCase)) (path, from) = (path[project.Length..], buildDirectory);
+        else if (path.Length > 0 && written[0] is '/' or '\\') return null;
+        if (path.IndexOfAny(['$', '@', '%', '*', '?', ':', ';']) >= 0) return null;
+        var parts = new List<string>();
+        foreach (var part in $"{from}/{path}".Split('/', StringSplitOptions.RemoveEmptyEntries).Where(p => p != "."))
+        {
+            if (part != "..") parts.Add(part);
+            else if (parts.Count == 0) return null;
+            else parts.RemoveAt(parts.Count - 1);
+        }
+        return string.Join("/", parts);
+    }
+
+    /// <summary>One of the files has a reference to a Serilog package of the build's own.</summary>
+    public static bool ReferencesSerilog(IEnumerable<UsingsFile> files) => files.Select(f => Load(f.Text)?.Root).OfType<XElement>()
+        .SelectMany(r => r.Descendants()).Any(e => e.Name.LocalName is "PackageReference" or "GlobalPackageReference"
+            && (e.Attribute("Include")?.Value ?? "").Split(';').Any(p => p.Trim() is var id && (id.Equals(Serilog, StringComparison.OrdinalIgnoreCase) || id.StartsWith(Serilog + ".", StringComparison.OrdinalIgnoreCase))));
+
+    public static XDocument? Load(string text) => Load(text, out _);
+
+    private static XDocument? Load(string text, out string? problem)
+    {
+        problem = null;
         try { return XDocument.Parse(text, LoadOptions.PreserveWhitespace | LoadOptions.SetLineInfo); }
-        catch (XmlException) { return null; } // the build doesn't load either: MSBuild says so
+        catch (XmlException ex) // the build doesn't load either: MSBuild says so
+        {
+            problem = $"line {ex.LineNumber}";
+            return null;
+        }
     }
 
     // ---------------------------------------------------------------- what changes
@@ -170,8 +235,8 @@ internal sealed class ProjectUsings(MigrationMapping mapping, MigrationOptions o
     public Inherited? FromShared(XElement project, IReadOnlyList<UsingsFile> shared, HashSet<string> packages)
     {
         var removed = Removed(project).ToHashSet(StringComparer.Ordinal);
-        var result = new Inherited([], [], [], []);
-        var sources = new List<string>();
+        var result = new Inherited([], [], [], [], [], []);
+        var sources = result.Sources;
         foreach (var file in shared)
         {
             if (Load(file.Text)?.Root is not { } root) continue;
@@ -190,6 +255,7 @@ internal sealed class ProjectUsings(MigrationMapping mapping, MigrationOptions o
                         found = true;
                         var list = file.From == UsingsFrom.SharedTargets ? result.RemovedLate : result.Removed;
                         if (!list.Contains(n)) list.Add(n);
+                        if (file.From == UsingsFrom.SharedTargets && !result.LateFrom.Contains(file.Path)) result.LateFrom.Add(file.Path);
                     }
                     foreach (var to in Tamp(n, IsStatic(e), alias, packages, result.Markers).ToList())
                     {
@@ -200,11 +266,11 @@ internal sealed class ProjectUsings(MigrationMapping mapping, MigrationOptions o
                     }
                 }
             }
-            if (found) sources.Add(file.Path);
+            if (found) sources.Add(file);
         }
         if (sources.Count == 0) return null;
         var taken = result.Removed.Concat(result.RemovedLate).Distinct(StringComparer.Ordinal).Select(n => $"`{n}`").ToList();
-        result.Markers.Insert(0, $"{string.Join(" and ", sources.Select(s => $"`{s}`"))} {SharedNote} "
+        result.Markers.Insert(0, $"{string.Join(" and ", sources.Select(s => $"`{s.Path}`"))} {SharedNote} "
             + (taken.Count > 0 ? $"It imports {string.Join(", ", taken)} for every file; this project removes them for itself below, and adds what replaces them. " : "What it imports has a Tamp counterpart, which is added below. ")
             + "If no other project needs NUKE's, delete the items there and what removes them here.");
         return result;
@@ -214,17 +280,21 @@ internal sealed class ProjectUsings(MigrationMapping mapping, MigrationOptions o
     public const string SharedNote = "is outside the build directory, so other projects can use it too, and it was not changed.";
 
     /// <summary>See <see cref="FromShared"/>.</summary>
-    internal sealed record Inherited(List<string> Removed, List<string> RemovedLate, List<(string Name, string? Alias, string Condition)> Included, List<string> Markers);
+    internal sealed record Inherited(List<string> Removed, List<string> RemovedLate, List<(string Name, string? Alias, string Condition)> Included, List<string> Markers, List<string> LateFrom, List<UsingsFile> Sources);
 
     // ---------------------------------------------------------------- names
 
     // NUKE's own: a namespace it has, or for `using static` a class in one.
     private bool IsNukes(string name, bool isStatic)
     {
-        if (!isStatic) return mapping.IsNukeNamespace(name);
+        if (!isStatic) return IsNamespace(name);
         var dot = name.LastIndexOf('.');
-        return dot > 0 && mapping.IsNukeNamespace(name[..dot]) && !build.DeclaredTypes.Contains(name[(dot + 1)..]);
+        return dot > 0 && IsNamespace(name[..dot]) && !build.DeclaredTypes.Contains(name[(dot + 1)..]);
     }
+
+    private bool IsNamespace(string name) => mapping.IsNukeNamespace(name) || IsSerilog(name);
+
+    private bool IsSerilog(string name) => serilog && (name == Serilog || name.StartsWith(Serilog + ".", StringComparison.Ordinal));
 
     // NUKE's, and gone with NUKE: the build doesn't declare it as well.
     private bool Goes(string name, bool isStatic) => IsNukes(name, isStatic) && !build.DeclaredNamespaces.Contains(name);
@@ -244,13 +314,21 @@ internal sealed class ProjectUsings(MigrationMapping mapping, MigrationOptions o
             return [family.NamespaceFor(major)];
         }
 
+        // What they gave by their bare names is written out, or marked, where it is used.
+        if (isStatic && name == "Nuke.Common.NukeBuild") return ["Tamp"];
+        if (IsSerilog(name))
+        {
+            markers.Add($"`{name}` was imported for every file of the build here. Serilog came with NUKE's package and doesn't come with Tamp's, so the item is gone; the calls to Log are marked where they are. To keep Serilog, reference its package here and put the item back.");
+            return [];
+        }
+
         var components = mapping.Rules.FirstOrDefault(r => r.Handler == "components-namespace")?.Namespace;
         if (!isStatic && name == components)
         {
             packages.Add(mapping.Components.Package);
             return bodies is null || alias is not null ? [mapping.Components.Namespace] : [mapping.Components.Namespace, bodies];
         }
-        if (!isStatic && mapping.Namespaces.TryGetValue(name, out var tamp)) return [tamp];
+        if (!isStatic && mapping.Namespaces.TryGetValue(name, out var tamp)) return alias == tamp ? [] : [tamp]; // `using Tamp = Tamp;`: the name is the namespace's without it
 
         if (Goes(name, isStatic))
             markers.Add($"`{name}` was imported for every file of the build here{(alias is null ? "" : $" as {alias}")}, and has no Tamp mapping, so it is gone. Replace what the build uses from it.");

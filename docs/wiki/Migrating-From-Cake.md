@@ -8,7 +8,7 @@ Cake (Cake.Tool / `dotnet cake build.cake`) and Tamp solve the same problem with
 - **Target authoring.** "Run X, then Y, then Z" via declarative dependencies. Cake's `Task("Build").IsDependentOn("Clean")` ↔ Tamp's `Target Build => _ => _.DependsOn(nameof(Clean))`.
 - **Multiple targets per build.** Both projects let you invoke specific targets and run the full pipeline by default.
 - **Argument injection.** Cake's `Argument("configuration", "Release")` ↔ Tamp's `[Parameter] string Configuration = "Release"`.
-- **Global tool installation flow.** `dotnet tool install -g Cake.Tool && dotnet cake build.cake` ↔ `dotnet tool install -g dotnet-tamp && dotnet tamp ci`.
+- **Global tool installation flow.** `dotnet tool install -g Cake.Tool && dotnet cake build.cake` ↔ `dotnet tool install -g dotnet-tamp && dotnet tamp Ci`.
 
 ## What's different
 

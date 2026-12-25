@@ -17,17 +17,19 @@ dotnet tamp init                          # scaffold build/Build.cs
 dotnet tool restore && dotnet tamp Test   # restore the local tool, run the scaffolded Test target
 ```
 
-That's it. `tamp init` writes five files into the current directory:
+That's it. The rest of this page writes `tamp …` for short. With the `dotnet-tamp` package from above, type `dotnet tamp …`; the bare `tamp` command comes with the package `Tamp.Cli`.
+
+`tamp init` writes five files into the current directory:
 
 | Path | Purpose |
 |---|---|
 | `build/Build.cs` | Build script (shape varies by template) with Clean / Restore / Compile / Test / Default targets |
-| `build/Build.csproj` | Pins `Tamp.Core` and `Tamp.NetCli.V10` at the version of the CLI that scaffolded you; independent of your repo's `Directory.*` files (see [below](#the-build-project-stands-apart-from-your-repos-msbuild-settings)) |
+| `build/Build.csproj` | Pins `Tamp.Core` and `Tamp.NetCli.V10` at the newest stable version on nuget.org, never older than the CLI that scaffolded you ([details](#tamp-init-reference)); independent of your repo's `Directory.*` files (see [below](#the-build-project-stands-apart-from-your-repos-msbuild-settings)) |
 | `.config/dotnet-tools.json` | Registers `dotnet-tamp` as a local tool (only if absent — your existing manifest is preserved) |
 | `tamp.sh` | POSIX entry-point shim that restores the tool manifest (a few tenths of a second when there is nothing to do), then forwards to `dotnet tamp` |
 | `tamp.cmd` | Windows entry-point shim (same behavior as `tamp.sh`) |
 
-The scaffold is **embedded in the CLI binary**, so `tamp init` works offline. It refuses to overwrite an existing `build/Build.cs` unless `--force` is passed; re-running it on a tamped repo without `--force` is a clean no-op.
+The scaffold is **embedded in the CLI binary**, so `tamp init` works offline. It refuses to overwrite an existing `build/Build.cs` unless `--force` is passed; re-running it on a tamped repo without `--force` changes nothing and exits with code 73.
 
 ### Templates
 
@@ -109,9 +111,10 @@ The output ends with a build summary table:
 ```
 ─── Build Summary ───
   Target    Status   Duration
-  Compile   ✓ Done   1.4 s
-                     ─────
-  Total              1.4 s
+  Restore   ✓ Done     632 ms
+  Compile   ✓ Done     743 ms
+                       ─────
+  Total                1.4 s
 ```
 
 ## `tamp init` reference
@@ -124,7 +127,7 @@ tamp init --settings-style init           # wrapper settings as object initialis
 tamp init --solution path/to/Foo.slnx     # pick the solution; written into Build.cs
 tamp init --tamp-version 1.21.2           # pin this Tamp version; skips the NuGet lookup
 tamp init --dry-run                       # print would-write list; touch nothing
-tamp init --force                         # overwrite existing files
+tamp init --force                         # overwrite build/Build.cs and build/Build.csproj; the other files stay
 tamp init --list-templates                # list templates from registered sources
 tamp init --help                          # full help
 ```
@@ -142,7 +145,8 @@ DotNet.Build(new DotNetBuildSettings { Project = Solution.Path, Configuration = 
 
 Four more flags are **parsed but not yet implemented**, and `tamp init --help` labels them as such:
 `--template-source <pkg>` and `--offline` and `--with-ci <vendor>` (slated 0.3.0 of the scaffold
-surface), `--interactive` (0.4.0). Passing one is accepted and ignored rather than rejected.
+surface), `--interactive` (0.4.0). Passing one is an error: `tamp init`
+writes nothing and exits with code 80.
 
 Which solution the build uses:
 
@@ -153,7 +157,7 @@ Which solution the build uses:
 
 If you run `tamp init` in a subdirectory of a repository and the solution is further down, `Build.cs` gets the path from the repository root, because that is where a bare `[Solution]` starts to search.
 
-Versions in the generated `build/Build.csproj` are **pinned, never floating** — floating versions in build scripts have caused enough pain that we don't generate them. The pin is resolved at scaffold time: `tamp init` looks up the newest stable `Tamp.Core` on nuget.org and uses that, never anything older than the CLI doing the scaffolding. If NuGet can't be reached inside 5 seconds it falls back to the CLI's own version, so the on-ramp still works offline. `--tamp-version <x>` pins an explicit version and skips the lookup entirely; `TAMP_INIT_FEED_URL` points the lookup at a different v3 feed.
+Versions in the generated `build/Build.csproj` are **pinned, never floating** — floating versions in build scripts have caused enough pain that we don't generate them. The pin is resolved at scaffold time: `tamp init` looks up the newest stable `Tamp.Core` on nuget.org and uses that, never anything older than the CLI doing the scaffolding. If NuGet can't be reached inside 5 seconds it falls back to the CLI's own version, so the on-ramp still works offline. `--tamp-version <x>` pins an explicit version and skips the lookup entirely; `TAMP_INIT_FEED_URL` points the lookup at a mirror. Set it to the mirror's flat-container base URL, the one that corresponds to `https://api.nuget.org/v3-flatcontainer/`, not to its `index.json`. It is for this lookup only: restoring the packages uses your `nuget.config`.
 
 All three Tamp pins — `Tamp.Core`, `Tamp.NetCli.V10` and `dotnet-tamp` in the tool manifest — get the same version. To upgrade later, edit those references (there is no `tamp upgrade` yet).
 
@@ -193,7 +197,7 @@ An SDK-style C# project compiles every `.cs` file below its directory. If you ha
 
 ### Template availability
 
-All three embedded templates (`minimal`, `library`, `monorepo`) ship inside the CLI binary and need no network. NuGet-distributed templates (e.g. `Tamp.Templates.AspNet`) are resolved at scaffold time when you pass their name and the package is restorable. `--template-source <pkg>`, for pinning a specific template package, is parsed but not yet implemented.
+All three embedded templates (`minimal`, `library`, `monorepo`) ship inside the CLI binary and need no network. They are the only ones `tamp init` knows: templates from NuGet packages are not implemented yet, and any other name after `--template` ends with exit code 78.
 
 ## Bootstrapping a non-empty project
 
@@ -203,7 +207,7 @@ For repos with a layout the probe doesn't understand, `tamp init` still scaffold
 
 ## What if I'm not building a .NET project?
 
-Tamp's build script is .NET (that's the framework runtime), but **what it builds can be anything** — a pure-React app, a Python package, a Rust crate, a Helm chart, a polyrepo with one Yarn workspace and three Bicep modules. The `tamp init` minimal template happens to scaffold against a `.NET` solution because that's the common starter shape, but adopters with a different stack just remove the `[Solution]` field from `Build.cs` and use wrapper packages for whatever toolchain they have — `Tamp.Yarn.V4`, `Tamp.Bicep`, `Tamp.Docker.V27`, `Tamp.Playwright.V1`, anything from the [Module Catalog](Module-Catalog).
+Tamp's build script is .NET (that's the framework runtime), but **what it builds can be anything** — a pure-React app, a Python package, a Rust crate, a Helm chart, a polyrepo with one Yarn workspace and three Bicep modules. The `tamp init` minimal template happens to scaffold against a `.NET` solution because that's the common starter shape, but adopters with a different stack just remove the `[Solution]` field and the targets that use it from `Build.cs`, and use wrapper packages for whatever toolchain they have — `Tamp.Yarn.V4`, `Tamp.Bicep`, `Tamp.Docker.V27`, `Tamp.Playwright.V1`, anything from the [Module Catalog](Module-Catalog).
 
 For multi-repo products, declare the logical project name + area on your build class so telemetry rolls up across components:
 

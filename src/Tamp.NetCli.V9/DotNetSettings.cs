@@ -1,7 +1,7 @@
 namespace Tamp.NetCli.V9;
 
 /// <summary>
-/// Verbosity levels accepted by the .NET 10 SDK <c>--verbosity</c> flag.
+/// Verbosity levels accepted by the .NET 9 SDK <c>--verbosity</c> flag.
 /// </summary>
 public enum DotNetVerbosity
 {

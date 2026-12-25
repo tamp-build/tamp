@@ -43,9 +43,10 @@ So `ICompile` says *"there is a target called Compile, it depends on Restore, an
 `CompilePlan()` returns"*. `IDotNetCompile` says *"`CompilePlan()` is `dotnet build`"*. A build with a
 toolchain nobody has wrapped implements `CompilePlan()` itself and keeps the wiring for free.
 
-> **Pick the body package by the TFM your projects target, not by the SDK you have installed.**
-> `Tamp.Components.NetCli.V10` drives SDK 10, which cannot build `net11.0` projects at all. If your
-> projects target `net11.0`, you need `Tamp.Components.NetCli.V11`.
+> **Pick the body package that matches the SDK your build runs on.** The package does not select the SDK:
+> both run the `dotnet` on your `PATH`, and a `global.json` decides which installed SDK that is. `V10` and
+> `V11` say which SDK's command line the package is written for; today the two have the same bodies.
+> `net11.0` projects need SDK 11, whichever package you use.
 
 ---
 

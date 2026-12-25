@@ -8,7 +8,7 @@
 
   <PropertyGroup Label="Package">
     <PackageId>Tamp.NetCli.V9</PackageId>
-    <Description>Tamp wrapper for the .NET 9 SDK CLI (`dotnet build`, `test`, `pack`, `publish`, `restore`, ...). For long-term projects that adopted .NET 9 STS to surface early features and will roll forward to LTS before ship.</Description>
+    <Description>Tamp wrapper for the .NET 9 SDK CLI (`dotnet build`, `test`, `pack`, `publish`, `restore`, ...). Drives the .NET 9 CLI from a build script that runs on .NET 10 or .NET 11; the build script itself needs the .NET 10 SDK or newer.</Description>
     <IsPackable>true</IsPackable>
   </PropertyGroup>
 

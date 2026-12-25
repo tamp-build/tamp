@@ -42,11 +42,12 @@ internal sealed class PackageVersions
 
     /// <param name="buildDirectory">The build project's directory, relative to the repository root.</param>
     /// <param name="readFile">Reads a repository-relative file; null when it doesn't exist.</param>
-    public PackageVersions(string buildDirectory, Func<string, string?> readFile)
+    /// <param name="linkedOut">Whether a link leads a path of the build directory out of it.</param>
+    public PackageVersions(string buildDirectory, Func<string, string?> readFile, Func<string, bool>? linkedOut = null)
     {
-        _packages = PropsFile.Imported(buildDirectory, "Directory.Packages.props", readFile).ToList();
-        _build = PropsFile.Imported(buildDirectory, "Directory.Build.props", readFile)
-            .Concat(PropsFile.Imported(buildDirectory, "Directory.Build.targets", readFile)).ToList();
+        _packages = PropsFile.Imported(buildDirectory, "Directory.Packages.props", readFile, linkedOut).ToList();
+        _build = PropsFile.Imported(buildDirectory, "Directory.Build.props", readFile, linkedOut)
+            .Concat(PropsFile.Imported(buildDirectory, "Directory.Build.targets", readFile, linkedOut)).ToList();
         _home = _packages.Find(f => f.Own && Nukes(f.Root).Any(Always));
     }
 
@@ -153,13 +154,14 @@ internal sealed class PackageVersions
 /// <param name="Path">Repository-relative path.</param>
 /// <param name="Text">Its content.</param>
 /// <param name="Own">It is in the build's own directory; one above that can serve other projects.</param>
-internal sealed record PropsFile(string Path, string Text, bool Own)
+/// <param name="Linked">It is there by its path only, through a link; so it isn't the build's own.</param>
+internal sealed record PropsFile(string Path, string Text, bool Own, bool Linked = false)
 {
     /// <summary>Its root element; null when it isn't XML.</summary>
     public XElement? Root { get; } = ProjectUsings.Load(Text)?.Root;
 
     /// <summary>The nearest file of that name from the build directory up, and the next one up for as long as the file imports it.</summary>
-    public static IEnumerable<PropsFile> Imported(string buildDirectory, string name, Func<string, string?> readFile)
+    public static IEnumerable<PropsFile> Imported(string buildDirectory, string name, Func<string, string?> readFile, Func<string, bool>? linkedOut = null)
     {
         var directory = buildDirectory.Trim('/');
         if (directory == ".") directory = "";
@@ -168,7 +170,8 @@ internal sealed record PropsFile(string Path, string Text, bool Own)
             var path = at.Length == 0 ? name : $"{at}/{name}";
             if (readFile(path) is { } text)
             {
-                var file = new PropsFile(path, text, at == directory);
+                var linked = at == directory && linkedOut?.Invoke(path) == true;
+                var file = new PropsFile(path, text, at == directory && !linked, linked);
                 yield return file;
                 if (file.Root?.Descendants().Any(e => e.Name.LocalName == "Import"
                     && e.Attribute("Project")?.Value.Contains(name, StringComparison.OrdinalIgnoreCase) == true) != true) yield break;

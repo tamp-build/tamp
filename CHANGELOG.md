@@ -198,6 +198,33 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
 
   **If you have already migrated**, search the build for `new Target` in an interface: that is the one the compiler does not report.
 
+- **`tamp migrate nuke`: the default target is kept when a derived build class overrides it** ([#311](https://github.com/tamp-build/tamp/issues/311)). For `Execute<Build>(x => x.Pack)`, `.Default()` was put on the first `Pack` found, which could be the one of a base class that `Build` overrides or redeclares with `new`, or one of another class. When the target's body called a `Default()` of your own (`Settings.Default()`), it was not put anywhere. The result compiled, and then a run with no target said "No target specified" where NUKE ran `Pack`. It now goes on the declaration the build runs. If that has a form the rewrite can't add to (a block body, a getter), `Main` gets a marker. **If you have already migrated such a build**, run it once with no target.
+
+- **`tamp migrate nuke` no longer changes a file that a link leads out of the build directory to** ([#311](https://github.com/tamp-build/tamp/issues/311)). A `.cs` file behind a directory link or junction in `build/`, or one that is a symbolic link itself, was rewritten where it really is: in `src/common`, or outside the repository, where other projects can use it. So was a linked `Directory.Build.props` or `Directory.Packages.props`. Nothing said so. Such a file is now read and never written. The run names it on the console, and it is in the report and in a marker in the build project (`boilerplate.outside-file` for C#), with the lines that are still NUKE's. `Directory.Build` files and their like are handled as if they were above the build directory: the build project takes out what it inherits. A linked build project is reported and left alone, and so is a `.config/dotnet-tools.json` that is outside the repository. **If you have already migrated a build with such links**, look at `git status`, and at what the links lead to.
+
+- **`tamp migrate nuke` keeps the encoding of the files it changes** ([#311](https://github.com/tamp-build/tamp/issues/311)). A Latin-1 file lost every character outside ASCII with no warning, a UTF-16 file was written back as UTF-8, and a byte order mark could be removed. In the build project, only what the migration changes is written anew; the quotes and line breaks of the rest stay. **If you have already migrated a build that was not UTF-8**, look for `\uFFFD` in its files and restore those lines from git.
+
+- **`tamp migrate nuke` marks a NUKE name it has no mapping for where the name is used** ([#229](https://github.com/tamp-build/tamp/issues/229), [#311](https://github.com/tamp-build/tamp/issues/311)). Only the `using` got a marker, so the compiler error further down had none. On the NSwag build, 51 unflagged errors are now 22.
+
+  Now marked:
+
+  - A tool with no Tamp wrapper: `NuGetPack(...)`, `ChocolateyTasks.ChocolateyPush(...)`, `SignTool(...)`, and its settings types.
+  - The rest of NUKE's own classes, types and attributes: `StartProcess`, `HttpDownloadFile`, `EnvironmentInfo.IsWin`, `Assert.True`, `OutputType.Std`, `IProcess`, `[LatestNuGetVersion]` and so on. A name your build declares itself is not marked. Nor is one that the build's version of NUKE doesn't have, or that has another number of type parameters: `Options.Create(...)` in a NUKE 8 build, or `IOptions<T>`, is another library's.
+  - `GitHubActions.Instance` and the other CI host classes, and a class derived from `GitHubActionsAttribute`.
+  - `[NuGetPackage("id", "file.exe")]`: Tamp's attribute installs a .NET tool and has no file argument.
+  - Members of NUKE's build class such as `Verbosity`, `IsFailing` and `ExitCode`, and `TryGetValue` in an interface.
+  - A `<Using Include="Serilog" />` item, unless the project references Serilog itself.
+
+  Now converted:
+
+  - `using static Nuke.Common.NukeBuild;`, `Build.IsLocalBuild` read from another class, and `nameof(IsLocalBuild)` in an interface. An `IsLocalBuild` that your build class, or a class it derives from, declares is left alone. If one of those classes isn't in the build's files, the use is marked.
+  - `<Using>` items in a file that the build project, or a `Directory.Build` file, imports by name. A file outside the build directory is not changed, as with `Directory.Build` files. An import whose path can't be read off it (`$(MyDir)/x.props`) is reported.
+  - `DotNetBuild(s => s)`, an alias that is itself named `Tamp`, a file without usings that needs Tamp's names, and a comment before a `using` that was joined with the `#pragma` after it.
+
+  For `--verify`, one of these markers accounts for the names it lists, where they stand under it. Any other error in the same line, or at another use of the same field, stays unflagged.
+
+  An `#if DEBUG` branch is now the active one, because that is how a build project is compiled; it used to be the `#else`. The other branch is still not migrated, and is now listed in the report as well as in a warning. A project or `Directory.Build` file that isn't valid XML is named in a warning. Before, it was skipped without a word.
+
 - **`tamp migrate nuke` works in a repository that uses Central Package Management** ([#285](https://github.com/tamp-build/tamp/issues/285)). The migrated build project always had `Version=` on its Tamp references, so if the NUKE project took its versions from `Directory.Packages.props`, or used `VersionOverride`, the restore failed with NU1008. The Tamp references now get their version the way NUKE's had it. A build project that had opted out, or a repository without central versions, was not affected and gives the same result as before.
 
   A `Directory.Packages.props` above the build directory is never changed, because other projects can use it. The Tamp `<PackageVersion>` items go into the build project instead, and the comment there says that you can move them. NUKE's own entries stay in the shared file. They do no harm, and the run names them so that you can delete them. In a `Directory.Packages.props` in the build directory, Tamp's replace NUKE's.
@@ -413,6 +440,16 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
 - The README and the ROADMAP are current again: `Tamp.Core` 1.21.2, the ROADMAP's "open on this line" no longer lists four issues closed in December, and the README's diagnostics paragraph no longer says the ADR-0018 telemetry feeds the retired `tamp-beacon`.
 
 - **`tamp-beacon` is retired** ([ADR 0028](docs/adr/0028-retire-tamp-beacon.md)). The README, wiki, security-chain notes and four source comments no longer point at it. Nothing in Tamp ever depended on beacon at runtime: ADR-0018 telemetry is plain OpenTelemetry and goes to whatever OTLP endpoint `OTEL_EXPORTER_OTLP_ENDPOINT` names. Build status and build statistics are moving into `tamp-findings`.
+
+- **Documentation that contradicted the code is corrected** ([#241](https://github.com/tamp-build/tamp/issues/241), [#254](https://github.com/tamp-build/tamp/issues/254), [#262](https://github.com/tamp-build/tamp/issues/262)). If you followed the old text, check these:
+
+  - **README build script:** `Test` and `Pack` did not pass the configuration, so the build failed on CI and with `--configuration Release`. Add `.SetConfiguration(Configuration)` to both.
+  - **`TAMP_DT_ANALYSIS_TIMEOUT`, `TAMP_OPENGREP_RULES` and `TAMP_OPENGREP_BASELINE`** never had an effect. Remove them. For other OpenGrep rules, override `SecurityScanOpenGrep`.
+  - **`TAMP_INIT_FEED_URL`** needs the flat-container base URL of the mirror, not its `index.json`.
+  - **`dotnet clean`** without a configuration removes the `Debug` output only, not that of all configurations.
+  - **Cobertura files for Sonar** go in `sonar.cs.cobertura.reportsPaths`, not in `sonar.coverageReportPaths`.
+
+  New: a wiki page for `Tamp.DotNetCoverage.V18`, and how to [drive the .NET 8 or .NET 9 SDK](https://github.com/tamp-build/tamp/blob/main/docs/wiki/Tamp-NetCli.md#driving-the-net-8-or-net-9-sdk).
 
 ## [1.21.2] - 2026-12-22 - YamlDotNet 18.1.2 (GHSA-r5w3-c3gf-w53h)
 

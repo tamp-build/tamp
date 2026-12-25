@@ -1,8 +1,8 @@
 namespace Tamp.NetCli.V11;
 
 /// <summary>
-/// Settings for <c>dotnet clean</c> — removes <c>bin/</c> and <c>obj/</c> outputs
-/// for the specified configuration (or all configurations if none is set).
+/// Settings for <c>dotnet clean</c>, which removes the build output of one configuration,
+/// <c>Debug</c> if none is set.
 /// </summary>
 public sealed class DotNetCleanSettings : DotNetSettingsBase
 {

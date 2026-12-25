@@ -7,6 +7,17 @@ using Tamp.Migrate.Rewriting;
 
 namespace Tamp.Migrate.Verify;
 
+/// <summary>What a rule's marker is about.</summary>
+/// <param name="Names">The names the rule is about.</param>
+/// <param name="NamesOnly">
+/// The marker is for the names it was written for, where they stand, and for nothing else of the code under it. When the
+/// rule has no names of its own the marker's text starts with them: <c>EnvironmentInfo.IsWin, [Required]: ...</c>.
+/// </param>
+internal sealed record RuleScope(IReadOnlyCollection<string> Names, bool NamesOnly = false)
+{
+    public static readonly RuleScope None = new([]);
+}
+
 /// <summary>
 /// Ties each compiler error of a migrated build to the <c>TAMP-MIGRATE</c> marker that accounts for it, or
 /// to none. Pure: it reads the sources as they stand (the markers are the ones in the files now, so it works
@@ -35,8 +46,11 @@ namespace Tamp.Migrate.Verify;
 /// doesn't apply (<c>dir / Configuration</c>) counts for either operand; a conditional (<c>c ? A : B</c>)
 /// only when both of its values are flagged.</item>
 /// <item><b>At the build project.</b> It is on a <c>using</c> for a namespace that isn't NUKE's and no longer
-/// resolves, and the build project carries its marker: a package NUKE brought in transitively.</item>
+/// resolves, and the build project carries its marker: a package NUKE brought in transitively. Or it is a name of NUKE's
+/// that isn't found, in a file the project has a marker for because it is outside the build directory and was left alone.</item>
 /// </list>
+/// A marker about names (<see cref="RuleScope.NamesOnly"/>: <c>EnvironmentInfo.IsWin</c>, <c>[Required]</c>) claims those
+/// names where they stand under it and nothing else: not the rest of the statement, and no declaration.
 /// What it deliberately doesn't do: guess where a name that can't be found came from. A missing
 /// <c>ForEach</c> could belong to a kept, marked <c>using Nuke.Common.Utilities.Collections</c> or to a
 /// namespace the rewriter mapped and dropped; nothing in the source says which, so it stays unflagged.
@@ -50,11 +64,14 @@ internal sealed class ErrorAttributor
     // The code under one compiles as it stands, so no compiler error is ever its doing.
     private static readonly HashSet<string> AboutNoCode = new(StringComparer.Ordinal) { "injection.parameter-name", "injection.parameter-unbound", "target_dsl.executes-order", "target_dsl.produces-outside-root" };
 
-    private static readonly CSharpParseOptions ParseOptions = new(LanguageVersion.Latest);
-
     private readonly Dictionary<string, FileModel> _files = new(StringComparer.Ordinal);
     private readonly Dictionary<(string Type, string Member), FlaggedBy> _declarations = [];
     private readonly FlaggedBy? _project;
+    private readonly IReadOnlyCollection<string> _projectNames;
+
+    // The files a marker in the build project speaks for, which were left as they were for NUKE, and that rule's names.
+    private readonly Dictionary<string, FlaggedBy> _outside = new(StringComparer.Ordinal);
+    private readonly IReadOnlyCollection<string> _nukeNames;
 
     /// <param name="sources">The build's C# files as they are now; paths relative to the repository root.</param>
     /// <param name="project">The build project, for the marker in it; null when there is none.</param>
@@ -62,7 +79,7 @@ internal sealed class ErrorAttributor
     /// The names a rule is about, by rule id (<see cref="Verifier.RuleNames"/>): what it matches in
     /// <c>mapping.yaml</c> and what it rewrites that to. Empty for an id the mapping doesn't have.
     /// </param>
-    public ErrorAttributor(IEnumerable<SourceFile> sources, SourceFile? project, Func<string, IReadOnlyCollection<string>> ruleNames)
+    public ErrorAttributor(IEnumerable<SourceFile> sources, SourceFile? project, Func<string, RuleScope> ruleNames)
     {
         foreach (var source in sources)
         {
@@ -71,7 +88,18 @@ internal sealed class ErrorAttributor
             foreach (var (key, by) in model.Declarations) _declarations.TryAdd(key, by);
         }
         _project = project is null ? null : ProjectMarker(project);
+        _projectNames = _project is null ? [] : ruleNames(_project.RuleId).Names;
+        _nukeNames = ruleNames(NukeMigrator.OutsideRule).Names;
+        foreach (Match outside in OutsideFile.Matches(project?.Text ?? ""))
+        {
+            var line = project!.Text.AsSpan(0, outside.Index).Count('\n') + 1;
+            foreach (var path in _files.Keys.Where(p => BuildScaffolder.InComment(p) == outside.Groups["path"].Value))
+                _outside[path] = new FlaggedBy(FlaggedVia.BuildProject, NukeMigrator.OutsideRule, project.Path, line);
+        }
     }
+
+    private static readonly Regex OutsideFile = new(
+        NukeMigrator.MarkerPrefix + @"\(" + Regex.Escape(NukeMigrator.OutsideRule) + @"\): `(?<path>[^`]+)`", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(2));
 
     public IReadOnlyList<VerifiedError> Attribute(IEnumerable<CompilerError> errors) =>
         errors.Select(e => new VerifiedError(e.File, e.Line, e.Column, e.EndLine, e.EndColumn, e.Id, e.Message, FlaggedBy(e))).ToList();
@@ -89,8 +117,15 @@ internal sealed class ErrorAttributor
         var node = file.Root.FindNode(span, getInnermostNodeForTie: true);
 
         // 3. At the build project. (Tried before 2 only because a using directive has no expression to look at.)
-        if (node.FirstAncestorOrSelf<UsingDirectiveSyntax>() is { } directive)
-            return _project is not null && e.Id is "CS0246" or "CS0234" && !IsNuke(directive) ? _project : null;
+        var notFound = e.Id is "CS0246" or "CS0234" or "CS0103";
+        if (node.FirstAncestorOrSelf<UsingDirectiveSyntax>() is { } directive && _outside.TryGetValue(path, out var left) && notFound && IsNuke(directive)) return left;
+        if (notFound && _outside.TryGetValue(path, out left) && node is SimpleNameSyntax missing && _nukeNames.Contains(missing.Identifier.Text)) return left;
+        if (node.FirstAncestorOrSelf<UsingDirectiveSyntax>() is { } imported)
+            return _project is not null && e.Id is "CS0246" or "CS0234" && !IsNuke(imported) ? _project : null;
+        // A type of a package that came with NUKE's, where the file imports that package's namespace (the directive is an error too).
+        if (_project is not null && e.Id is "CS0246" or "CS0103" && node is IdentifierNameSyntax id && _projectNames.Contains(id.Identifier.Text)
+            && file.Root.DescendantNodes().OfType<UsingDirectiveSyntax>().Any(u => u.Name?.ToString().StartsWith("Microsoft.Build", StringComparison.Ordinal) == true))
+            return _project;
 
         // 2. At a declaration: the failing expression is a flagged member of the type it is written in.
         return Subject(node) is { } subject ? Declaration(subject, TypePath(node)) : null;
@@ -197,8 +232,8 @@ internal sealed class ErrorAttributor
     // `<!-- TAMP-MIGRATE(boilerplate.build-project): ... -->` in the build project.
     private static FlaggedBy? ProjectMarker(SourceFile project)
     {
-        var match = Marker.Match(project.Text);
-        if (!match.Success) return null;
+        var match = Marker.Matches(project.Text).FirstOrDefault(m => m.Groups["id"].Value != NukeMigrator.OutsideRule);
+        if (match is null) return null;
         var line = project.Text.AsSpan(0, match.Index).Count('\n') + 1;
         return new FlaggedBy(FlaggedVia.BuildProject, match.Groups["id"].Value, project.Path, line);
     }
@@ -216,9 +251,9 @@ internal sealed class ErrorAttributor
         public List<Region> Regions { get; } = [];
         public List<((string Type, string Member) Key, FlaggedBy By)> Declarations { get; } = [];
 
-        public static FileModel Create(SourceFile source, Func<string, IReadOnlyCollection<string>> ruleNames)
+        public static FileModel Create(SourceFile source, Func<string, RuleScope> ruleNames)
         {
-            var tree = CSharpSyntaxTree.ParseText(source.Text, ParseOptions, source.Path);
+            var tree = CSharpSyntaxTree.ParseText(source.Text, NukeMigrator.ParseOptions, source.Path);
             var model = new FileModel { Root = tree.GetRoot(), Text = tree.GetText() };
 
             foreach (var trivia in model.Root.DescendantTrivia())
@@ -237,9 +272,17 @@ internal sealed class ErrorAttributor
                 if (anchor is null) continue;
 
                 var line = model.Text.Lines.GetLineFromPosition(trivia.SpanStart).LineNumber + 1;
-                foreach (var id in matches.Select(m => m.Groups["id"].Value).Where(id => !AboutNoCode.Contains(id)))
+                foreach (var match in matches.Where(m => !AboutNoCode.Contains(m.Groups["id"].Value)))
                 {
-                    var names = ruleNames(id);
+                    var id = match.Groups["id"].Value;
+                    var scope = ruleNames(id);
+                    if (scope.NamesOnly)
+                    {
+                        var written = scope.Names.Count > 0 ? scope.Names : NamesIn(trivia.ToString()[(match.Index + match.Length)..]);
+                        foreach (var span in Named(anchor, written)) model.Regions.Add(new Region(span, [], id, line));
+                        continue;
+                    }
+                    var names = scope.Names;
                     var nested = Own(anchor).Where(n => Nested(anchor, n)).Select(n => n.Span).ToList();
                     foreach (var span in Claimed(anchor, names))
                         model.Regions.Add(new Region(span, nested, id, line));
@@ -279,6 +322,43 @@ internal sealed class ErrorAttributor
             ? node is BlockSyntax { Parent: AnonymousFunctionExpressionSyntax }
             : node is StatementSyntax;
 
+        // `: EnvironmentInfo.IsWin, [Required]: NUKE's, ...`: the names a marker starts with.
+        private static HashSet<string> NamesIn(string text)
+        {
+            var line = text.TrimStart(':', ' ').Split('\n')[0];
+            var end = line.IndexOf(": ", StringComparison.Ordinal);
+            return end < 0 ? [] : line[..end].Split(", ").ToHashSet(StringComparer.Ordinal);
+        }
+
+        // Where one of the names stands in a node's own code: `X`, `[X]`, or `X.Y` whole.
+        private static IEnumerable<TextSpan> Named(SyntaxNode anchor, IReadOnlyCollection<string> names)
+        {
+            var own = anchor is BaseTypeDeclarationSyntax ? anchor.DescendantNodes(n => n == anchor || n is not MemberDeclarationSyntax) : Own(anchor);
+            foreach (var name in own.OfType<SimpleNameSyntax>())
+            {
+                var text = name.Identifier.Text;
+                if (name.Parent is AttributeSyntax)
+                {
+                    if (names.Contains($"[{name}]")) yield return name.Span;
+                }
+                else if (name.Parent is MemberAccessExpressionSyntax access && access.Expression == name && names.Contains($"{text}.{access.Name.Identifier.Text}"))
+                {
+                    yield return access.Span;
+                }
+                else if (names.Contains(text) && name.Parent switch
+                {
+                    // After a dot it is a member of something else, but for the build class's own.
+                    MemberAccessExpressionSyntax of when of.Name == name => of.Expression is ThisExpressionSyntax or BaseExpressionSyntax or IdentifierNameSyntax { Identifier.Text: "NukeBuild" or "INukeBuild" or nameof(TampBuild) },
+                    QualifiedNameSyntax q => q.Left == name,
+                    MemberBindingExpressionSyntax or NameColonSyntax or NameEqualsSyntax => false,
+                    _ => true,
+                })
+                {
+                    yield return name.Parent is QualifiedNameSyntax whole ? whole.Span : name.Span;
+                }
+            }
+        }
+
         // What a marker on this node claims by containment (before the nested statements are taken out).
         private static IEnumerable<TextSpan> Claimed(SyntaxNode anchor, IReadOnlyCollection<string> names)
         {
@@ -287,7 +367,7 @@ internal sealed class ErrorAttributor
                 case BaseTypeDeclarationSyntax type:
                     return type.AttributeLists.SelectMany(l => l.Attributes)
                         .Where(a => names.Contains(Syntax.AttributeName(a))).Select(a => a.Span)
-                        .Concat((type.BaseList?.Types ?? default).Where(t => SimpleName(t.Type) is { } n && names.Contains(n)).Select(t => t.Span))
+                        .Concat((type.BaseList?.Types ?? default).Where(t => SimpleName(t.Type) is { } n && (names.Contains(n) || (n.EndsWith("Attribute", StringComparison.Ordinal) && names.Contains(n[..^"Attribute".Length])))).Select(t => t.Span))
                         // `where T : INukeBuild` left in place under a marker (a directive around it).
                         .Concat(Syntax.ConstraintClauses(type).SelectMany(c => c.Constraints).OfType<TypeConstraintSyntax>()
                             .Where(c => SimpleName(c.Type) is { } n && names.Contains(n)).Select(c => c.Span));

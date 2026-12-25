@@ -32,7 +32,8 @@ internal static class Program
     /// <param name="args">The command line.</param>
     /// <param name="compiler">What <c>--verify</c> compiles with.</param>
     /// <param name="evaluate">Asks MSBuild what a build project compiles: (repository root, build project). Null asks nothing.</param>
-    internal static int Run(string[] args, IBuildCompiler compiler, Func<string, string, ProjectEvaluation>? evaluate = null)
+    /// <param name="warned">Gets each warning that is printed.</param>
+    internal static int Run(string[] args, IBuildCompiler compiler, Func<string, string, ProjectEvaluation>? evaluate = null, Action<string>? warned = null)
     {
         if (args.Length == 0 || args[0] is "--help" or "-h")
         {
@@ -127,12 +128,13 @@ internal static class Program
         // Asked only when the source is a NUKE build, and before anything is rewritten.
         var result = new NukeMigrator(mapping, options)
         {
+            LinkedOut = path => LeadsOut(root, buildDir, path),
             Evaluate = evaluate is null ? null : () => Verifier.FindProject(buildRoot, out var none) is { } project ? evaluate(root, project) : new ProjectEvaluation { Problem = none },
         }
-            .Migrate(files, repositoryFiles, path => File.Exists(Path.Combine(root, path)) ? File.ReadAllText(Path.Combine(root, path)) : null);
+            .Migrate(files, repositoryFiles, path => File.Exists(Path.Combine(root, path)) ? TextFile.Read(Path.Combine(root, path)) : null);
 
         var written = new List<string>();
-        if (!dryRun && Rewrite(root, result, written) is { } failed)
+        if (!dryRun && Rewrite(root, buildDir, result, written) is { } failed)
         {
             Console.Error.WriteLine($"tamp-migrate: {failed}. {Rewritten(written)} No report was written.");
             return MigrateExitCodes.Report;
@@ -179,7 +181,10 @@ internal static class Program
 
         foreach (var notice in Notices(result.Report, dryRun)) Console.WriteLine($"tamp-migrate: {notice}");
         foreach (var warning in result.Warnings)
+        {
             Console.Error.WriteLine($"tamp-migrate: warning: {warning}");
+            warned?.Invoke(warning);
+        }
 
         var s = result.Report.Summary;
         Console.WriteLine(
@@ -193,17 +198,23 @@ internal static class Program
         report.OtherChangedFiles.Select(o => $"{(dryRun ? "would also change" : "also changed")} {o.File}: {o.Change}.");
 
     // Puts the migrated build on disk. `written` gets each file as it is done; the result says which one failed, if one did.
-    private static string? Rewrite(string root, MigrationResult result, List<string> written)
+    // The one place that writes, apart from the two reports (ReportWriter has the same check): whatever the migration made of
+    // a file, it isn't touched when its real path is somewhere else.
+    internal static string? Rewrite(string root, string buildDir, MigrationResult result, List<string> written)
     {
-        var steps = result.Files.Where(f => result.Report.ChangedFiles.Contains(f.Path)).Select(f => (f.Path, Do: (Action<string>)(target => File.WriteAllText(target, f.Text))))
+        var steps = result.Files.Where(f => result.Report.ChangedFiles.Contains(f.Path)).Select(f => (f.Path, Do: (Action<string>)(target => TextFile.Replace(target, f.Text))))
             .Concat(result.Deleted.Select(gone => (Path: gone, Do: (Action<string>)File.Delete)))
             .Concat(result.Generated.Select(g => (g.Path, Do: (Action<string>)(target =>
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-                File.WriteAllText(target, g.Text, g.Change is null ? Utf8 : EncodingOf(target));
+                if (File.Exists(target)) TextFile.Replace(target, g.Text);
+                else File.WriteAllText(target, g.Text, Utf8);
                 if (g.Executable && !OperatingSystem.IsWindows())
                     File.SetUnixFileMode(target, File.GetUnixFileMode(target) | UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute);
-            }))));
+            })))).ToList();
+        // Before the first one: a run that stops here has changed nothing.
+        if (steps.Find(s => LeadsOut(root, buildDir, s.Path)).Path is { } outside)
+            return $"{outside} is reached through a link and is not in {(IsInBuild(root, buildDir, outside) ? "the build directory" : "the repository")}, so nothing was written";
         foreach (var (path, step) in steps)
         {
             try { step(Path.Combine(root, path)); }
@@ -213,15 +224,16 @@ internal static class Program
         return null;
     }
 
-    private static readonly UTF8Encoding Utf8 = new(encoderShouldEmitUTF8Identifier: false);
+    /// <summary>
+    /// A link takes a file out of where its path says it is: out of the build directory, or for a file beside that (the
+    /// bootstrap) out of the repository. Such a file is read and never written.
+    /// </summary>
+    private static bool LeadsOut(string root, string buildDir, string path) =>
+        !PhysicalPath.IsIn(PhysicalPath.Of(IsInBuild(root, buildDir, path) ? Path.Combine(root, buildDir) : root), Path.Combine(root, path));
 
-    // What a file that isn't the build's own is written back in: its byte order mark is not the migration's to change.
-    private static Encoding EncodingOf(string path)
-    {
-        using var reader = new StreamReader(path, Utf8, detectEncodingFromByteOrderMarks: true);
-        reader.Peek();
-        return reader.CurrentEncoding;
-    }
+    private static bool IsInBuild(string root, string buildDir, string path) => BuildInputs.IsUnder(Path.GetFullPath(buildDir, root), Path.GetFullPath(path, root));
+
+    private static readonly UTF8Encoding Utf8 = new(encoderShouldEmitUTF8Identifier: false);
 
     private static string Rewritten(List<string> written) => written.Count == 0
         ? "No file of the build was changed."
@@ -286,7 +298,7 @@ internal static class Program
     private static List<SourceFile> SourceFiles(string root, string buildRoot) =>
         BuildInputs.Files(buildRoot).Where(f => Path.GetExtension(f).Equals(".cs", StringComparison.OrdinalIgnoreCase))
             .OrderBy(f => f, StringComparer.Ordinal)
-            .Select(f => new SourceFile(Relative(root, f), File.ReadAllText(f)))
+            .Select(f => new SourceFile(Relative(root, f), TextFile.Read(f)))
             .ToList();
 
     private static IEnumerable<string> Existing(string dir, SearchOption option = SearchOption.TopDirectoryOnly) =>
