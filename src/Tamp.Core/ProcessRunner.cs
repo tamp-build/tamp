@@ -71,6 +71,7 @@ public static class ProcessRunner
         process.Start();
         RunToExit(process, plan, output, cancellation);
         ThrowIfStoppedByCancellation(plan, cancellation, process.ExitCode);
+        ThrowIfNotDone(plan, process.ExitCode);
         return new CaptureResult(process.ExitCode, lines);
     }
 
@@ -210,6 +211,7 @@ public static class ProcessRunner
             new KeyValuePair<string, object?>(TampDiagnostics.Tags.OutcomeKey, outcome));
 
         ThrowIfStoppedByCancellation(plan, cancellation, process.ExitCode);
+        ThrowIfNotDone(plan, process.ExitCode);
         return process.ExitCode;
     }
 
@@ -270,6 +272,18 @@ public static class ProcessRunner
     {
         if (cancellation.IsCancellationRequested)
             throw new ProcessCancelledException(plan.Executable, exitCode, cancellation);
+    }
+
+    private static void ThrowIfNotDone(CommandPlan plan, int exitCode)
+    {
+        if (plan.IsSuccess(exitCode) && plan.ProblemAfterSuccess?.Invoke() is { } problem)
+            throw new NotDoneException(exitCode, problem);
+    }
+
+    /// <summary>The command ended with a success code, but <see cref="CommandPlan.ProblemAfterSuccess"/> found that it did not do its job.</summary>
+    internal sealed class NotDoneException(int exitCode, string problem) : InvalidOperationException(problem)
+    {
+        public int ExitCode { get; } = exitCode;
     }
 
     /// <summary>

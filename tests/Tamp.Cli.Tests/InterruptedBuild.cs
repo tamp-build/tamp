@@ -214,7 +214,7 @@ public sealed class InterruptedBuild : IDisposable
         /// <summary>Wait for the process and the end of its output; its exit code.</summary>
         public int WaitForEnd()
         {
-            Assert.True(_process.WaitForExit(Limit), $"It did not end: {Report}");
+            if (!_process.WaitForExit(Limit)) Assert.Fail($"It did not end: {Report}{Environment.NewLine}{ProcessReport.Tree(Pid)}");
             Assert.True(_readers.All(r => r.Join(Limit)), $"It ended and its output did not: {Report}");
             return _process.ExitCode;
         }

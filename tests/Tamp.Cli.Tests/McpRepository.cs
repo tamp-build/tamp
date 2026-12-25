@@ -81,6 +81,9 @@ public sealed class McpRepository : IDisposable
 
                 Target Greet => _ => _.Executes(() => new CommandPlan { Executable = "dotnet", Arguments = ["--version"] });
 
+                Target Variables => _ => _.Executes(() =>
+                    Leave("variables", $"sdks='{Environment.GetEnvironmentVariable("MSBuildSDKsPath")}' extensions='{Environment.GetEnvironmentVariable("MSBuildExtensionsPath")}'"));
+
                 Target Publish => _ => _.Default().Capability(CapabilityTier.SideEffectful).Executes(() => Leave("published"));
 
                 // Takes no notice of an interrupt.
@@ -109,6 +112,8 @@ public sealed class McpRepository : IDisposable
         }
         catch (ArgumentException) { return true; }
     }
+
+    public string SdksOfTheBuild() => OlderSdkTests.Repository.SdksFor(_root.Path);
 
     public string Read(string file) => File.ReadAllText(_root.File(file));
 

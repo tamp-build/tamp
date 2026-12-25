@@ -385,6 +385,7 @@ public abstract partial class TampBuild
     /// <summary>Top-level build entry point. Pass <c>args</c> from <c>Main</c>.</summary>
     public static int Execute<T>(string[] args) where T : TampBuild, new()
     {
+        SdkVariables.Restore(); // before anything can start a process
         T? build = null;
         NdjsonEventSink? eventSink = null;
         NdjsonEventSink? stdoutEventSink = null;   // --reporter=json: canonical stream to stdout

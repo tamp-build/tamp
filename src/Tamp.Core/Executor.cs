@@ -942,6 +942,13 @@ public sealed class Executor
                                 new ToolExitedPayload { Tool = plan.Executable, ExitCode = pce.ExitCode, DurationMs = cmdSw.Elapsed.TotalMilliseconds });
                             throw;
                         }
+                        catch (ProcessRunner.NotDoneException notDone)
+                        {
+                            // #337: the tool did exit; what fails the target is what it left behind.
+                            Emit(BuildEventTypes.ToolExited, spec.Name, cmdSpanId, targetSpanId,
+                                new ToolExitedPayload { Tool = plan.Executable, ExitCode = notDone.ExitCode, DurationMs = cmdSw.Elapsed.TotalMilliseconds });
+                            throw;
+                        }
                         cmdSw.Stop();
                         Emit(BuildEventTypes.ToolExited, spec.Name, cmdSpanId, targetSpanId,
                             new ToolExitedPayload { Tool = plan.Executable, ExitCode = exit, DurationMs = cmdSw.Elapsed.TotalMilliseconds });
