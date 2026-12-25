@@ -24,11 +24,12 @@ public sealed record GeneratedFile(string Path, string Text, bool Created, bool 
 /// <c>tamp init</c>'s bootstrap (<see cref="BootstrapFiles"/>). Both are idempotent: a second run generates nothing.
 /// </summary>
 internal sealed class BuildScaffolder(
-    MigrationMapping mapping, MigrationOptions options, IReadOnlyList<string> repositoryFiles, Func<string, string?> readFile)
+    MigrationMapping mapping, MigrationOptions options, IReadOnlyList<string> repositoryFiles, Func<string, string?> readFile,
+    Func<string, bool>? linkedOut = null, IReadOnlyList<OutsideFile>? outside = null)
 {
     private static readonly string[] SupportedFrameworks = ["net10.0", "net11.0"];
 
-    private readonly PackageVersions _versions = new(options.BuildDirectory, readFile);
+    private readonly PackageVersions _versions = new(options.BuildDirectory, readFile, linkedOut);
 
     // A build project was migrated whose package versions are managed centrally.
     private bool _centralVersions;
@@ -36,6 +37,19 @@ internal sealed class BuildScaffolder(
     public List<GeneratedFile> Generated { get; } = [];
     public List<MigrationSite> Sites { get; } = [];
     public List<string> Warnings { get; } = [];
+
+    /// <summary>The C# files outside the build directory that a build project has a marker for.</summary>
+    public HashSet<string> OutsideMarked { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>What that marker says.</summary>
+    public string OutsideText(OutsideFile file) => $"`{file.Path}` (through a link; {file.Where}) {ProjectUsings.SharedNote} {mapping.Rules.FirstOrDefault(r => r.Id == NukeMigrator.OutsideRule)?.Marker}";
+
+    /// <summary>Text as an XML comment can have it.</summary>
+    public static string InComment(string text)
+    {
+        while (text.Contains("--", StringComparison.Ordinal)) text = text.Replace("--", "- -", StringComparison.Ordinal);
+        return text;
+    }
 
     /// <param name="packages">The Tamp packages the converted C# needs (Tamp.Core is always added).</param>
     /// <param name="finished">The build's C# is migrated and has no marker left.</param>
@@ -105,6 +119,14 @@ internal sealed class BuildScaffolder(
             Sites.Add(new MigrationSite(path, 0, rule.Id, Outcome.Manual, $"Couldn't parse the build project ({ex.Message}); convert it by hand."));
             return;
         }
+        if (linkedOut?.Invoke(path) == true)
+        {
+            // It can serve another build, and there is nowhere else to reference Tamp's packages from.
+            var said = $"{path} is reached through a link and is outside the build directory, so it was not changed. The migrated build needs a project that references Tamp's packages: replace the link with a copy and run the migration again on the build as it was, or convert it by hand.";
+            Warnings.Add(said);
+            Sites.Add(new MigrationSite(path, 0, rule.Id, Outcome.Manual, said));
+            return;
+        }
         var project = doc.Root!;
         var notes = new List<string>();
         var style = _versions.StyleOf(project);
@@ -146,8 +168,15 @@ internal sealed class BuildScaffolder(
         }
         var versioned = style == VersionStyle.Central ? _versions.InProject(project, wanted) : [];
 
-        if (inherited is null && ToText(doc, text) == text)
+        var unsaid = (outside ?? []).Where(o => !ProjectMarkers(project, NukeMigrator.OutsideRule).Any(m => Speaks(m, o))).Select(o => InComment(OutsideText(o))).ToList();
+        if (inherited is null && ProjectText.Of(doc, text) == text)
         {
+            if (unsaid.Count > 0)
+            {
+                var above = References(project).First().Parent!;
+                foreach (var m in unsaid) AddMarker(above, NukeMigrator.OutsideRule, m);
+                Generated.Add(new GeneratedFile(path, ProjectText.Of(doc, text), Created: false));
+            }
             // Already migrated. Its marker is reported for as long as it is in the file, like any other.
             if (ProjectMarkers(project, rule.Id).FirstOrDefault() is { } left)
                 Sites.Add(new MigrationSite(path, 0, rule.Id, Outcome.Assisted, left));
@@ -165,20 +194,25 @@ internal sealed class BuildScaffolder(
             if (_versions.Leftovers() is { } left && !_centralVersions) Warnings.Add($"{left} It is outside the build directory, so it was not changed.");
             _centralVersions = true;
         }
-        while (marker.Contains("--", StringComparison.Ordinal)) marker = marker.Replace("--", "- -", StringComparison.Ordinal);
+        marker = InComment(marker);
         // The usings' markers go below it: `--verify` takes the first one in the file for the project's.
         var references = References(project).First(r => Include(r).Equals("Tamp.Core", StringComparison.OrdinalIgnoreCase)).Parent!;
         if (!ProjectMarkers(project, rule.Id).Any()) AddMarker(references, rule.Id, marker);
         foreach (var m in usingMarkers) AddMarker(references, UsingsRule, m);
+        foreach (var m in unsaid) AddMarker(references, NukeMigrator.OutsideRule, m);
         if (versioned.Count > 0)
         {
             var group = new XElement("ItemGroup", new XText("\n" + Indent(references)));
             foreach (var id in versioned) InsertLast(group, Indent(references) + "  ", PackageVersions.Version(id, TampVersion));
             references.AddAfterSelf(new XText("\n\n" + Indent(references)), group);
         }
-        if (inherited is not null) TakeOut(references, inherited);
+        if (inherited is not null)
+        {
+            TakeOut(references, inherited);
+            Warnings.AddRange(inherited.Sources.Where(s => s.Linked).Select(s => $"{s.Path} is reached through a link and is outside the build directory, so it was not changed. {path} takes out what it imports of NUKE's."));
+        }
         UsingSites(path, project);
-        Generated.Add(new GeneratedFile(path, ToText(doc, text), Created: false));
+        Generated.Add(new GeneratedFile(path, ProjectText.Of(doc, text), Created: false));
         Sites.Add(new MigrationSite(path, 0, rule.Id, Outcome.Assisted, marker));
     }
 
@@ -209,7 +243,8 @@ internal sealed class BuildScaffolder(
         if (items.Count > 0) Line(Group(items, indent));
         if (inherited.RemovedLate.Count > 0)
         {
-            Line(" Directory.Build.targets is read after this project, so its items can only be taken out while the build runs. ");
+            var from = inherited.LateFrom.All(f => f.EndsWith("Directory.Build.targets", StringComparison.OrdinalIgnoreCase)) ? "Directory.Build.targets" : string.Join(" and ", inherited.LateFrom);
+            Line($" {from} is read after this {(from == "Directory.Build.targets" ? "project" : "point")}, so its items can only be taken out while the build runs. ");
             Line(new XElement(ns + "Target", new XAttribute("Name", "RemoveInheritedNukeUsings"), new XAttribute("BeforeTargets", "GenerateGlobalUsings"),
                 new XText("\n" + indent + "  "), Group([new XElement(ns + "Using", new XAttribute("Remove", string.Join(";", inherited.RemovedLate)))], indent + "  "), new XText("\n" + indent)));
         }
@@ -228,9 +263,16 @@ internal sealed class BuildScaffolder(
     // Reported for as long as they are in the file, like any other marker.
     private void UsingSites(string path, XElement project)
     {
+        foreach (var marker in ProjectMarkers(project, NukeMigrator.OutsideRule))
+        {
+            Sites.Add(new MigrationSite(path, 0, NukeMigrator.OutsideRule, Outcome.Manual, marker));
+            OutsideMarked.UnionWith((outside ?? []).Where(o => Speaks(marker, o)).Select(o => o.Path));
+        }
         foreach (var marker in ProjectMarkers(project, UsingsRule)) Sites.Add(new MigrationSite(path, 0, UsingsRule,
             marker.Contains(ProjectUsings.SharedNote, StringComparison.Ordinal) ? Outcome.Assisted : Outcome.Unmapped, marker));
     }
+
+    private static bool Speaks(string marker, OutsideFile file) => marker.StartsWith($"`{InComment(file.Path)}`", StringComparison.Ordinal);
 
     private static void AddMarker(XElement above, string id, string text) =>
         above.AddBeforeSelf(new XComment($" {NukeMigrator.MarkerPrefix}({id}): {text} "), new XText("\n" + Indent(above)));
@@ -303,16 +345,6 @@ internal sealed class BuildScaffolder(
     internal static string Indent(XElement e) =>
         e.PreviousNode is XText t && t.Value.LastIndexOf('\n') is var i and >= 0 ? t.Value[(i + 1)..] : "";
 
-    private static string ToText(XDocument doc, string original)
-    {
-        // Without its declaration, which is copied as written; with a comment above the root, such as a license.
-        var body = doc.ToString(SaveOptions.DisableFormatting).Trim();
-        var head = original.TrimStart().StartsWith("<?xml", StringComparison.Ordinal) ? original[..(original.IndexOf("?>", StringComparison.Ordinal) + 2)] + "\n" : "";
-        var trailing = original.EndsWith('\n') ? "\n" : "";
-        var eol = original.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
-        return (head + body + trailing).ReplaceLineEndings(eol);
-    }
-
     // ------------------------------------------------------------------ scaffold-bootstrap
 
     private void Bootstrap()
@@ -322,6 +354,14 @@ internal sealed class BuildScaffolder(
 
         const string manifest = ".config/dotnet-tools.json";
         var existing = repositoryFiles.Contains(manifest) ? readFile(manifest) : null;
+        if (linkedOut?.Invoke(manifest) == true)
+        {
+            if (existing?.Contains("\"dotnet-tamp\"", StringComparison.Ordinal) == true) return;
+            var text = $"{manifest} is reached through a link and is outside the repository, so it was not changed. Add dotnet-tamp {TampVersion} to it, or replace the link with a manifest of the repository's own.";
+            Warnings.Add(text);
+            Sites.Add(new MigrationSite(manifest, 0, "boilerplate.bootstrap-scripts", Outcome.Manual, text));
+            return;
+        }
         if (existing is null)
         {
             Generated.Add(new GeneratedFile(manifest, BootstrapFiles.ToolsJson(TampVersion), Created: true));

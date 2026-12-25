@@ -524,7 +524,7 @@ internal sealed partial class FileMigration
             var indent = lead.Count > 0 && lead[^1].IsKind(SyntaxKind.WhitespaceTrivia) ? SyntaxFactory.TriviaList(lead[^1]) : SyntaxTriviaList.Empty;
             var bodies = upgraded.WithoutAnnotations(annotation)
                 .WithName(SyntaxFactory.ParseName(BodiesNamespace).WithTriviaFrom(upgraded.Name!)).WithLeadingTrivia(indent);
-            cu = cu.ReplaceNode(live, Syntax.WithUsings(live, usings.Insert(usings.IndexOf(upgraded) + 1, bodies), SyntaxTriviaList.Empty));
+            cu = cu.ReplaceNode(live, Syntax.WithUsings(live, usings.Insert(usings.IndexOf(upgraded) + 1, bodies), SyntaxTriviaList.Empty, _eol));
         }
         return cu;
     }
