@@ -114,7 +114,10 @@ internal sealed class BuildScaffolder(
         foreach (var (key, files) in parameterKeys ?? [])
         {
             var names = ParameterNames.Of(key, null);
-            var said = rule.Keys.GetValueOrDefault(key) ?? rule.Marker!.Replace("{switch}", names.TampSwitch, StringComparison.Ordinal).Replace("{variable}", names.TampVariable, StringComparison.Ordinal);
+            var marker = rule.Marker!;
+            if (mapping.Rules.FirstOrDefault(r => r.Handler == "parameter-switch")?.Keys.ContainsKey(names.TampSwitch) == true)
+                marker = marker.Replace("--{switch} or the environment variable {variable}", "the environment variable {variable} (--{switch} is a switch of Tamp's own)", StringComparison.Ordinal);
+            var said = rule.Keys.GetValueOrDefault(key) ?? marker.Replace("{switch}", names.TampSwitch, StringComparison.Ordinal).Replace("{variable}", names.TampVariable, StringComparison.Ordinal);
             Sites.Add(new MigrationSite(files[0], 0, rule.Id, Outcome.Manual, $"{key} (in {string.Join(" and ", files)}): {said}"));
         }
     }

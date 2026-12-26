@@ -39,10 +39,19 @@ internal sealed partial class FileMigration
             if (Names(a, name, out _) is not { } names) continue;
             var files = _build.ParametersFiles.Where(f => f.Names.Contains(names.NukeKey)).Select(f => f.Path).ToList();
             if (files.Count == 0) continue;
-            var said = $"{name}: {rule.Marker!.Replace("{files}", string.Join(" and ", files), StringComparison.Ordinal)}";
+            var said = $"{name}: {rule.Marker!.Replace("{files}", string.Join(" and ", files), StringComparison.Ordinal)}{Hidden(names)}";
             Mark(a, rule.Id, Outcome.Assisted, said + (isSolution ? $" Not written in: {WhyNoPath(a, member!, names)}." : Instead(a, member!, names, files, needsText)));
         }
     }
+
+    // `null` in the file of a profile is no value, and takes away the one of a file that NUKE read before it.
+    private string Hidden(ParameterNames names)
+    {
+        var nulls = _build.ParametersFiles.Where(f => f.Path != DefaultParameters && f.Nulls.Contains(names.NukeKey)).Select(f => f.Path).ToList();
+        return nulls.Count == 0 ? "" : $" In a run with the profile {string.Join(" or ", nulls.Select(ProfileOf))} it had that default in NUKE too: {string.Join(" and ", nulls)} {(nulls.Count == 1 ? "has" : "have")} null for it, which hides the value of a file read before.";
+    }
+
+    private static string ProfileOf(string path) => path[".nuke/parameters.".Length..^".json".Length];
 
     // The attribute has a path, or gets the one in NUKE's file.
     private bool SolutionSettled(AttributeSyntax a, MemberDeclarationSyntax? member, MappingRule rule)
@@ -98,8 +107,9 @@ internal sealed partial class FileMigration
     // Where the value goes, with the names that Tamp reads and what has to be done first for them to work.
     private string Instead(AttributeSyntax a, MemberDeclarationSyntax member, ParameterNames names, List<string> files, bool needsText)
     {
-        var profiles = string.Join(" or ", files.Where(f => f != DefaultParameters).Select(f => f[".nuke/parameters.".Length..^".json".Length]));
-        var pass = $"with --{names.TampSwitch} or the environment variable {names.TampVariable}";
+        var profiles = string.Join(" or ", files.Where(f => f != DefaultParameters).Select(ProfileOf));
+        var pass = SwitchOfTamp(names.TampSwitch) is null ? $"with --{names.TampSwitch} or the environment variable {names.TampVariable}"
+            : $"with the environment variable {names.TampVariable} (--{names.TampSwitch} is a switch of Tamp's own: injection.parameter-switch)";
         var text = files.Contains(DefaultParameters) ? $" To keep the value, make it the default in code (not if it is a secret), or pass it {pass} in what starts the build." : "";
         if (profiles.Length > 0) text += $" Only runs with the profile {profiles} had the value of that file: pass it in those{(text.Length == 0 ? $", {pass}" : "")}.";
         if (ExtendedName(a) is not null) text += " That needs [Parameter] in place of the build's own attribute first (injection.own-attribute).";

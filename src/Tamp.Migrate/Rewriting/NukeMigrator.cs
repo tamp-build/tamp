@@ -90,7 +90,7 @@ public sealed class NukeMigrator
         ("base_type", "rename" or "keep", _) => true,
         ("base_type", "handler", "configuration-class" or "component-bodies" or "component-contracts") => true,
         ("attribute", null or "keep" or "rename", _) => true,
-        ("attribute", "handler", "secret-field" or "from-path" or "parameter-name" or "parameter-unbound" or "parameter-type" or "parameters-file" or "generated-projects") => true,
+        ("attribute", "handler", "secret-field" or "from-path" or "parameter-name" or "parameter-switch" or "parameter-unbound" or "parameter-type" or "parameters-file" or "generated-projects") => true,
         ("invocation", null or "keep" or "rename" or "template", _) => true,
         ("invocation", "handler", "executes-order" or "produces-outside-root") => true,
         ("generic_invocation", null, _) => true,
@@ -137,7 +137,7 @@ public sealed class NukeMigrator
         }
         var parametersFiles = ParametersFiles(repositoryFiles, readFile);
         var roots = RootFolders.Find(RootMarks ?? repositoryFiles ?? [], _options.BuildDirectory);
-        build.ParametersFiles = parametersFiles.Select(f => (f.Path, ParametersIn(f.Text))).ToList();
+        build.ParametersFiles = parametersFiles.Select(f => (f.Path, ParametersIn(f.Text, withValue: true), ParametersIn(f.Text, withValue: false))).ToList();
         build.Solution = SolutionFile.Read(parametersFiles, path => readFile?.Invoke(path) is not null,
             roots);
         var outsideSites = outside.ToDictionary(t => t, _ => new List<MigrationSite>());
@@ -146,7 +146,10 @@ public sealed class NukeMigrator
         foreach (var m in migrations) m.Analyse();
         EntryPoint(migrations, build);
         UnsetLogger(migrations, build);
-        OtherRoot(migrations, build, roots);
+        var given = build.Migrated ? [] : GivenRoot.Find(repositoryFiles ?? [], readFile, _options.BuildDirectory);
+        OtherRoot(migrations, build, roots, given);
+        if (_mapping.Rules.FirstOrDefault(r => r.MatchKind == "root_directory") is { } rooted)
+            sites.AddRange(given.Select(g => new MigrationSite(g.File, g.Line, rooted.Id, Outcome.Assisted, $"{g.Text}. {GivenRoot.InTamp}")));
 
         var output = new List<SourceFile>();
         var deleted = new List<string>();
@@ -252,14 +255,14 @@ public sealed class NukeMigrator
 
     // The files without the solution, when the source names it itself.
     private static List<(string Path, HashSet<string> Names)> StillToMove(BuildIndex build) => build.Solution is { Written: true, Left: false }
-        ? build.ParametersFiles.Select(f => (f.Path, f.Names.Where(n => n != SolutionFile.Key).ToHashSet(StringComparer.Ordinal))).ToList() : build.ParametersFiles.ToList();
+        ? build.ParametersFiles.Select(f => (f.Path, f.Names.Where(n => n != SolutionFile.Key).ToHashSet(StringComparer.Ordinal))).ToList() : build.ParametersFiles.Select(f => (f.Path, f.Names)).ToList();
 
-    // The names that such a file has a value for. What the values are is nobody's business here: a secret's is among them.
-    private static HashSet<string> ParametersIn(string text)
+    // The names that such a file has a value for, or null. What the values are is nobody's business here: a secret's is among them.
+    private static HashSet<string> ParametersIn(string text, bool withValue)
     {
         using var document = ParametersJson.Parse(text);
         return document is null ? [] : document.RootElement.EnumerateObject()
-            .Where(p => p.Value.ValueKind != System.Text.Json.JsonValueKind.Null && !p.Name.StartsWith('$')).Select(p => p.Name).ToHashSet(StringComparer.Ordinal);
+            .Where(p => (p.Value.ValueKind != System.Text.Json.JsonValueKind.Null) == withValue && !p.Name.StartsWith('$')).Select(p => p.Name).ToHashSet(StringComparer.Ordinal);
     }
 
     // The build project, and what MSBuild adds to it from its directory up to the root.
@@ -341,11 +344,11 @@ public sealed class NukeMigrator
         classes.Where(c => build.IsBuildClass(c.Class.Identifier.Text)).OrderByDescending(c => HasMain(c.Class)).ThenByDescending(c => c.Class.BaseList is not null);
 
     // `RootDirectory` compiles and runs, and is another folder: said once, for the whole build.
-    private void OtherRoot(List<FileMigration> migrations, BuildIndex build, RootFolders roots)
+    private void OtherRoot(List<FileMigration> migrations, BuildIndex build, RootFolders roots, IReadOnlyList<GivenRoot> given)
     {
-        if (build.Migrated || !roots.Differ || _mapping.Rules.FirstOrDefault(r => r.MatchKind == "root_directory") is not { } rule) return;
+        if (build.Migrated || (!roots.Differ && given.Count == 0) || _mapping.Rules.FirstOrDefault(r => r.MatchKind == "root_directory") is not { } rule) return;
         var at = BuildClasses(Classes(migrations, build), build).FirstOrDefault();
-        at.File?.Mark(at.Class, rule, Outcome.Assisted, $"{rule.Marker} {roots.Text()}");
+        at.File?.Mark(at.Class, rule, Outcome.Assisted, (roots.Differ ? $"{rule.Marker} {roots.Text()}{(given.Count == 0 ? "" : " ")}" : "") + (given.Count == 0 ? "" : GivenRoot.Said(given, roots)));
     }
 
     // `Main() => Execute<Build>(x => x.Compile)` -> `Main(string[] args) => Execute<Build>(args)` plus
@@ -538,7 +541,7 @@ internal sealed class BuildIndex
     public required CSharpCompilation Declarations { get; init; }
 
     /// <summary>NUKE's <c>.nuke/parameters.json</c> and those of its profiles, each with the names it has a value for.</summary>
-    public IReadOnlyList<(string Path, HashSet<string> Names)> ParametersFiles { get; set; } = [];
+    public IReadOnlyList<(string Path, HashSet<string> Names, HashSet<string> Nulls)> ParametersFiles { get; set; } = [];
 
     /// <summary>The solution that they name.</summary>
     public SolutionFile Solution { get; set; } = new(null, null);

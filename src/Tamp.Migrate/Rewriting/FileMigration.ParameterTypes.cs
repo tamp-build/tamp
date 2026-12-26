@@ -27,8 +27,8 @@ internal sealed partial class FileMigration
         {
             var text = name + "Text";
             var nukes = Names(a, name, out _);
-            var names = nukes is null ? "" : $"(Name = \"{nukes.NukeSwitch}\", EnvironmentVariable = \"{nukes.NukeVariable}\")";
-            var how = element is not null ? Split(a, nukes?.NukeSwitch ?? "..", text)
+            var names = nukes is null ? "" : $"(Name = \"{FreeSwitch(nukes)}\", EnvironmentVariable = \"{nukes.NukeVariable}\")";
+            var how = element is not null ? Split(a, nukes is null ? ".." : FreeSwitch(nukes), text)
                 : type.ToString() is "object" ? "convert that where it is used."
                 : $"make {name} a property with its default where {text} is null, and else " + (ComponentSyntax.SimpleName(type) == "AbsolutePath"
                     ? $"{InScope("AbsolutePath")}.Create({text})."

@@ -119,6 +119,7 @@ internal static class Program
             .Concat(Directory.EnumerateFiles(buildRoot, "*", SearchOption.TopDirectoryOnly))
             .Concat(Existing(Path.Combine(root, ".config")))
             .Concat(Existing(Path.Combine(root, ".nuke"), SearchOption.AllDirectories))
+            .Concat(Existing(Path.Combine(root, ".github", "workflows")))
             .Select(f => Relative(root, f))
             .Distinct(StringComparer.Ordinal)
             .ToList();

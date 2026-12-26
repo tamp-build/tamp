@@ -56,6 +56,19 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
   - NUKE reads secrets from `.nuke/parameters.json` and the files of its profiles. Tamp doesn't, so such a secret had no value after the migration. The marker on the field now names the file, and says where to put the secret. The tool doesn't decrypt or show the value.
   - **If you migrated a build with an earlier version**, a second run doesn't add these markers. Look at the uses of each secret yourself.
 
+- **`tamp migrate nuke`: four smaller gaps** ([#383](https://github.com/tamp-build/tamp/issues/383)).
+
+  - **A parameter named like a switch of Tamp's own**, such as `[Parameter] readonly string List;`, now has a marker (`injection.parameter-switch`). `--list x` lists the targets and runs nothing, and `--skip x` skips a target. The marker says what the switch does and which other `Name` to give the parameter. The other markers no longer advise that switch.
+  - **`null` in the file of a NUKE profile** hides the value of the default file. `injection.parameters-file` now names the profile: its runs had the default in code.
+  - **A label named like a member of NUKE's build class** (`Continue:` and `goto Continue;`) no longer gets a marker.
+  - **A root directory from `--root` or `NUKE_ROOT`** in `build.sh`, `build.cmd`, `build.ps1` or a CI file is now in the report and in the marker on the build class (`boilerplate.root-directory`), as it is written there. Tamp has neither of the two. The CI files are those in `.github/workflows` and the usual ones in the root folder, such as `azure-pipelines.yml`.
+  - None of this changes the exit code of `--verify` for a build that compiled with NUKE. **If you migrated a build with an earlier version**, a second run doesn't add the markers. Look for parameters with the name of a switch in `tamp --help`, and for `--root` in what starts the build.
+
+- **`tamp migrate nuke` says when `RootDirectory` is another folder in Tamp** ([#382](https://github.com/tamp-build/tamp/issues/382)). NUKE's root is the folder with `.nuke`. Tamp's is the nearest folder above the build with `.git`, `.tamp` or a solution. They differ for a build in a subfolder of a repository, and where a solution is in the build's folder or between that and `.nuke`. Every path from `RootDirectory` was then another one, and `--verify` exited with `0`.
+
+  - The build class now has one marker (`boilerplate.root-directory`) with both folders and what to do. It doesn't change the exit code of `--verify`.
+  - **If you migrated a build with an earlier version**, print `RootDirectory` and compare it with the folder that has `.nuke`. A second run doesn't add the marker.
+
 - **`tamp migrate nuke` says when a value in `.nuke/parameters.json` is lost** ([#377](https://github.com/tamp-build/tamp/issues/377)). NUKE reads parameters from this file and from `.nuke/parameters.<profile>.json`. Tamp doesn't, so such a parameter had only its default after the migration. Nothing said so, and the report said to delete `.nuke/`.
 
   - Each parameter with a value there now has a marker (`injection.parameters-file`). It names the file, and the switch and the environment variable that Tamp reads.
@@ -591,11 +604,6 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
 - The README and the ROADMAP are current again: `Tamp.Core` 1.21.2, the ROADMAP's "open on this line" no longer lists four issues closed in December, and the README's diagnostics paragraph no longer says the ADR-0018 telemetry feeds the retired `tamp-beacon`.
 
 - **`tamp-beacon` is retired** ([ADR 0028](docs/adr/0028-retire-tamp-beacon.md)). The README, wiki, security-chain notes and four source comments no longer point at it. Nothing in Tamp ever depended on beacon at runtime: ADR-0018 telemetry is plain OpenTelemetry and goes to whatever OTLP endpoint `OTEL_EXPORTER_OTLP_ENDPOINT` names. Build status and build statistics are moving into `tamp-findings`.
-
-- **`tamp migrate nuke` says when `RootDirectory` is another folder in Tamp** ([#382](https://github.com/tamp-build/tamp/issues/382)). NUKE's root is the folder with `.nuke`. Tamp's is the nearest folder above the build with `.git`, `.tamp` or a solution. They differ for a build in a subfolder of a repository, and where a solution is in the build's folder or between that and `.nuke`. Every path from `RootDirectory` was then another one, and `--verify` exited with `0`.
-
-  - The build class now has one marker (`boilerplate.root-directory`) with both folders and what to do. It doesn't change the exit code of `--verify`.
-  - **If you migrated a build with an earlier version**, print `RootDirectory` and compare it with the folder that has `.nuke`. A second run doesn't add the marker.
 
 - **Documentation that contradicted the code is corrected** ([#241](https://github.com/tamp-build/tamp/issues/241), [#254](https://github.com/tamp-build/tamp/issues/254), [#262](https://github.com/tamp-build/tamp/issues/262)). If you followed the old text, check these:
 

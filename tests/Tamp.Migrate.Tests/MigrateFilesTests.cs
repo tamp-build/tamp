@@ -99,6 +99,17 @@ public sealed class MigrateFilesTests : IDisposable
         Assert.True(run.ExitCode == 0 && Encoding.UTF8.GetString(Bytes("tools/x/build/Build.cs")).Contains("Here that is ../.. (seen from the folder that was migrated), because of .git.", StringComparison.Ordinal), report.ToString());
     }
 
+    // The workflows that start the build can set NUKE's root (#383).
+    [Fact]
+    public void A_Root_That_A_Workflow_Sets_Is_Seen()
+    {
+        foreach (var folder in new[] { "build", ".nuke", ".git", ".github/workflows" }) Directory.CreateDirectory(In(folder));
+        Write("build/Build.cs", Encoding.UTF8.GetBytes(Build));
+        Write(".github/workflows/ci.yml", "env:\n  NUKE_ROOT: src\n"u8.ToArray());
+        var (run, report) = Tool(["nuke", "--allow-dirty", "--root", In("")]);
+        Assert.True(run.ExitCode == 0 && Encoding.UTF8.GetString(Bytes("build/Build.cs")).Contains(".github/workflows/ci.yml (line 2) has NUKE_ROOT: src.", StringComparison.Ordinal), report.ToString());
+    }
+
     // ------------------------------------------------------------------ RollForward
 
     private const string Rolls = "    <!-- Run on a newer .NET where .NET 10 is not installed. -->\n    <RollForward>Major</RollForward>\n";
