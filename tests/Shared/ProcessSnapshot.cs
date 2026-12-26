@@ -42,6 +42,28 @@ internal sealed class ProcessSnapshot
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or Win32Exception or NotSupportedException) { return default; }
     }
 
+    /// <summary>
+    /// Whether a process is there and has not ended, whoever started it. On Linux one that was killed stays listed, as a
+    /// zombie, until its parent collects it. When that is process 1 of a container without an init, nobody ever does (#400).
+    /// </summary>
+    public static bool IsRunning(int pid)
+    {
+        try
+        {
+            using var process = Process.GetProcessById(pid);
+            if (process.HasExited) return false;
+        }
+        catch (ArgumentException) { return false; }
+        if (!OperatingSystem.IsLinux()) return true;
+        try
+        {
+            // pid (name) state ...; the name may have anything in it, also parentheses.
+            var stat = File.ReadAllText($"/proc/{pid}/stat");
+            return stat[stat.LastIndexOf(')') + 2] != 'Z';
+        }
+        catch (IOException) { return false; } // it has just gone
+    }
+
     /// <summary>How many threads it has, and on Windows what they are doing: "Ready" waits for a processor, "UserRequest" for an event.</summary>
     public static string Threads(int pid)
     {

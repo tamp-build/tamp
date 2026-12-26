@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Globalization;
 using System.IO.Compression;
 using Tamp.Migrate.Verify;
@@ -266,10 +265,10 @@ public sealed class BuildStartTests : IDisposable
         Assert.Equal(["run", "--no-build", "--no-launch-profile", "--project", Path.Combine(_root, "build", "_build.csproj"), "--", "--list"], calls[^1]);
         Assert.Equal(["build", "run"], calls.Select(c => c[0]));
         Assert.True(Started(), $"The build never got to its constructor: {runs}");
-        // On Linux a process that was killed is listed until its parent has collected it, which takes a moment on a busy
-        // machine. One that was not killed sleeps for ever, and is still there at the end.
+        // A process that was killed can take a moment to end on a busy machine. One that was not killed sleeps for ever, and
+        // is still running at the end.
         var id = int.Parse(File.ReadAllText(pid), CultureInfo.InvariantCulture);
-        Assert.True(SpinWait.SpinUntil(() => !IsRunning(id), HangWatch.Guard), "the build is still running");
+        Assert.True(SpinWait.SpinUntil(() => !ProcessSnapshot.IsRunning(id), HangWatch.Guard), "the build is still running");
     }
 
     /// <summary>#321: a build that is fine, of which one of the two outputs was not read to the end: there is no verdict, whatever the part that was read says.</summary>
@@ -326,16 +325,6 @@ public sealed class BuildStartTests : IDisposable
 
     private static string Describe(VerifyReport verify) =>
         string.Join("\n", verify.BuildErrors.Concat(verify.Diagnostics.Select(d => $"{d.Id}: {d.Message}")).Append($"{verify.Status}: {verify.Start?.Why}"));
-
-    private static bool IsRunning(int id)
-    {
-        try
-        {
-            using var process = Process.GetProcessById(id);
-            return !process.HasExited;
-        }
-        catch (ArgumentException) { return false; }
-    }
 
     private void Write(string path, string text)
     {

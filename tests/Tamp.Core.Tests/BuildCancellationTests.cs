@@ -293,10 +293,11 @@ public sealed class BuildCancellationTests
                 if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
                     WaitUntil(() => File.Exists(GrandchildPidFile) && File.ReadAllText(GrandchildPidFile).EndsWith('\n'), HangGuard);
             });
-            // A tool with a child of its own: the whole tree must go.
+            // A tool with a child of its own: the whole tree must go. That child lives for longer than the test waits for
+            // it to be gone (HangGuard), or one that was not killed would end by itself in time and pass for killed.
             var plan = RuntimeInformation.IsOSPlatform(OSPlatform.Windows)
                 ? SleepPlan(120)
-                : new CommandPlan { Executable = "/bin/sh", Arguments = new[] { "-c", $"sleep 120 & echo $! > '{GrandchildPidFile}'; wait" } };
+                : new CommandPlan { Executable = "/bin/sh", Arguments = new[] { "-c", $"sleep 600 & echo $! > '{GrandchildPidFile}'; wait" } };
             try { ProcessRunner.Run(plan, TextWriter.Null, TextWriter.Null); }
             finally
             {
@@ -324,7 +325,7 @@ public sealed class BuildCancellationTests
         if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
         {
             var grandchild = int.Parse(File.ReadAllText(ImperativeBuild.GrandchildPidFile).Trim(), System.Globalization.CultureInfo.InvariantCulture);
-            timeline.Check(WaitUntil(() => !IsRunning(grandchild), HangGuard), "the tool's own child is killed too");
+            timeline.Check(WaitUntil(() => !ProcessSnapshot.IsRunning(grandchild), HangGuard), "the tool's own child is killed too");
         }
     }
 
@@ -359,7 +360,7 @@ public sealed class BuildCancellationTests
             {
                 var file = _directory.File("alive");
                 if (!File.Exists(file)) return false;
-                if (!Windows) return IsRunning(int.Parse(File.ReadAllText(file).Trim(), System.Globalization.CultureInfo.InvariantCulture));
+                if (!Windows) return ProcessSnapshot.IsRunning(int.Parse(File.ReadAllText(file).Trim(), System.Globalization.CultureInfo.InvariantCulture));
                 try
                 {
                     using var _ = new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
@@ -781,16 +782,6 @@ public sealed class BuildCancellationTests
     {
         Assert.Equal("cancelled", BuildEventStatus.Cancelled);
         Assert.Equal("cancelled", Tamp.Diagnostics.TampDiagnostics.Tags.OutcomeCancelled);
-    }
-
-    internal static bool IsRunning(int pid)
-    {
-        try
-        {
-            using var p = Process.GetProcessById(pid);
-            return !p.HasExited;
-        }
-        catch (ArgumentException) { return false; }
     }
 
     internal static bool WaitUntil(Func<bool> condition, TimeSpan timeout)
