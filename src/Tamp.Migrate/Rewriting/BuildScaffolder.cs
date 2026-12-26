@@ -96,6 +96,11 @@ internal sealed class BuildScaffolder(
                         Sites.Add(new MigrationSite(f, 0, rule.Id, Outcome.Assisted, rule.Marker + values));
                     ParameterKeys();
                     break;
+                case "lock-file":
+                    // One without NUKE's packages has been made again.
+                    foreach (var f in matched.Where(f => readFile(f)?.Contains("\"Nuke.", StringComparison.OrdinalIgnoreCase) == true))
+                        Sites.Add(new MigrationSite(f, 0, rule.Id, Outcome.Assisted, rule.Marker));
+                    break;
                 default:
                     foreach (var f in matched)
                         Sites.Add(new MigrationSite(f, 0, rule.Id, Outcome.Manual, rule.Marker));

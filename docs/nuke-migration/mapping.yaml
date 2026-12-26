@@ -188,6 +188,7 @@ handlers:
   parameters-file: "A `[Parameter]` or `[Solution]` that `.nuke/parameters.json` or a profile's file has a value for gets a marker with the files and where the value goes. A plain `[Solution]` gets the path itself instead, where it is sure. That is the only value that is read from the files, otherwise only the names."
   parameter-name: "A `[Parameter]` whose command-line switch or environment variable Tamp derives differently than NUKE gets a marker with both names and the `Name` / `EnvironmentVariable` that keep NUKE's. One with the same names stays injection.parameter, applied. NUKE keeps known words whole (NuGet, GitHub, MSBuild, ...: `NuGetSource` -> `--nuget-source`); Tamp splits them (`--nu-get-source`)."
   parameter-switch: "A `[Parameter]` whose switch in Tamp is one of Tamp's own (`keys`) gets a marker that says what that switch does and to give the parameter another `Name`. The markers for the name, the type and NUKE's parameters files don't advise that switch then."
+  lock-file: "A `packages.lock.json` of the build project that names a package of NUKE's gets a line in the report: it has to be made again."
   component-target: "`.DependsOn<I>(x => x.Target)`, `.DependsOn(((I)this).Target)`, `.DependsOn((this as I).Target)`, `.DependsOn(From<I>().Target)` and `.DependsOn(i.Target)` with `i` declared as I in the same file -> `.DependsOn(nameof(I.Target))`, likewise Before / After / Triggers / TriggeredBy. Any other single argument is marked unless it is the name of a target the build declares (a local, parameter or field that holds one is not): Tamp reads the name off the argument as written. A call with several non-generic targets stays as written: Tamp finds those by their delegates, as NUKE does. In the generic form a single named argument loses its name, and a comment inside the lambda is kept. Applied when `I` is declared in the build or is an interface of `components.interfaces` that has the target (inherited ones included); for any other `I` the rewrite is made and marked. The bare `.Before<I>()`, arguments that aren't `x => x.Target`, several named arguments, a preprocessor directive among the arguments, and an `I` of components.unshipped are marked and left as written."
 
 namespaces:
@@ -717,6 +718,15 @@ rules:
     match: { kind: file, globs: [build.sh, build.cmd, build.ps1, ".nuke/**"] }
     rewrite: { kind: handler, name: scaffold-bootstrap }
     marker: "Port any custom steps from NUKE's bootstrap scripts, then delete them and .nuke/."
+  - id: boilerplate.lock-file
+    category: boilerplate
+    tier: assisted
+    nuke: "build/packages.lock.json, with NUKE's packages"
+    tamp: "the same file, made again for the migrated project"
+    match: { kind: file, globs: ["build/packages.lock.json", "build/packages.*.lock.json"] }
+    rewrite: { kind: handler, name: lock-file }
+    marker: "This lock file has NUKE's packages. A restore in locked mode (RestoreLockedMode, or --locked-mode in a script or CI file) fails on it with NU1004, also where it is locked in CI only. Run dotnet restore --force-evaluate on the build project and commit the file."
+    note: "In the report only, against the file, and only while it names a package of NUKE's. Whether the restore is locked isn't looked at: that can be in the project, in what it imports or in CI. --verify exits with 5 where it is locked, and says the same; a restore that isn't locked, --verify's own included, writes the file again."
   - id: boilerplate.parameters-file
     category: boilerplate
     tier: manual
@@ -745,7 +755,7 @@ rules:
     tamp: "RootDirectory, the nearest folder above the build with .git, .tamp or a solution"
     match: { kind: root_directory }
     marker: "RootDirectory is another folder in Tamp."
-    note: "Once, on the build class, when the two folders differ; the marker goes on with both of them and what to do. Two layouts do that: a build in a subfolder of a repository (.git is further up), and a solution in the build's folder or between that and .nuke. Run with NUKE 9.0.4. --root and NUKE_ROOT go before .nuke in NUKE, and Tamp has neither: where build.sh, build.cmd, build.ps1 or a CI file (.github/workflows, or one in the root such as azure-pipelines.yml) has one, the marker is there also when the folders are the same, and quotes what is given, as written. The report has a line for each. Not seen: any other file, ROOT, -root and a value from another variable. A build without a .nuke needs one of them, and gets no marker."
+    note: "Once, on the build class, when the two folders differ; the marker goes on with both of them and what to do. Two layouts do that: a build in a subfolder of a repository (.git is further up), and a solution in the build's folder or between that and .nuke. Run with NUKE 9.0.4. --root and NUKE_ROOT go before .nuke in NUKE, and Tamp has neither: where build.sh, build.cmd, build.ps1 or a CI file (.github/workflows, or one in the root such as azure-pipelines.yml) has one, the marker is there also when the folders are the same, and quotes what is given, as written. The report has a line for each. -root counts after the name or the script of NUKE, or after the -- of dotnet run. ROOT, and NUKE_ROOT in another spelling such as NukeRoot, count where they are exported (export, set, $env:), given to the command that starts the build, or right below env: or variables: in a CI file that starts the build. Not seen: any other file, and a value from another variable. A build without a .nuke needs one of them, and gets no marker."
     verify: [Tamp.TampBuild.RootDirectory]
   - id: boilerplate.configuration-class
     category: boilerplate

@@ -56,6 +56,13 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
   - NUKE reads secrets from `.nuke/parameters.json` and the files of its profiles. Tamp doesn't, so such a secret had no value after the migration. The marker on the field now names the file, and says where to put the secret. The tool doesn't decrypt or show the value.
   - **If you migrated a build with an earlier version**, a second run doesn't add these markers. Look at the uses of each secret yourself.
 
+- **`tamp migrate nuke`: the root directory that a script gives, and lock files** ([#393](https://github.com/tamp-build/tamp/issues/393)).
+
+  - **`[Solution]`:** where `--root` or `NUKE_ROOT` is given, NUKE reads the `.nuke/parameters.json` in that folder only. The tool no longer writes the solution's path from the migrated folder into `[Solution]` then. `injection.solution-file` says why. Tamp then takes the first solution in the root folder. Where there is none and several are below it, the build stops until you write the path, and `--verify` exits with `7` where it was `0`.
+  - **More spellings are found:** `-root`, and the variables `ROOT` and `NukeRoot`. They count only where NUKE gets them, such as `export ROOT=..` or `$env:ROOT = ..`, and not for a variable of the script.
+  - **`packages.lock.json`** of the build project still has NUKE's packages after the migration, and a restore in locked mode fails with `NU1004`, sometimes only in CI. The report now says so (`boilerplate.lock-file`): run `dotnet restore --force-evaluate` and commit the file. `--verify` says the same.
+  - **`goto case X;`** with a name that only NUKE had: the compiler's second error for it, that control falls through, is now under the marker too, and `--verify` no longer exits with `4` for it.
+
 - **`tamp migrate nuke`: four smaller gaps** ([#383](https://github.com/tamp-build/tamp/issues/383)).
 
   - **A parameter named like a switch of Tamp's own**, such as `[Parameter] readonly string List;`, now has a marker (`injection.parameter-switch`). `--list x` lists the targets and runs nothing, and `--skip x` skips a target. The marker says what the switch does and which other `Name` to give the parameter. The other markers no longer advise that switch.

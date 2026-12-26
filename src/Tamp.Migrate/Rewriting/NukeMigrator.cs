@@ -137,18 +137,17 @@ public sealed class NukeMigrator
         }
         var parametersFiles = ParametersFiles(repositoryFiles, readFile);
         var roots = RootFolders.Find(RootMarks ?? repositoryFiles ?? [], _options.BuildDirectory);
+        var given = GivenRoot.Find(repositoryFiles ?? [], readFile, _options.BuildDirectory);
         build.ParametersFiles = parametersFiles.Select(f => (f.Path, ParametersIn(f.Text, withValue: true), ParametersIn(f.Text, withValue: false))).ToList();
-        build.Solution = SolutionFile.Read(parametersFiles, path => readFile?.Invoke(path) is not null,
-            roots);
+        build.Solution = SolutionFile.Read(parametersFiles, path => readFile?.Invoke(path) is not null, roots, given.Count > 0);
         var outsideSites = outside.ToDictionary(t => t, _ => new List<MigrationSite>());
         var migrations = trees.Select((t, i) => new FileMigration(_mapping, _options, files[i].Path, t, build, outsideSites.GetValueOrDefault(t) ?? sites)).ToList();
 
         foreach (var m in migrations) m.Analyse();
         EntryPoint(migrations, build);
         UnsetLogger(migrations, build);
-        var given = build.Migrated ? [] : GivenRoot.Find(repositoryFiles ?? [], readFile, _options.BuildDirectory);
         OtherRoot(migrations, build, roots, given);
-        if (_mapping.Rules.FirstOrDefault(r => r.MatchKind == "root_directory") is { } rooted)
+        if (_mapping.Rules.FirstOrDefault(r => r.MatchKind == "root_directory") is { } rooted && !build.Migrated)
             sites.AddRange(given.Select(g => new MigrationSite(g.File, g.Line, rooted.Id, Outcome.Assisted, $"{g.Text}. {GivenRoot.InTamp}")));
 
         var output = new List<SourceFile>();
