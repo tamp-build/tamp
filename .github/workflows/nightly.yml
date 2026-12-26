@@ -5,6 +5,9 @@ name: Nightly Findings Ingest
 # Re-posting the SBOM nightly is what surfaces NEW CVEs in unchanged dependencies and
 # SBOM staleness — findings re-evaluates against the current advisory data each time.
 # Ends with a (non-failing) ship-gate report so the dashboard reflects HEAD every morning.
+#
+# Only a run on `main` posts to findings or reads its verdict (#395). The scheduled run always is one. A manual
+# run from another branch or a tag does all the rest, and says that nothing was posted.
 
 on:
   schedule:
@@ -86,7 +89,11 @@ jobs:
     if: github.repository == 'tamp-build/tamp'
     runs-on: ubuntu-latest
     # By tag, as the 11.0.x of the other jobs: the newest SDK 11 is the one to test. No secret is in this job.
-    container: mcr.microsoft.com/dotnet/sdk:11.0
+    container:
+      image: mcr.microsoft.com/dotnet/sdk:11.0
+      # GitHub runs `tail` as process 1, which never collects the processes left to it. A build a test has killed
+      # then stays listed as a zombie, and the test takes it for running.
+      options: --init
     # The runs of this workflow wait for each other, so this one must not hang.
     timeout-minutes: 45
     steps:
@@ -126,8 +133,11 @@ jobs:
       contents: read
       actions: read   # the evidence-leg guard reads this run's job conclusions
     env:
-      FINDINGS_TOKEN: ${{ secrets.FINDINGS_TOKEN }}
-      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      # Both are empty on any other ref. The ingest tool stops without FINDINGS_TOKEN, so a new step that forgets
+      # the check of the ref still cannot post. And the steps that do run there run that ref's own code, which
+      # needs neither.
+      FINDINGS_TOKEN: ${{ github.ref == 'refs/heads/main' && secrets.FINDINGS_TOKEN || '' }}
+      ANTHROPIC_API_KEY: ${{ github.ref == 'refs/heads/main' && secrets.ANTHROPIC_API_KEY || '' }}
       EVIDENCE_DIR: ${{ github.workspace }}/artifacts/evidence
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -160,8 +170,15 @@ jobs:
             echo "::warning::Ingesting without full evidence from: $short. Coverage and test results from those legs are missing or partial."
           fi
 
+      # Findings has one project for Tamp. Evidence of a branch would become a build of it, next to those of
+      # `main`. Not SKIP: the scans below are what a run from a branch is for. The two guards after this one are
+      # about posting, so they have nothing to check there.
+      - name: Notice — nothing is posted from this ref
+        if: github.ref != 'refs/heads/main'
+        run: echo "::notice::This run is on $GITHUB_REF, not on refs/heads/main. Everything runs except the steps that post to findings or read from it."
+
       - name: Guard — require FINDINGS_TOKEN
-        if: env.SKIP != '1'
+        if: github.ref == 'refs/heads/main' && env.SKIP != '1'
         run: |
           if [ -z "$FINDINGS_TOKEN" ]; then
             echo "::warning::FINDINGS_TOKEN secret not set — skipping ingest."; echo "SKIP=1" >> "$GITHUB_ENV"
@@ -173,7 +190,7 @@ jobs:
       # and the ingest tool itself retries brief flaps with backoff. This is what keeps an infra blip from
       # painting the whole nightly red (the 2026-10-01 incident).
       - name: Guard — findings endpoint reachable
-        if: env.SKIP != '1'
+        if: github.ref == 'refs/heads/main' && env.SKIP != '1'
         run: |
           code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 --retry 2 --retry-delay 3 "$FINDINGS_URL/" || echo 000)
           case "$code" in
@@ -279,7 +296,7 @@ jobs:
         run: bash .github/scripts/secrets-scan.sh "$EVIDENCE_DIR"
 
       - name: Ingest → findings
-        if: ${{ !cancelled() && env.SKIP != '1' && (success() || steps.secrets.outputs.scan == 'incomplete') }}
+        if: ${{ github.ref == 'refs/heads/main' && !cancelled() && env.SKIP != '1' && (success() || steps.secrets.outputs.scan == 'incomplete') }}
         env:
           TAMP_COMMIT: ${{ github.sha }}
           TAMP_BRANCH: ${{ github.ref_name }}
@@ -301,7 +318,7 @@ jobs:
       # Quality + SAST lane (ADR 0006): both sources (live SonarCloud + local Roslyn) + quality-gate
       # verdict + analysis-coverage, emitted inline so they share this build's commit. Best-effort.
       - name: Quality → findings
-        if: ${{ !cancelled() && env.SKIP != '1' }}
+        if: ${{ github.ref == 'refs/heads/main' && !cancelled() && env.SKIP != '1' }}
         continue-on-error: true
         env:
           TAMP_COMMIT: ${{ github.sha }}
@@ -319,7 +336,7 @@ jobs:
       # an optional POSTURE_TOKEN secret (a fine-grained PAT or GitHub App token). Without it, those checks
       # report `unknown`.
       - name: Posture → findings (TAM-290, non-failing)
-        if: ${{ !cancelled() && env.SKIP != '1' }}
+        if: ${{ github.ref == 'refs/heads/main' && !cancelled() && env.SKIP != '1' }}
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.POSTURE_TOKEN || github.token }}
@@ -327,7 +344,7 @@ jobs:
         run: dotnet run --project tools/findings-ingest/FindingsIngest.csproj -c Release -- posture
 
       - name: Ship-gate report (non-failing)
-        if: ${{ !cancelled() && env.SKIP != '1' }}
+        if: ${{ github.ref == 'refs/heads/main' && !cancelled() && env.SKIP != '1' }}
         continue-on-error: true
         env:
           TAMP_COMMIT: ${{ github.sha }}
@@ -336,7 +353,7 @@ jobs:
       # Build runs (ADR 0028): status and per-target timings of every Tamp invocation above, from the event
       # streams they wrote via TAMP_EVENTS. This is what tamp-beacon used to show. Non-failing.
       - name: Build runs → findings (non-failing)
-        if: ${{ !cancelled() && env.SKIP != '1' }}
+        if: ${{ github.ref == 'refs/heads/main' && !cancelled() && env.SKIP != '1' }}
         continue-on-error: true
         env:
           TAMP_COMMIT: ${{ github.sha }}
