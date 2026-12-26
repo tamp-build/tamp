@@ -324,7 +324,7 @@ public sealed class BuildCancellationTests
         if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
         {
             var grandchild = int.Parse(File.ReadAllText(ImperativeBuild.GrandchildPidFile).Trim(), System.Globalization.CultureInfo.InvariantCulture);
-            timeline.Check(WaitUntil(() => !IsRunning(grandchild), HangGuard), "the tool's own child is killed too");
+            timeline.Check(WaitUntil(() => !ProcessSnapshot.IsRunning(grandchild), HangGuard), "the tool's own child is killed too");
         }
     }
 
@@ -359,7 +359,7 @@ public sealed class BuildCancellationTests
             {
                 var file = _directory.File("alive");
                 if (!File.Exists(file)) return false;
-                if (!Windows) return IsRunning(int.Parse(File.ReadAllText(file).Trim(), System.Globalization.CultureInfo.InvariantCulture));
+                if (!Windows) return ProcessSnapshot.IsRunning(int.Parse(File.ReadAllText(file).Trim(), System.Globalization.CultureInfo.InvariantCulture));
                 try
                 {
                     using var _ = new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
@@ -781,16 +781,6 @@ public sealed class BuildCancellationTests
     {
         Assert.Equal("cancelled", BuildEventStatus.Cancelled);
         Assert.Equal("cancelled", Tamp.Diagnostics.TampDiagnostics.Tags.OutcomeCancelled);
-    }
-
-    internal static bool IsRunning(int pid)
-    {
-        try
-        {
-            using var p = Process.GetProcessById(pid);
-            return !p.HasExited;
-        }
-        catch (ArgumentException) { return false; }
     }
 
     internal static bool WaitUntil(Func<bool> condition, TimeSpan timeout)

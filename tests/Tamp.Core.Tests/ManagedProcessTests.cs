@@ -97,7 +97,7 @@ public sealed class ManagedProcessTests
 
         // A deliberately killed service doesn't raise the "tool exited non-zero but the target passed" advisory.
         Assert.DoesNotContain(events, e => e.Payload is DiagnosticEmittedPayload d && d.RuleId == "tamp.tool.nonzero_ignored");
-        Assert.True(BuildCancellationTests.WaitUntil(() => !IsAlive(pid), HangWatch.Guard));
+        Assert.True(BuildCancellationTests.WaitUntil(() => !ProcessSnapshot.IsRunning(pid), HangWatch.Guard));
     }
 
     [Fact]
@@ -240,7 +240,7 @@ public sealed class ManagedProcessTests
         go.Set();
         p.Dispose();
         Assert.True(p.HasExited);
-        Assert.False(IsAlive(p.Pid));
+        Assert.False(ProcessSnapshot.IsRunning(p.Pid));
         await Task.WhenAll(others);
         Assert.Equal(ServiceStopReason.Requested, p.StopReason);
         p.Dispose(); // still idempotent
@@ -260,7 +260,7 @@ public sealed class ManagedProcessTests
             };
             await HangWatch.Within(Task.WhenAll(stops));
             Assert.True(p.HasExited);
-            Assert.False(IsAlive(p.Pid));
+            Assert.False(ProcessSnapshot.IsRunning(p.Pid));
             await HangWatch.Within(p.WaitForExitAsync(ct)); // already complete
         });
         Assert.Single(OnSpan(events, BuildEventTypes.ServiceStopped));
@@ -276,9 +276,9 @@ public sealed class ManagedProcessTests
         var p = await ManagedProcess.StartAsync(
             Shell($"sleep 600 & echo $! > '{pidFile}'; echo ready; wait", ""), Options(SaysReady()));
         var grandchild = int.Parse(File.ReadAllText(pidFile).Trim(), System.Globalization.CultureInfo.InvariantCulture);
-        Assert.True(IsAlive(grandchild));
+        Assert.True(ProcessSnapshot.IsRunning(grandchild));
         await p.DisposeAsync();
-        Assert.True(BuildCancellationTests.WaitUntil(() => !IsAlive(grandchild), HangWatch.Guard), "the service's own child must die too");
+        Assert.True(BuildCancellationTests.WaitUntil(() => !ProcessSnapshot.IsRunning(grandchild), HangWatch.Guard), "the service's own child must die too");
     }
 
     [Fact]
@@ -321,7 +321,7 @@ public sealed class ManagedProcessTests
             await Task.Delay(Timeout.Infinite, ct);
         });
         Assert.Equal(130, result.ExitCode);
-        Assert.False(IsAlive(pid));
+        Assert.False(ProcessSnapshot.IsRunning(pid));
         Assert.Equal(ServiceStopReason.Signal, ((ServiceStoppedPayload)OnSpan(events, BuildEventTypes.ServiceStopped).Single().Payload).Reason);
     }
 
@@ -456,15 +456,6 @@ public sealed class ManagedProcessTests
         l.Start();
         try { return ((IPEndPoint)l.LocalEndpoint).Port; }
         finally { l.Stop(); }
-    }
-
-    // Alive and not a zombie (containers whose PID 1 doesn't reap leave killed orphans as zombies).
-    private static bool IsAlive(int pid)
-    {
-        if (!BuildCancellationTests.IsRunning(pid)) return false;
-        if (!OperatingSystem.IsLinux()) return true;
-        try { return File.ReadAllText($"/proc/{pid}/stat").Split(' ')[2] != "Z"; }
-        catch (IOException) { return false; }
     }
 }
 
