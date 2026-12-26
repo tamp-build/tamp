@@ -76,6 +76,40 @@ jobs:
           path: ./TestResults/**/*.trx
           if-no-files-found: warn
 
+  # A machine with only the .NET 11 SDK. Every other job installs .NET 10 too, and with it a net10.0 build that lacks
+  # <RollForward> starts, so nothing else sees the failure of #240 (tamp#332).
+  # Nothing waits for this job, and nothing may: it is not in the `needs` of `ingest`, whose guard reads the
+  # "build & coverage (...)" jobs only, and the release gate reads the CI workflow, not this one. A failure is a red
+  # nightly and no more.
+  sdk11-only:
+    name: only the .NET 11 SDK
+    if: github.repository == 'tamp-build/tamp'
+    runs-on: ubuntu-latest
+    # By tag, as the 11.0.x of the other jobs: the newest SDK 11 is the one to test. No secret is in this job.
+    container: mcr.microsoft.com/dotnet/sdk:11.0
+    # The runs of this workflow wait for each other, so this one must not hang.
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 1, persist-credentials: false }
+      # RUNNER_TEMP from the environment: `runner.temp` is the path outside the container.
+      - name: tamp init and tamp migrate nuke, with this checkout's packages
+        shell: bash
+        run: bash .github/scripts/sdk11-only.sh "$RUNNER_TEMP/sdk11-only"
+      # The projects that target net11.0. Not the tests that need .NET 10 (a net10.0 tool of this repository, SDK 10),
+      # and not those of a read-only file: the container runs as root, which may write to one.
+      - name: Tests (net11.0)
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          skip='FullyQualifiedName!~.FindingsIngestReceiptTests.&FullyQualifiedName!~.OlderSdkTests.A_Project_Of_An_Older_Sdk_Builds'
+          skip+='&FullyQualifiedName!~.A_Read_Only_File_Stops_The_Run_&FullyQualifiedName!~.Files_That_Cannot_Be_Written_&FullyQualifiedName!~.A_Report_File_That_Cannot_Be_Replaced_'
+          failed=()
+          for project in $(grep -l 'net11\.0' tests/*/*.csproj); do
+            dotnet test "$project" --configuration Release --framework net11.0 --filter "$skip" || failed+=("$project")
+          done
+          [ ${#failed[@]} -eq 0 ] || { echo "::error::Failed with only the .NET 11 SDK: ${failed[*]}"; exit 1; }
+
   ingest:
     name: full ingest → findings
     needs: evidence
