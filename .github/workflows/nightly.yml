@@ -96,13 +96,13 @@ jobs:
       - name: tamp init and tamp migrate nuke, with this checkout's packages
         shell: bash
         run: bash .github/scripts/sdk11-only.sh "$RUNNER_TEMP/sdk11-only"
-      # The projects that target net11.0. Not the tests that need .NET 10 (a net10.0 tool of this repository, SDK 10),
-      # and not those of a read-only file: the container runs as root, which may write to one.
+      # The projects that target net11.0. Not the test that needs SDK 10, and not those of a read-only file:
+      # the container runs as root, which may write to one.
       - name: Tests (net11.0)
         if: ${{ !cancelled() }}
         shell: bash
         run: |
-          skip='FullyQualifiedName!~.FindingsIngestReceiptTests.&FullyQualifiedName!~.OlderSdkTests.A_Project_Of_An_Older_Sdk_Builds'
+          skip='FullyQualifiedName!~.OlderSdkTests.A_Project_Of_An_Older_Sdk_Builds'
           skip+='&FullyQualifiedName!~.A_Read_Only_File_Stops_The_Run_&FullyQualifiedName!~.Files_That_Cannot_Be_Written_&FullyQualifiedName!~.A_Report_File_That_Cannot_Be_Replaced_'
           failed=()
           for project in $(grep -l 'net11\.0' tests/*/*.csproj); do

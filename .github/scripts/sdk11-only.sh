@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #
 # What a user with only the .NET 11 SDK gets: `tamp init` and `tamp migrate nuke`, with the packages of this checkout.
+# And a contributor: Tamp's own build (tamp#396).
 #
 #   sdk11-only.sh <work directory>
 #
@@ -137,6 +138,11 @@ CS
 check "migrate: migrate and --verify" "compiles and starts" tamp migrate nuke --allow-dirty --verify
 check "migrate: --list" "Compile" tamp --list
 check "migrate: Compile" "Compile" tamp Compile
+
+# ---- Tamp's own build
+
+cd "$repo" || exit 1
+check "Tamp's own build: --list" "Compile" dotnet run --project build/Build.csproj -- --list
 
 echo
 if [ ${#failed[@]} -gt 0 ]; then

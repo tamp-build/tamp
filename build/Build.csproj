@@ -19,6 +19,8 @@
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
+    <!-- Run on a newer .NET where .NET 10 is not installed (#396). With .NET 10 it still runs on that. -->
+    <RollForward>Major</RollForward>
     <RootNamespace>Tamp.Build</RootNamespace>
     <AssemblyName>Tamp.Build</AssemblyName>
     <IsPackable>false</IsPackable>
