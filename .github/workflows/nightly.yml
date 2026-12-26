@@ -89,7 +89,11 @@ jobs:
     if: github.repository == 'tamp-build/tamp'
     runs-on: ubuntu-latest
     # By tag, as the 11.0.x of the other jobs: the newest SDK 11 is the one to test. No secret is in this job.
-    container: mcr.microsoft.com/dotnet/sdk:11.0
+    container:
+      image: mcr.microsoft.com/dotnet/sdk:11.0
+      # GitHub runs `tail` as process 1, which never collects the processes left to it. A build a test has killed
+      # then stays listed as a zombie, and the test takes it for running.
+      options: --init
     # The runs of this workflow wait for each other, so this one must not hang.
     timeout-minutes: 45
     steps:
