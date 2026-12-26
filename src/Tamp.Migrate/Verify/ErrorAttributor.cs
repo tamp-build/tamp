@@ -148,7 +148,24 @@ internal sealed class ErrorAttributor
         NukeMigrator.MarkerPrefix + @"\(" + Regex.Escape(NukeMigrator.OutsideRule) + @"\): `(?<path>[^`]+)`", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(2));
 
     public IReadOnlyList<VerifiedError> Attribute(IEnumerable<CompilerError> errors) =>
-        errors.Select(e => new VerifiedError(e.File, e.Line, e.Column, e.EndLine, e.EndColumn, e.Id, e.Message, FlaggedBy(e))).ToList();
+        Follow(errors.Select(e => (Error: e, By: FlaggedBy(e))).ToList())
+            .Select(x => new VerifiedError(x.Error.File, x.Error.Line, x.Error.Column, x.Error.EndLine, x.Error.EndColumn, x.Error.Id, x.Error.Message, x.By)).ToList();
+
+    // `case 1: goto case X;` where X was NUKE's: the compiler finds no such label, and so says of `case 1:` too that control falls
+    // through or out (CS0163, CS8070). That is the marker's only when the section ends in this very goto, and it has the error in X.
+    private List<(CompilerError Error, FlaggedBy? By)> Follow(List<(CompilerError Error, FlaggedBy? By)> all) =>
+        all.Select(x => x.By is null && x.Error.Id is "CS0163" or "CS8070" ? (x.Error, x.By ?? AtItsGoto(x.Error, all)) : x).ToList();
+
+    private FlaggedBy? AtItsGoto(CompilerError e, List<(CompilerError Error, FlaggedBy? By)> all)
+    {
+        if (e.File is null || File(e.File) is not { } found || found.Model.Span(e) is not { } span) return null;
+        var section = found.Model.Root.FindNode(span).FirstAncestorOrSelf<SwitchLabelSyntax>()?.Parent as SwitchSectionSyntax;
+        var last = section?.Statements.LastOrDefault();
+        while (last is BlockSyntax block) last = block.Statements.LastOrDefault();
+        if (last is not GotoStatementSyntax { RawKind: (int)SyntaxKind.GotoCaseStatement, Expression: { } target }) return null;
+        return all.Where(x => x.By is { Via: FlaggedVia.Marker } && x.Error.File is { } file && File(file) is { } at && at.Model == found.Model
+            && at.Model.Span(x.Error) is { } where && target.Span.Contains(where)).Select(x => x.By).FirstOrDefault();
+    }
 
     /// <param name="e">An error whose <see cref="CompilerError.File"/> is relative to the repository root.</param>
     private FlaggedBy? FlaggedBy(CompilerError e)

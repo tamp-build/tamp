@@ -135,12 +135,23 @@ public sealed partial class MigratorTests
             .Migrate([new SourceFile($"{build}/Build.cs", "using Nuke.Common;\nusing Nuke.Common.IO;\n" + OneClass)], all.Keys, all.GetValueOrDefault);
     }
 
-    private const string InTamp = "NUKE takes its root directory from that, before .nuke. Tamp doesn't: it stops on --root, and ignores NUKE_ROOT.";
+    private const string InTamp = "NUKE takes its root directory from that, before .nuke. Tamp doesn't: it stops on such a switch, and ignores such a variable.";
 
     [Theory]
     [InlineData("build.sh", "dotnet run --project build -- --root src \"$@\"", "--root src")]
     [InlineData("build.sh", "dotnet run -- --root \"$(dirname \"$0\")/my src\" \"$@\"", "--root \"$(dirname \"$0\")/my src\"")]
     [InlineData("build.sh", "dotnet run -- --Root 'a b' x", "--root 'a b'")]
+    [InlineData("build.sh", "dotnet run --project build -- -root src", "-root src")]
+    [InlineData("build.ps1", "nuke -Root src", "-root src")]
+    [InlineData("build.sh", "export ROOT=src", "ROOT=src")]
+    [InlineData("build.sh", "export CI=true Root=src", "Root=src")]
+    [InlineData("build.sh", "CI=true ROOT=src dotnet run --project build", "ROOT=src")]
+    [InlineData("build.sh", "ROOT=src; export PATH ROOT", "ROOT=src")]
+    [InlineData("build.sh", "export NukeRoot=src", "NukeRoot=src")]
+    [InlineData("build.cmd", "if not defined ROOT set \"ROOT=C:\\my src\"", "ROOT=C:\\my src")]
+    [InlineData("build.ps1", "$env:Root = 'src'", "Root='src'")]
+    [InlineData("azure-pipelines.yml", "variables:\n  # why\n  root: src\nsteps:\n- script: ./build.cmd", "root: src")]
+    [InlineData(".github/workflows/ci.yml", "env:\n\n  ROOT: src\nrun: nuke", "ROOT: src")]
     [InlineData("build.sh", "dotnet run -- --root", "--root")]
     [InlineData("build.sh", "dotnet run -- --root --skip", "--root")]
     [InlineData("build.sh", "(dotnet run -- --root src)", "--root src")]
@@ -157,8 +168,9 @@ public sealed partial class MigratorTests
     public void A_Root_From_What_Starts_The_Build_Is_Shown_As_Written(string file, string line, string written)
     {
         var result = Started(file, $"first\r\n{line}\r\n");
-        var here = $"{file} (line 2) has {written}. {InTamp}";
-        Assert.Equal(here, Assert.Single(result.Report.Sites, s => s.RuleId == RootRule && s.File == file && s.Line == 2).Marker);
+        var at = 2 + (line.Split(written)[0].Split('\n').Length - 1);
+        var here = $"{file} (line {at}) has {written}. {InTamp}";
+        Assert.Equal(here, Assert.Single(result.Report.Sites, s => s.RuleId == RootRule && s.File == file && s.Line == at).Marker);
         Assert.StartsWith($"RootDirectory can be another folder in Tamp. {here} Its root is the nearest folder with .git, .tamp or a solution in it, from the build's folder upwards. Here that is the folder that was migrated, because of .git. ",
             Assert.Single(result.Report.Sites, s => s.RuleId == RootRule && s.File == "build/Build.cs").Marker, StringComparison.Ordinal);
         Assert.Contains($"// TAMP-MIGRATE({RootRule}): RootDirectory can be", result.Files[0].Text, StringComparison.Ordinal);
@@ -173,11 +185,74 @@ public sealed partial class MigratorTests
     [InlineData("build.sh", "cd \"$NUKE_ROOT\"; x=${NUKE_ROOT:-src}")]
     [InlineData("build.cmd", "if \"%NUKE_ROOT%\"==\"\" exit")]
     [InlineData("build.sh", "MY_NUKE_ROOT=src")]
+    [InlineData("build.sh", "export MY_ROOT=src")]
+    [InlineData("build.sh", "ROOT=$(pwd)\ncd \"$ROOT\"\ndotnet run --project build")]
+    [InlineData("build.sh", "ROOT=src; dotnet run --project build")]
+    [InlineData("build.sh", "ROOT=src cp a b")]
+    [InlineData("build.sh", "nukeRoot=src")]
+    [InlineData("build.ps1", "$Root = 'src'")]
+    [InlineData("build.ps1", "New-PSDrive -Name build -PSProvider FileSystem -Root src")]
+    [InlineData("build.ps1", "Do-It @{ Root = 'src' }")]
+    [InlineData("build.sh", "dotnet run -- --root:src")]
+    [InlineData(".github/workflows/ci.yml", "with:\n  root: src\nrun: nuke")]
+    [InlineData(".github/workflows/ci.yml", "env:\n  ROOT: src\nrun: npm test")]
+    [InlineData(".github/workflows/ci.yml", "root: src\nrun: nuke")]
     [InlineData(".github/workflows/ci.yml", "  - run: pytest --root src")] // not NUKE's
     [InlineData("other.sh", "nuke --root src")]
     [InlineData("tools/build.sh", "nuke --root src")]
     public void Anything_Else_Is_Not_A_Root(string file, string line) =>
         Assert.DoesNotContain(Started(file, line + "\n").Report.Sites, s => s.RuleId == RootRule);
+
+    // NUKE 9.0.4's own, with the names that `nuke :setup` puts in.
+    [Theory]
+    [InlineData("build.sh")]
+    [InlineData("build.cmd")]
+    [InlineData("build.ps1")]
+    public void The_Scripts_Of_NUKEs_Setup_Give_No_Root(string file)
+    {
+        var text = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "nuke-templates", file)).Replace("_BUILD_DIRECTORY_", "build", StringComparison.Ordinal)
+            .Replace("_BUILD_PROJECT_NAME_", "_build", StringComparison.Ordinal).Replace("_ROOT_DIRECTORY_", ".", StringComparison.Ordinal);
+        Assert.Contains("build", text, StringComparison.Ordinal);
+        Assert.DoesNotContain(Started(file, text).Report.Sites, s => s.RuleId == RootRule);
+    }
+
+    // Run with NUKE 9.0.4: with --root other it reads other/.nuke/parameters.json, and never the one here.
+    [Theory]
+    [InlineData("nuke --root other\n", false)]
+    [InlineData("export NUKE_ROOT=other\n", false)]
+    [InlineData("nuke\n", true)]
+    public void The_Solution_Is_Not_Taken_From_A_File_That_NUKE_May_Not_Have_Read(string script, bool written)
+    {
+        var files = new Dictionary<string, string> { [Default] = "{ \"Solution\": \"src/In.sln\" }", ["src/In.sln"] = "", ["build.sh"] = script };
+        MigrationResult Of(string source) => new NukeMigrator(Mapping) { RootMarks = [".nuke", ".git"] }.Migrate([new SourceFile("build/Build.cs", source)], files.Keys, files.GetValueOrDefault);
+        const string why = "Not written in: what starts the build gives the root directory (boilerplate.root-directory), and NUKE read only the parameters file in that folder, which can be another one with another solution.";
+
+        var plain = Of(NukeHeader + "    [Solution] readonly Solution Solution;\n}\n");
+        var component = Of("using Nuke.Common;\nusing Nuke.Components;\nclass Build : NukeBuild, IHazSolution\n{\n}\n");
+        foreach (var text in new[] { plain.Files[0].Text, component.Files[0].Text })
+        {
+            Assert.Equal(written, text.Contains("[Solution(\"src/In.sln\")]", StringComparison.Ordinal));
+            Assert.Equal(!written, text.Contains(why, StringComparison.Ordinal));
+        }
+        if (!written) Assert.EndsWith(why, One(plain, SolutionRule), StringComparison.Ordinal);
+
+        var again = Of(plain.Files[0].Text);
+        Assert.Equal(plain.Files[0].Text, again.Files[0].Text);
+    }
+
+    [Theory]
+    [InlineData("build/packages.lock.json", "{ \"dependencies\": { \"net10.0\": { \"Nuke.Common\": {} } } }", true)]
+    [InlineData("build/packages._build.lock.json", "{ \"nuke.common\": {} }", true)]
+    [InlineData("build/packages.lock.json", "{ \"Tamp.Core\": {} }", false)]
+    [InlineData("src/packages.lock.json", "{ \"Nuke.Common\": {} }", false)]
+    public void A_Lock_File_Of_NUKEs_Has_To_Be_Made_Again(string file, string text, bool said)
+    {
+        var site = Started(file, text).Report.Sites.SingleOrDefault(s => s.RuleId == "boilerplate.lock-file");
+        Assert.Equal(said ? file : null, site?.File);
+        if (!said) return;
+        Assert.Contains("Run dotnet restore --force-evaluate on the build project and commit the file.", site!.Marker, StringComparison.Ordinal);
+        Assert.Contains("NU1004", site.Marker, StringComparison.Ordinal);
+    }
 
     [Fact]
     public void A_Long_Root_Is_Cut_And_Many_Are_Counted()
@@ -192,7 +267,7 @@ public sealed partial class MigratorTests
         string Marker(string marks) => Assert.Single(Started("build.sh", "nuke --root src\n", marks).Report.Sites, s => s.RuleId == RootRule && s.File == "build/Build.cs").Marker!;
         var other = Marker(".nuke ../.git");
         Assert.StartsWith("RootDirectory is another folder in Tamp. NUKE's root directory was the folder that was migrated, which has .nuke.", other, StringComparison.Ordinal);
-        Assert.EndsWith($" That is without what starts the build: build.sh (line 1) has --root src. {InTamp} Where that is another folder, it is the one to get back.", other, StringComparison.Ordinal);
+        Assert.EndsWith($" That is without what starts the build: build.sh (line 1) has --root src. {InTamp} Where that is another folder, it is the one to get back, and NUKE read .nuke/parameters.json only there.", other, StringComparison.Ordinal);
         Assert.Contains(" There is none here. ", Marker(""), StringComparison.Ordinal);
     }
 

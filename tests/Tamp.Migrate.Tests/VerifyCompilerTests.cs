@@ -364,6 +364,14 @@ public sealed class VerifyCompilerTests
         ], why);
     }
 
+    // A lock file of NUKE's, restored in locked mode: the way out is a new one, and locked mode stays on (#393).
+    [Fact]
+    public void A_Lock_File_Of_Other_Packages_Has_To_Be_Made_Again()
+    {
+        var why = Assert.Single(Shown("C:\\repo\\build\\_build.csproj : error NU1004: something else", new NuGetMessage("NU1004", "error", null)));
+        Assert.EndsWith("If the packages of the project were changed, as the migration does, run `dotnet restore --force-evaluate` on it and commit the lock file.", why, StringComparison.Ordinal);
+    }
+
     /// <summary>An assets file with everything in its log that could carry an address or a credential.</summary>
     [Fact]
     public void Of_NuGets_Log_Only_The_Code_The_Level_And_The_Package_Are_Read()
