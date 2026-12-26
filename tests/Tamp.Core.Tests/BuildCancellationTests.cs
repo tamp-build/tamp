@@ -293,10 +293,11 @@ public sealed class BuildCancellationTests
                 if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
                     WaitUntil(() => File.Exists(GrandchildPidFile) && File.ReadAllText(GrandchildPidFile).EndsWith('\n'), HangGuard);
             });
-            // A tool with a child of its own: the whole tree must go.
+            // A tool with a child of its own: the whole tree must go. That child lives for longer than the test waits for
+            // it to be gone (HangGuard), or one that was not killed would end by itself in time and pass for killed.
             var plan = RuntimeInformation.IsOSPlatform(OSPlatform.Windows)
                 ? SleepPlan(120)
-                : new CommandPlan { Executable = "/bin/sh", Arguments = new[] { "-c", $"sleep 120 & echo $! > '{GrandchildPidFile}'; wait" } };
+                : new CommandPlan { Executable = "/bin/sh", Arguments = new[] { "-c", $"sleep 600 & echo $! > '{GrandchildPidFile}'; wait" } };
             try { ProcessRunner.Run(plan, TextWriter.Null, TextWriter.Null); }
             finally
             {
