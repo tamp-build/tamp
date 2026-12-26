@@ -98,7 +98,7 @@ internal static class SafeOutput
         ["NETSDK1004"] = "the packages are not restored.",
         ["NETSDK1005"] = "the packages were restored for another target framework.",
         ["NETSDK1045"] = "the .NET SDK in use does not support the project's target framework. Install a newer SDK, or change global.json or the target framework.",
-        ["NU1004"] = "packages.lock.json does not match the project, and the restore runs in locked mode.",
+        ["NU1004"] = "packages.lock.json does not match the project, and the restore runs in locked mode. If the packages of the project were changed, as the migration does, run `dotnet restore --force-evaluate` on it and commit the lock file.",
         ["NU1008"] = "versions are managed centrally (Directory.Packages.props), and a PackageReference has a Version of its own.",
         ["NU1010"] = "versions are managed centrally, and a PackageReference has no PackageVersion in Directory.Packages.props.",
         ["NU1013"] = "versions are managed centrally, and the repository doesn't allow the VersionOverride a PackageReference has.",

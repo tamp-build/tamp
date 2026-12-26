@@ -24,8 +24,9 @@ internal sealed class SolutionFile(string? path, string? why)
 
     /// <param name="files">NUKE's parameters files.</param>
     /// <param name="exists">Whether a file, by its path from the root directory, is there.</param>
+    /// <param name="rootGiven">What starts the build gives the root directory, and NUKE reads the file in that one only.</param>
     /// <param name="roots">NUKE's root directory and Tamp's. The path is written in only when both are the one with these files.</param>
-    public static SolutionFile Read(IReadOnlyList<(string Path, string Text)> files, Func<string, bool> exists, RootFolders roots)
+    public static SolutionFile Read(IReadOnlyList<(string Path, string Text)> files, Func<string, bool> exists, RootFolders roots, bool rootGiven = false)
     {
         string? found = null, why = null;
         foreach (var (path, text) in files)
@@ -40,6 +41,7 @@ internal sealed class SolutionFile(string? path, string? why)
             }
         }
         if (found is null) return new(null, why);
+        if (rootGiven) return new(null, "what starts the build gives the root directory (boilerplate.root-directory), and NUKE read only the parameters file in that folder, which can be another one with another solution");
         if (Relative(found, out why) is not { } relative) return new(null, why);
         if (!exists(relative)) return new(null, "the file that it names isn't there now. NUKE had no solution then, unless something makes the file first");
         if (roots.Differ) return new(null, "Tamp's root directory is another folder (boilerplate.root-directory)");

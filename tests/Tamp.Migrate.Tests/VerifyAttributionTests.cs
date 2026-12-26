@@ -711,6 +711,49 @@ public sealed class VerifyAttributionTests
         Assert.All(errors, e => Assert.Null(e.FlaggedBy));
     }
 
+    /// <summary>#393: a label that the compiler can't find makes the section fall through too. Only the marker of that very goto has it.</summary>
+    [Theory]
+    [InlineData("goto case Old.X;", "goto case Old.X;", "CS0163", true)]
+    [InlineData("goto case Old.X;", "goto case Old.X;", "CS8070", true)]
+    [InlineData("goto case (int) Old.X;", "{ Go(); { goto case (int) Old.X; } }", "CS0163", true)]
+    [InlineData("goto case Old.X;", "goto case Old.X;", "CS0162", false)]
+    [InlineData("Go(Old.X);", "Go(Old.X);", "CS0163", false)] // falls through by itself
+    [InlineData("if (Go(Old.X)) goto case 2;", "if (Go(Old.X)) goto case 2;", "CS0163", false)]
+    [InlineData("goto case Old.X;", "if (Go()) goto case Old.X;", "CS0163", false)]
+    [InlineData("goto Old;", "goto Old;", "CS0163", false)]
+    public void A_Goto_Case_Has_The_Fall_Through_That_It_Causes(string marked, string body, string id, bool flagged)
+    {
+        const string marker = "                // TAMP-MIGRATE(boilerplate.unmapped-name): Old.X: NUKE's.";
+        var source = Lines("class Build", "{", "    void M(int n)", "    {", "        switch (n)", "        {", "            case 1:",
+            body.Replace(marked, "\n" + marker + "\n" + marked, StringComparison.Ordinal), "            case 2:", "                break;", "        }", "    }", "}");
+
+        var errors = Attribute(source, Error(source, "case 1:", id), Error(source, "Old", "CS0103", occurrence: 2));
+        Assert.Equal(flagged, errors[0].FlaggedBy is not null);
+        if (flagged) Assert.Equal(errors[1].FlaggedBy, errors[0].FlaggedBy);
+    }
+
+    // `goto Continue;` with the marker of an earlier version, and a goto whose error is a field's marker's.
+    [Theory]
+    [InlineData("// TAMP-MIGRATE(boilerplate.build-members): text.", "goto Continue;", "Continue", "CS0159")]
+    [InlineData("", "goto case GitRepository.Tags;", "Tags", "CS1061")]
+    public void Any_Other_Goto_Has_No_Fall_Through(string marker, string body, string at, string id)
+    {
+        var source = Lines("class Build", "{", "    // TAMP-MIGRATE(injection.git-repository): text.", "    [GitRepository] readonly GitRepository GitRepository;", "    void M(int n)", "    {", "        switch (n)", "        {",
+            "            case 1:", "                " + marker, "                " + body, "            case 2:", "                break;", "        }", "    }", "}");
+        var errors = Attribute(source, Error(source, "case 1:", "CS0163"), Error(source, at, id));
+        Assert.Equal([false, true], errors.Select(e => e.FlaggedBy is not null));
+    }
+
+    // The section before falls through by itself, and the goto has an error that isn't the marker's.
+    [Fact]
+    public void Another_Section_And_Another_Error_Stay_Unflagged()
+    {
+        var source = Lines("class Build", "{", "    void M(int n)", "    {", "        switch (n)", "        {", "            case 1:", "                Go();", "            case 2:",
+            "                // TAMP-MIGRATE(boilerplate.unmapped-name): Old.X: NUKE's.", "                goto case Old.X;", "            case 3:", "                goto case Missing;", "        }", "    }", "}");
+        var errors = Attribute(source, Error(source, "case 1:", "CS0163"), Error(source, "case 2:", "CS0163"), Error(source, "case 3:", "CS8070"), Error(source, "Old", "CS0103", occurrence: 2), Error(source, "Missing", "CS0103"));
+        Assert.Equal([false, true, false, true, false], errors.Select(e => e.FlaggedBy is not null));
+    }
+
     /// <summary>#369: a use of a field that became a Secret has the errors at its name, and what is assigned to it. Nothing else in the statement.</summary>
     [Fact]
     public void A_Use_Of_A_Secret_Has_Its_Own_Errors_Only()

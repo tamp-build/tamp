@@ -36,6 +36,7 @@
     `tamp mcp` migration tools, which cannot reference Tamp.Migrate.
   -->
   <ItemGroup>
+    <None Include="nuke-templates\*" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\corpus\migrate\**\*" LinkBase="corpus\migrate" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
