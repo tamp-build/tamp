@@ -129,10 +129,11 @@ jobs:
       contents: read
       actions: read   # the evidence-leg guard reads this run's job conclusions
     env:
-      # Empty on any other ref: the ingest tool stops without it, so a new step that forgets the check of the
-      # ref still cannot post.
+      # Both are empty on any other ref. The ingest tool stops without FINDINGS_TOKEN, so a new step that forgets
+      # the check of the ref still cannot post. And the steps that do run there run that ref's own code, which
+      # needs neither.
       FINDINGS_TOKEN: ${{ github.ref == 'refs/heads/main' && secrets.FINDINGS_TOKEN || '' }}
-      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      ANTHROPIC_API_KEY: ${{ github.ref == 'refs/heads/main' && secrets.ANTHROPIC_API_KEY || '' }}
       EVIDENCE_DIR: ${{ github.workspace }}/artifacts/evidence
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
