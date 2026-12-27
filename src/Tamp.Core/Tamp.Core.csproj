@@ -8,9 +8,14 @@
 
   <PropertyGroup Label="Package">
     <PackageId>Tamp.Core</PackageId>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
     <Description>Tamp's small core: target executor, parameter injection, host detection, secret handling, dry-run support. The lifecycle bet is that this stays small and tool wrappers ship as independently-versioned packages.</Description>
     <IsPackable>true</IsPackable>
   </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="" />
+  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="Microsoft.SourceLink.GitHub" PrivateAssets="All" />
