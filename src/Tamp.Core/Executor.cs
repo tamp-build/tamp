@@ -273,7 +273,10 @@ public sealed class Executor
 
     /// <summary><see cref="GateSideEffectBlocked"/> for one command.</summary>
     private bool GateCommandBlocked(CommandPlan plan, string? targetName, string targetSpanId)
-        => GateSideEffectBlocked(plan.GatedTier, targetName, targetSpanId, $"command '{plan.Executable}'");
+    {
+        _redactionTable.RegisterAll(plan); // before anything says which command it is, also when it does not run
+        return GateSideEffectBlocked(plan.GatedTier, targetName, targetSpanId, $"command '{plan.Executable}'");
+    }
 
     private const string TargetBlockedReason = "blocked: target requires side-effect capability (agent mode; elevate with --allow-side-effects)";
 
@@ -811,7 +814,7 @@ public sealed class Executor
                 var missing = MissingDeclaredArtifacts(spec);
                 if (missing.Count > 0)
                 {
-                    var reason = $"--from fail-closed: '{spec.Name}' is upstream of the slice but its declared artifact(s) are missing: {string.Join(", ", missing)}";
+                    var reason = _redactionTable.Redact($"--from fail-closed: '{spec.Name}' is upstream of the slice but its declared artifact(s) are missing: {string.Join(", ", missing)}");
                     _log.WriteRaw($"==> {spec.Name} FAIL-CLOSED ({reason})");
                     EmitTargetFailure(spec, targetSpanId, TimeSpan.Zero, reason, isRequiresFailure: false, outputTail: null);
                     records.Add(TargetExecutionRecord.Failed(spec.Name, TimeSpan.Zero, reason));
@@ -1089,11 +1092,12 @@ public sealed class Executor
                 // #20, #245: a command the target returned, or one its body started itself, was denied and did not run.
                 // That stops the build under FailureMode.Continue too.
                 sw.Stop();
-                _log.WriteRaw($"==> {spec.Name} BLOCKED ({denied.Message})");
+                var message = _redactionTable.Redact(denied.Message);
+                _log.WriteRaw($"==> {spec.Name} BLOCKED ({message})");
                 capturingOutput.FlushPendingLine();
-                EmitTargetFailure(spec, targetSpanId, sw.Elapsed, denied.Message, isRequiresFailure: false, outputTail: RedactedTail(outputBuffer));
-                records.Add(TargetExecutionRecord.Failed(spec.Name, sw.Elapsed, denied.Message));
-                DiagnosticsProjection.AnnotateTargetTerminal(targetSpan, spec, new TargetTerminalTelemetry(sw.Elapsed, swStartTicks, allocAtStart, workingSetAtStart, gen0AtStart, gen1AtStart, gen2AtStart, cpuAtStart, commandsForThisTarget, TampDiagnostics.Tags.OutcomeFailure, denied.Message));
+                EmitTargetFailure(spec, targetSpanId, sw.Elapsed, message, isRequiresFailure: false, outputTail: RedactedTail(outputBuffer));
+                records.Add(TargetExecutionRecord.Failed(spec.Name, sw.Elapsed, message));
+                DiagnosticsProjection.AnnotateTargetTerminal(targetSpan, spec, new TargetTerminalTelemetry(sw.Elapsed, swStartTicks, allocAtStart, workingSetAtStart, gen0AtStart, gen1AtStart, gen2AtStart, cpuAtStart, commandsForThisTarget, TampDiagnostics.Tags.OutcomeFailure, message));
                 if (!buildFailedAt.HasValue)
                 {
                     buildFailedAt = (spec.Name, 1);
@@ -1259,7 +1263,7 @@ public sealed class Executor
             bool result;
             try { result = c.Predicate(); }
             catch (Exception ex) { return _redactionTable.Redact($"{c.ExpressionText} threw {ex.GetType().Name}: {ex.Message}"); }
-            if (!result) return c.ExpressionText;
+            if (!result) return _redactionTable.Redact(c.ExpressionText);
         }
         return null;
     }

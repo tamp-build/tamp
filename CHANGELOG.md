@@ -21,6 +21,8 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
 
   - the message of an exception that a target throws, for example one that quotes a request: in the event stream (`--events`, `--reporter=json`), in what `[BuildReporter]` reporters send, in trace spans and in `ExecutionRecords`, even when the console showed it hidden;
   - a command that uses the value without listing the secret: in the log, the events, `--dry-run` and `--capture-logs`;
+  - the path and the working directory of a command: in trace spans and metrics. The path of a command that agent enforcement blocks: also in `ExecutionRecords`;
+  - the reason why `--from` stops at a missing artifact, and the condition that skips a target: in `ExecutionRecords`, the condition also in trace spans;
   - the output of a command that a target starts itself with `ProcessRunner.Execute` or `Run`, without a writer of its own, also in a dry run;
   - the message about a parameter that does not bind, the exception that ends a build before it starts or a `--dry-run`, and an exception from a reporter;
   - the default of a parameter, and the description, the tags and the `Produces` of a target: in `--list`, `--list --format json`, `--help` and `list_targets` of `tamp mcp`;

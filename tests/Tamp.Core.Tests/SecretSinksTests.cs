@@ -404,6 +404,119 @@ public sealed class SecretSinksTests : IDisposable
         Assert.Equal("no <Secret:probe>", executor.Run("T").ExecutionRecords.Single().FailureReason);
     }
 
+    private static Executor ExecutorFor(TargetDefinition definition, CapabilityMode capabilities = CapabilityMode.Off, IReadOnlySet<string>? runOnly = null)
+        => new(new TargetGraph(new Dictionary<string, TargetSpec> { ["T"] = definition.Build("T") }), output: TextWriter.Null, capabilityMode: capabilities, runOnly: runOnly);
+
+    /// <summary>What <paramref name="run"/> gives to spans and metrics. Other tests may add theirs.</summary>
+    private static List<string> Telemetry(Action run)
+    {
+        var texts = new List<string>();
+        void Add(string? text) { lock (texts) texts.Add(text ?? ""); }
+        using var spans = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name.StartsWith("Tamp.Build", StringComparison.Ordinal),
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
+            ActivityStopped = a =>
+            {
+                Add(a.DisplayName);
+                Add(a.StatusDescription);
+                foreach (var tag in a.TagObjects) Add($"{tag.Key}={tag.Value}");
+            },
+        };
+        ActivitySource.AddActivityListener(spans);
+        using var metrics = new System.Diagnostics.Metrics.MeterListener
+        {
+            InstrumentPublished = (instrument, listener) =>
+            {
+                if (instrument.Meter.Name.StartsWith("Tamp", StringComparison.Ordinal)) listener.EnableMeasurementEvents(instrument);
+            },
+        };
+        void Measured(string name, ReadOnlySpan<KeyValuePair<string, object?>> tags)
+        {
+            foreach (var tag in tags) Add($"{name}: {tag.Key}={tag.Value}");
+        }
+        metrics.SetMeasurementEventCallback<long>((instrument, _, tags, _) => Measured(instrument.Name, tags));
+        metrics.SetMeasurementEventCallback<double>((instrument, _, tags, _) => Measured(instrument.Name, tags));
+        metrics.Start();
+
+        run();
+
+        lock (texts) return [.. texts];
+    }
+
+    /// <summary>The command is the only one to know the secret, and it does not run.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void The_Path_Of_A_Blocked_Command_Is_Redacted_In_Records_And_Spans(bool returned)
+    {
+        var plan = new CommandPlan { Executable = $"/opt/{Value}/tool", Arguments = [], Secrets = [new Secret("probe", Value)] };
+        var definition = new TargetDefinition();
+        if (returned) definition.Executes(() => plan);
+        else definition.Executes(() => { ProcessRunner.Execute(plan); });
+
+        ExecutionResult? result = null;
+        var telemetry = Telemetry(() => result = ExecutorFor(definition, CapabilityMode.Agent).Run("T"));
+
+        var reason = result!.ExecutionRecords.Single().FailureReason!;
+        Assert.Contains("'/opt/<Secret:probe>/tool'", reason, StringComparison.Ordinal);
+        Assert.DoesNotContain(Value, reason, StringComparison.Ordinal);
+        Assert.Contains(telemetry, t => t.Contains("'/opt/<Secret:probe>/tool'", StringComparison.Ordinal));
+        Assert.DoesNotContain(telemetry, t => t.Contains(Value, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void The_Missing_Artifact_That_Stops_A_Slice_Is_Redacted_In_The_Record()
+    {
+        var definition = new TargetDefinition();
+        definition.Produces($"out-{Guid.NewGuid():N}/{Value}/*.zip").Executes(() => { });
+        var executor = ExecutorFor(definition, runOnly: new HashSet<string>());
+        executor.RedactionTable.Register(new Secret("probe", Value));
+
+        var reason = executor.Run("T").ExecutionRecords.Single().FailureReason!;
+
+        Assert.Contains("fail-closed", reason, StringComparison.Ordinal);
+        Assert.Contains("/<Secret:probe>/*.zip", reason, StringComparison.Ordinal);
+        Assert.DoesNotContain(Value, reason, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void The_Condition_That_Skips_A_Target_Is_Redacted_In_Records_And_Spans()
+    {
+        var definition = new TargetDefinition();
+        definition.OnlyWhen(() => Environment.GetEnvironmentVariable("TAMP_TEST_NOT_SET") == "purple-elephant-sings").Executes(() => { });
+        var executor = ExecutorFor(definition);
+        executor.RedactionTable.Register(new Secret("probe", Value));
+
+        ExecutionResult? result = null;
+        var telemetry = Telemetry(() => result = executor.Run("T"));
+
+        Assert.Contains("<Secret:probe>", result!.ExecutionRecords.Single().FailureReason, StringComparison.Ordinal);
+        Assert.Contains(telemetry, t => t.Contains("<Secret:probe>", StringComparison.Ordinal));
+        Assert.DoesNotContain(telemetry, t => t.Contains(Value, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void The_Path_And_The_Directory_Of_A_Command_Are_Redacted_In_Spans_And_Metrics()
+    {
+        var directory = Directory.CreateDirectory(_dir.File(Value)).FullName;
+        // The program has to be there, so its name is the other secret.
+        var plan = Echo("hello") with { WorkingDirectory = directory };
+        var definition = new TargetDefinition();
+        definition.Executes(() => plan);
+        var executor = ExecutorFor(definition);
+        executor.RedactionTable.Register(new Secret("probe", Value));
+        executor.RedactionTable.Register(new Secret("program", plan.Executable));
+
+        var telemetry = Telemetry(() => Assert.Equal(0, executor.Run("T").ExitCode));
+
+        Assert.Contains("command:<Secret:program>", telemetry);
+        Assert.Contains("tamp.cmd.executable=<Secret:program>", telemetry);
+        Assert.Contains(telemetry, t => t.StartsWith("tamp.cmd.working_directory=", StringComparison.Ordinal) && t.EndsWith("<Secret:probe>", StringComparison.Ordinal));
+        Assert.Contains(telemetry, t => t.Contains(": tamp.cmd.executable=<Secret:program>", StringComparison.Ordinal));
+        Assert.DoesNotContain(telemetry, t => t.Contains(Value, StringComparison.Ordinal));
+    }
+
     /// <summary>The shape of a 2048-bit PEM key: 25 full lines and a short one. The text is no key.</summary>
     public static readonly string PemShape = "-----BEGIN PROBE-----\n"
         + string.Concat(Enumerable.Range(0, 25).Select(i => new string((char)('a' + i), 64) + "\n")) + "zz9=\n-----END PROBE-----\n";

@@ -114,13 +114,14 @@ public static class ProcessRunner
         foreach (var (k, v) in plan.Environment)
             psi.Environment[k] = v;
 
-        // ── Diagnostics: per-command span (ADR 0018).
-        using var span = TampDiagnostics.CommandsSource.StartActivity($"command:{plan.Executable}", ActivityKind.Client);
+        // ── Diagnostics: per-command span (ADR 0018), and the metrics below.
+        var shownExecutable = Redact(plan.Executable);
+        using var span = TampDiagnostics.CommandsSource.StartActivity($"command:{shownExecutable}", ActivityKind.Client);
         if (span is not null)
         {
-            span.SetTag(TampDiagnostics.Tags.CmdExecutable, plan.Executable);
+            span.SetTag(TampDiagnostics.Tags.CmdExecutable, shownExecutable);
             span.SetTag(TampDiagnostics.Tags.CmdArgsCount, plan.Arguments.Count);
-            if (plan.WorkingDirectory is not null) span.SetTag(TampDiagnostics.Tags.CmdWorkingDirectory, plan.WorkingDirectory);
+            if (plan.WorkingDirectory is not null) span.SetTag(TampDiagnostics.Tags.CmdWorkingDirectory, Redact(plan.WorkingDirectory));
             span.SetTag(TampDiagnostics.Tags.CmdHadStdin, plan.StandardInput is not null);
             span.SetTag(TampDiagnostics.Tags.CmdHadSecrets, plan.Secrets.Count > 0);
             if (sourceTargetName is not null) span.SetTag(TampDiagnostics.Tags.CmdSourceTarget, sourceTargetName);
@@ -205,13 +206,13 @@ public static class ProcessRunner
                 outcome == TampDiagnostics.Tags.OutcomeSuccess ? null : $"exit {process.ExitCode}");
         }
         TampDiagnostics.CommandsExecuted.Add(1,
-            new KeyValuePair<string, object?>(TampDiagnostics.Tags.CmdExecutable, plan.Executable),
+            new KeyValuePair<string, object?>(TampDiagnostics.Tags.CmdExecutable, shownExecutable),
             new KeyValuePair<string, object?>(TampDiagnostics.Tags.OutcomeKey, outcome));
         TampDiagnostics.CommandDurationMs.Record(durationMs,
-            new KeyValuePair<string, object?>(TampDiagnostics.Tags.CmdExecutable, plan.Executable),
+            new KeyValuePair<string, object?>(TampDiagnostics.Tags.CmdExecutable, shownExecutable),
             new KeyValuePair<string, object?>(TampDiagnostics.Tags.OutcomeKey, outcome));
         TampDiagnostics.CommandPeakMemoryBytes.Record(peakWs,
-            new KeyValuePair<string, object?>(TampDiagnostics.Tags.CmdExecutable, plan.Executable),
+            new KeyValuePair<string, object?>(TampDiagnostics.Tags.CmdExecutable, shownExecutable),
             new KeyValuePair<string, object?>(TampDiagnostics.Tags.OutcomeKey, outcome));
 
         ThrowIfStoppedByCancellation(plan, cancellation, process.ExitCode);
