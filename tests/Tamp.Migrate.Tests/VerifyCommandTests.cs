@@ -207,6 +207,72 @@ public sealed class VerifyCommandTests : IDisposable
         Assert.Contains($"| `build/Build.cs:{unflagged.Line}` | CS0103 |", markdown, StringComparison.Ordinal);
     }
 
+    // ------------------------------------------------------------------ an error in a marked statement that isn't the marker's (#364)
+
+    /// <summary>
+    /// The three rows of the issue passed: the marker of the statement claimed every error in it. The three controls, the same
+    /// error with no such marker, never did.
+    /// </summary>
+    [Theory]
+    [InlineData("Target B => _ => _.Requires(() => NoSuch.Thing).Executes(() => { });", "CS0103", "target_dsl.requires")]
+    [InlineData("void B() { Log.Information(\"x {A}\", NoSuch.Thing); }", "CS0103", "logging.serilog")]
+    [InlineData("void B() { Log.Information(\"x {A}\", Take(\"s\")); }", "CS1503", "logging.serilog")]
+    [InlineData("void B() { Console.WriteLine(NoSuch.Thing); }", "CS0103", null)]
+    [InlineData("void B() { Assert.True(NoSuch.Thing, \"x\"); }", "CS0103", null)]
+    [InlineData("Target B => _ => _.Requires(() => IsLocalBuild).Executes(() => { Console.WriteLine(NoSuch.Thing); });", "CS0103", null)]
+    public void An_Error_No_Marker_Speaks_Of_Exits_Four_Whatever_Statement_It_Is_In(string member, string id, string? marker)
+    {
+        Write("using Serilog;\n" + Head + $"    {member}\n    static string Take(int value) => value.ToString();\n}}\n");
+
+        var (exit, verify, _) = Verify("--allow-dirty");
+
+        Assert.Equal(MigrateExitCodes.UnflaggedErrors, exit);
+        Assert.Equal(id, Assert.Single(verify.Diagnostics, d => d.FlaggedBy is null).Id);
+        if (marker is not null) Assert.Contains($"TAMP-MIGRATE({marker})", File.ReadAllText(Path.Combine(_root, "build", "Build.cs")), StringComparison.Ordinal);
+    }
+
+    /// <summary>The same statements without it: every error is the marker's, and the migration passes.</summary>
+    [Theory]
+    [InlineData("AbsolutePath Feed => null; Target B => _ => _.Requires(() => Feed).Executes(() => { });", "CS0029", "target_dsl.requires")]
+    [InlineData("void B() { Log.Information(\"x {A}\", Take(5)); }", "CS0103", "logging.serilog")]
+    public void An_Error_The_Marker_Speaks_Of_Is_Still_Its(string member, string id, string marker)
+    {
+        Write("using Serilog;\n" + Head + $"    {member}\n    static string Take(int value) => value.ToString();\n}}\n");
+
+        var (exit, verify, _) = Verify("--allow-dirty");
+
+        Assert.Equal(MigrateExitCodes.Success, exit);
+        Assert.Contains(verify.Diagnostics, d => d.Id == id && d.FlaggedBy?.RuleId == marker);
+    }
+
+    /// <summary>A settings object in a field, and each form of a settings lambda: the field's setter that takes another type now is what its marker is about.</summary>
+    [Theory]
+    [InlineData("\"Release\"", "CS1503", "tool.dotnet")]
+    [InlineData("NoSuch.Thing", "CS0103", null)]
+    public void A_Setter_That_Differs_On_A_Settings_Field_Is_Its_Markers(string value, string id, string? marker)
+    {
+        Write("using Nuke.Common.Tools.DotNet;\nusing static Nuke.Common.Tools.DotNet.DotNetTasks;\n" + Head + $$"""
+                static DotNetBuildSettings Common = new DotNetBuildSettings().SetConfiguration({{value}});
+                Target B => _ => _.Executes(() =>
+                {
+                    DotNetBuild(s => Common);
+                    DotNetBuild(_ => Common.SetNoRestore(true));
+                    DotNetBuild((s) => s);
+                    DotNetBuild(s => (s));
+                    DotNetBuild(s => { return s; });
+                    DotNetBuild(delegate (DotNetBuildSettings s) { return s; });
+                    DotNetBuild(s => s!);
+                });
+            }
+
+            """);
+
+        var (exit, verify, _) = Verify("--allow-dirty");
+
+        Assert.Equal(marker is null ? MigrateExitCodes.UnflaggedErrors : MigrateExitCodes.Success, exit);
+        Assert.Equal(marker, Assert.Single(verify.Diagnostics, d => d.Id == id && d.Line < 40 && (d.Message.Contains("Configuration", StringComparison.Ordinal) || d.Message.Contains("NoSuch", StringComparison.Ordinal))).FlaggedBy?.RuleId);
+    }
+
     // ------------------------------------------------------------------ compiles, and then (tamp-build/tamp#281)
 
     /// <summary>What <c>.DependsOn(IsLocalBuild ? Compile : Test)</c> is left as: marked, compiling, and refused by Tamp on every run.</summary>
@@ -459,17 +525,16 @@ public sealed class VerifyCommandTests : IDisposable
 
     /// <summary>
     /// The compiler stops at a syntax error and reports nothing of the later stages. Here the syntax error is
-    /// in a marked statement, so every error in the list is flagged, and the unmarked broken call two lines
+    /// in a marked directive, so every error in the list is flagged, and the unmarked broken call further
     /// down has not been reported at all. That is not a pass: exit 5, status <c>incomplete</c>.
     /// </summary>
     [Fact]
     public void A_Partial_Error_List_With_No_Unflagged_Error_Is_Not_A_Pass()
     {
-        Write(Head + """
+        Write("using Nuke.Common..Utilities;\n" + Head + """
                 Target Publish => _ => _
                     .Executes(() =>
                     {
-                        Log.Information("published" ;
                         NoSuchHelper.Announce();
                     });
             }

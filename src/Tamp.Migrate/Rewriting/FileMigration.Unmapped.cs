@@ -3,6 +3,7 @@ using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Tamp.Migrate.Mapping;
 using Tamp.Migrate.Report;
+using Tamp.Migrate.Verify;
 
 namespace Tamp.Migrate.Rewriting;
 
@@ -88,11 +89,11 @@ internal sealed partial class FileMigration
         return isType ? AttributeClass(text) : BuildMember(name, null);
     }
 
-    // In the arguments of a call that has a marker which says all of it: `.WhenSkipped(DependencyBehavior.Skip)`, or a tool
+    // In the arguments of a call whose marker claims this name too: `.WhenSkipped(DependencyBehavior.Skip)`, or a tool
     // call left as written, for a name of the same tool.
     private bool InMarkedCall(SimpleNameSyntax name, string id) => name.Ancestors().TakeWhile(n => n is not (StatementSyntax or MemberDeclarationSyntax)).OfType<InvocationExpressionSyntax>()
         .Any(i => i.ArgumentList.Span.Contains(name.Span) && Syntax.InvokedName(i) is { } called
-            && (Rules("invocation").Any(r => r.Tier == Tier.Manual && r.Names.Contains(called) && Says(Anchor(i), r.Id))
+            && (Rules("invocation").Any(r => r.Id == MarkerClaims.SaysItsArgument && MarkerClaims.ArgumentsSaid.Contains(name.Identifier.Text) && r.Names.Contains(called) && Says(Anchor(i), r.Id))
                 || (_mapping.Tools.Any(t => t.Id == id && called.StartsWith(t.NukeClass[..^"Tasks".Length], StringComparison.Ordinal)) && Says(Anchor(i), id))));
 
     // `class MyActionsAttribute : GitHubActionsAttribute`: an attribute of NUKE's, by the name of its class.

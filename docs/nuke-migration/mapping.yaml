@@ -959,7 +959,7 @@ rules:
     nuke: "items.ForEach(x => ...) / items.ForEachLazy(x => ...) (Nuke.Common.Utilities.Collections)"
     tamp: "foreach (var x in items) ..."
     match: { kind: invocation, names: [ForEach, ForEachLazy], namespace: Nuke.Common.Utilities.Collections }
-    marker: "ForEach and ForEachLazy on a sequence are NUKE's extensions, and Tamp has neither. Write a foreach loop, or .ToList().ForEach(...). ForEachLazy ran its action while the result was enumerated: Select(x => { ...; return x; })."
+    marker: "ForEach and ForEachLazy on a sequence are NUKE's extensions, and Tamp has neither. Write a foreach loop, or .ToList().ForEach(...). A method of NUKE's that it was given by name is one of the path itself: ForEach(DeleteDirectory) is foreach (var x in items) x.DeleteDirectory(). ForEachLazy ran its action while the result was enumerated: Select(x => { ...; return x; })."
     note: "Only in a file that imports the namespace. List<T> has a ForEach of its own: a receiver that is plainly a List is not marked, and neither is a ForEach that the build or .NET declares."
 
   # ---- injection ----

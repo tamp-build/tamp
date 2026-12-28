@@ -41,7 +41,7 @@ public sealed class VerifyAttributionTests
 
     /// <summary>
     /// The reviewer's case, on canned diagnostics (VerifyCommandTests has it through the real rewriter): the
-    /// marker is there for <c>.OnlyWhen(..)</c>. It has that call. It does not have the body of
+    /// marker is there for <c>.OnlyWhen(..)</c>. It has that call. It does not have its condition, the body of
     /// <c>Executes</c>, in either lambda form, or any other call of the chain.
     /// </summary>
     [Fact]
@@ -67,20 +67,21 @@ public sealed class VerifyAttributionTests
             Error(source, "MissingCondition", "CS0103"),
             Error(source, "SharedBuildHelpers", "CS0103"),
             Error(source, "MissingTarget", "CS0103"),
-            Error(source, "OtherHelpers", "CS0103"));
+            Error(source, "OtherHelpers", "CS0103"),
+            Error(source, "OnlyWhen", "CS1501"));
 
-        Assert.Equal(new FlaggedBy(FlaggedVia.Marker, "target_dsl.only-when", File, 3), errors[0].FlaggedBy);
+        Assert.Null(errors[0].FlaggedBy); // what the condition reads: the marker says nothing of it (#364)
         Assert.Null(errors[1].FlaggedBy); // the block of Executes
         Assert.Null(errors[2].FlaggedBy); // another call of the chain, before the one the marker is for
         Assert.Null(errors[3].FlaggedBy); // an expression lambda of another call, also before it in the chain
+        Assert.Equal(new FlaggedBy(FlaggedVia.Marker, "target_dsl.only-when", File, 3), errors[4].FlaggedBy);
     }
 
     [Fact]
-    public void A_Marker_Whose_Rule_Names_No_Call_Claims_The_Member_Less_The_Block_Bodies_Of_Its_Lambdas()
+    public void A_Tools_Marker_On_A_Member_Claims_The_Call_It_Names_And_Nothing_Else_Of_The_Member()
     {
-        // `tool.dotnet` is a tool family's id, not a rule with names: the marker can be about anything in the
-        // target's own code, so it has all of that. What it can't be about is a statement in a lambda's block:
-        // the rewriter would have put the marker on that statement.
+        // `tool.dotnet` is a tool family's id, not a rule with names: the marker names the call. It is not about what the call
+        // is given, nor about the rest of the target's chain (#364).
         var source = Lines(
             "class Build",
             "{",
@@ -102,12 +103,13 @@ public sealed class VerifyAttributionTests
             Error(source, "MissingTarget", "CS0103"),
             Error(source, "MissingProject", "CS0103"),
             Error(source, "MissingSetting", "CS0103"),
-            Error(source, "SharedBuildHelpers", "CS0103"));
+            Error(source, "SharedBuildHelpers", "CS0103"),
+            Error(source, "DotNetPublish", "CS0103", occurrence: 2),
+            Error(source, "DotNetPublish", "CS0103", occurrence: 4));
 
-        Assert.NotNull(errors[0].FlaggedBy);
-        Assert.NotNull(errors[1].FlaggedBy); // an expression lambda is the target's own code
-        Assert.NotNull(errors[2].FlaggedBy);
-        Assert.Null(errors[3].FlaggedBy);
+        Assert.All(errors.Take(4), e => Assert.Null(e.FlaggedBy));
+        Assert.Equal(new FlaggedBy(FlaggedVia.Marker, "tool.dotnet", File, 3), errors[4].FlaggedBy); // an expression lambda is the target's own code
+        Assert.Equal(new FlaggedBy(FlaggedVia.Marker, "tool.dotnet", File, 8), errors[5].FlaggedBy);
     }
 
     /// <summary>A method's own body stays with the marker above the method: the NSwag case (<c>BuildDefaults</c>).</summary>
@@ -125,7 +127,7 @@ public sealed class VerifyAttributionTests
             "    }",
             "}");
 
-        var errors = Attribute(source, Error(source, "SetAssemblyVersion", "CS1061"), Error(source, "InLambda", "CS0103"));
+        var errors = Attribute(source, Error(source, "SetAssemblyVersion", "CS1061") with { Message = "'DotNetBuildSettings' does not contain a definition for 'SetAssemblyVersion'" }, Error(source, "InLambda", "CS0103"));
 
         Assert.Equal(new FlaggedBy(FlaggedVia.Marker, "tool.dotnet", File, 3), errors[0].FlaggedBy);
         Assert.Null(errors[1].FlaggedBy);
@@ -140,7 +142,7 @@ public sealed class VerifyAttributionTests
             "    void Run()",
             "    {",
             "        // TAMP-MIGRATE(injection.solution-all-projects): confirm",
-            "        foreach (var project in Solution.MissingProjects)",
+            "        foreach (var project in Solution.AllProjects)",
             "        {",
             "            InLoop.Call();",
             "        }",
@@ -150,15 +152,17 @@ public sealed class VerifyAttributionTests
             "}");
 
         var errors = Attribute(source,
-            Error(source, "MissingProjects", "CS1061"),
+            Error(source, "AllProjects", "CS1061"),
             Error(source, "InLoop", "CS0103"),
             Error(source, "MissingSetting", "CS0103"),
-            Error(source, "InBlock", "CS0103"));
+            Error(source, "InBlock", "CS0103"),
+            Error(source, "DotNetPack", "CS0103", occurrence: 2));
 
         Assert.Equal("injection.solution-all-projects", errors[0].FlaggedBy?.RuleId);
         Assert.Null(errors[1].FlaggedBy); // the loop's body: a site there has its marker there
-        Assert.Equal("tool.dotnet", errors[2].FlaggedBy?.RuleId); // an expression lambda is the statement's own code
-        Assert.Null(errors[3].FlaggedBy); // a lambda's block is not
+        Assert.Null(errors[2].FlaggedBy); // what the call is given
+        Assert.Null(errors[3].FlaggedBy); // a lambda's block
+        Assert.Equal("tool.dotnet", errors[4].FlaggedBy?.RuleId); // an expression lambda is the statement's own code
     }
 
     [Fact]
@@ -179,7 +183,7 @@ public sealed class VerifyAttributionTests
             "    Target Other => _ => _.Executes(() => Elsewhere.Call());",
             "}");
 
-        var errors = Attribute(source, Error(source, "Missing", "CS0103"), Error(source, "Log", "CS0103"), Error(source, "Elsewhere", "CS0103"));
+        var errors = Attribute(source, Error(source, "OnlyWhen", "CS1501"), Error(source, "Log", "CS0103"), Error(source, "Elsewhere", "CS0103"));
 
         Assert.Equal(new FlaggedBy(FlaggedVia.Marker, "target_dsl.only-when", File, 3), errors[0].FlaggedBy);
         Assert.Equal(new FlaggedBy(FlaggedVia.Marker, "logging.serilog", File, 8), errors[1].FlaggedBy);

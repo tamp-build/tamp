@@ -86,14 +86,11 @@ internal static class Verifier
     {
         var wrapper = mapping.Rules.FirstOrDefault(r => r is { MatchKind: "own_attribute", Extensions.Count: > 0 });
         var settings = wrapper is null ? null : wrapper.Members.Concat(wrapper.Extensions).ToHashSet(StringComparer.Ordinal);
+        var claims = MarkerClaims.For(mapping);
         var names = mapping.Rules.ToDictionary(r => r.Id, r =>
         {
             var set = new HashSet<string>(r.Names, StringComparer.Ordinal);
-            if (r.RewriteTo is { } to)
-            {
-                if (r.RewriteKind == "rename") set.Add(to);
-                else if (TemplateCall.Match(to) is { Success: true } call) set.Add(call.Groups["name"].Value);
-            }
+            if (Renamed(r) is { } to) set.Add(to);
             if (r.Handler == "configuration-class") set.Add("Configuration");
             if (r.MatchKind == "outside_file") set.UnionWith(mapping.NamesOfNuke);
             if (r.MatchKind == "own_attribute") return new RuleScope([], NamesOnly: true) { Inherited = r.Members, Extensions = r.Extensions.Count > 0 ? r.Extensions : null, Bases = r.Names.Select(n => n[(n.LastIndexOf('.') + 1)..]).ToHashSet(StringComparer.Ordinal), ConvertsTo = r.ConvertsTo };
@@ -101,10 +98,15 @@ internal static class Verifier
             if (r.MatchKind == "package_name") return new RuleScope([], NamesOnly: true);
             if (r.MatchKind == "ambiguous_type") return new RuleScope([], NamesOnly: true) { Ambiguous = true };
             if (r.MatchKind == "tool_call") return new RuleScope([], NamesOnly: true) { ToolCalls = true };
-            return new RuleScope(set, NamesOnly: r.MatchKind is "nuke_name" or "nuke_tool" or "build_member") { OnSettings = r.MatchKind == "nuke_name" ? settings : null };
+            return new RuleScope(set, NamesOnly: r.MatchKind is "nuke_name" or "nuke_tool" or "build_member") { Claims = claims(r.Id), OnSettings = r.MatchKind == "nuke_name" ? settings : null };
         }, StringComparer.Ordinal);
-        return id => names.GetValueOrDefault(id) ?? RuleScope.None;
+        return id => names.GetValueOrDefault(id) ?? RuleScope.None with { Claims = claims(id) };
     }
+
+    /// <summary>The name that a rule's rewrite puts in place of the one it matches; null when there is none.</summary>
+    internal static string? Renamed(MappingRule rule) => rule.RewriteTo is not { } to ? null
+        : rule.RewriteKind == "rename" ? to
+        : TemplateCall.Match(to) is { Success: true } call ? call.Groups["name"].Value : null;
 
     // "{receiver}.FailureMode(FailureMode.Continue)" -> FailureMode
     private static readonly System.Text.RegularExpressions.Regex TemplateCall = new(

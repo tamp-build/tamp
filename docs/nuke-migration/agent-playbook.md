@@ -52,7 +52,7 @@ For each step:
 
 1. Find the rule id in the mapping reference and do what its row and the marker say.
 2. Delete the marker once what it flags is settled. A marker that only asks you to confirm something is settled when you have checked it.
-3. Compile. This rewrites `tamp-migration.md` and `.json`: commit `build/` only, and `git restore` those two. Errors should fall and unflagged errors must stay at 0. If a new unflagged error appears, fix it before you go on.
+3. Compile. This rewrites `tamp-migration.md` and `.json`: commit `build/` only, and `git restore` those two. Errors should fall and unflagged errors must stay at 0. If a new unflagged error appears, fix it before you go on. A marker accounts for what it is about, not for everything in its statement: a wrong argument in a marked `Log.Information(...)` is unflagged.
 4. Commit, with the rule id and the decision in the message.
 
 The graph cannot be checked in this phase: Tamp has no graph to show until the build compiles. From the first compile without errors on, verify starts the build too. That runs the build class's constructor and field initializers, and no target.

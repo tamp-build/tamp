@@ -41,6 +41,9 @@ internal sealed record RuleScope(IReadOnlyCollection<string> Names, bool NamesOn
     /// <summary>The rule is about uses of a field that became a <c>Secret</c>: also what is assigned to one, where the compiler puts the error at the value.</summary>
     public bool Secrets { get; init; }
 
+    /// <summary>What a marker of the rule claims of the statement or member it is above. Null for an id the mapping has no rule for: the names its text starts with.</summary>
+    public Claim? Claims { get; init; }
+
     /// <summary>It claims some errors by what the compiler says, besides those at a name.</summary>
     public bool ByMessage => Ambiguous || Secrets || Extensions is not null || ConvertsTo is not null || OnSettings is not null || ToolCalls;
 }
@@ -56,16 +59,17 @@ internal sealed record RuleScope(IReadOnlyCollection<string> Names, bool NamesOn
 ///
 /// An error is flagged in one of three ways, tried in this order. Everything else is unflagged.
 /// <list type="number">
-/// <item><b>In place.</b> It starts in the code a marker sits on. The rewriter puts a marker above the nearest
+/// <item><b>In place.</b> It starts in the code a marker sits on, and it is one that the marker's rule is about
+/// (<see cref="MarkerClaims"/>). The rewriter puts a marker above the nearest
 /// using, statement or member around the site it is about, so a site in a statement has its marker on that
 /// statement, and the claim stops where another statement would carry its own. A marker above a
 /// <em>statement</em> has that statement less the statements nested in it: above <c>foreach (…) { … }</c>, the
 /// header and not the body. A marker above a <em>member</em> has the member less the block bodies of the
 /// lambdas in it: above a target, its fluent chain and expression lambdas, not the block of its
-/// <c>Executes(() =&gt; { … })</c>. Two kinds of marker are narrower still, because their rule says what they
-/// are about. One above a member whose rule names a call found in it (<c>OnlyWhen</c>) claims that call and
-/// its arguments. One above a <em>type</em> claims the attributes and base-list entries its rule names, and
-/// nothing else of the type.</item>
+/// <c>Executes(() =&gt; { … })</c>. That is where it is looked for, not what it has: another error in the same
+/// statement, in the arguments of the rule's own call too, is unflagged. A marker above a <em>using</em> has the
+/// directive, which is one name. One above a <em>type</em> is about the attributes and base-list entries its rule
+/// names, and nothing else of the type.</item>
 /// <item><b>At a declaration.</b> The failing expression is, or hangs off, a field, property, method or event
 /// of the same type whose declaration carries a marker that is about the declaration: <c>GitRepository.Tags</c>
 /// under the marker on the <c>[GitRepository]</c> field. Only the root of the receiver chain counts, never an
@@ -93,7 +97,7 @@ internal sealed class ErrorAttributor
 
     // Markers about what happens when the build runs (what a parameter is called, the order of a target's bodies).
     // The code under one compiles as it stands, so no compiler error is ever its doing.
-    private static readonly HashSet<string> AboutNoCode = new(StringComparer.Ordinal) { "injection.parameter-name", "injection.parameter-switch", "injection.parameter-unbound", "injection.parameters-file", "injection.solution-file", "boilerplate.root-directory", "target_dsl.executes-order", "target_dsl.produces-outside-root", "logging.serilog-logger" };
+    private static readonly HashSet<string> AboutNoCode = new(StringComparer.Ordinal) { "injection.parameter-name", "injection.parameter-switch", "injection.parameter-unbound", "injection.parameters-file", "injection.solution-file", "boilerplate.root-directory", "target_dsl.executes-order", "target_dsl.produces-outside-root", "target_dsl.redeclared-target", "logging.serilog-logger" };
 
     private readonly Dictionary<string, FileModel> _files = new(StringComparer.Ordinal);
     private readonly Dictionary<(string Type, string Member), FlaggedBy> _declarations = [];
@@ -104,6 +108,8 @@ internal sealed class ErrorAttributor
     // The names of methods that take what only NUKE had: `Acme(ArgumentStringHandler arguments)`, `AcmePush(Configure<AcmeSettings> c)`.
     private readonly HashSet<string> _takesArguments = new(StringComparer.Ordinal);
     private readonly HashSet<string> _takesConfigure = new(StringComparer.Ordinal);
+    // The build's classes that are a Tamp build, or one of NUKE's still: `Build.IsLocalBuild` is that build's own member.
+    private readonly HashSet<string> _buildClasses = new(StringComparer.Ordinal);
     private readonly FlaggedBy? _project;
     private readonly IReadOnlyCollection<string> _projectNames;
 
@@ -132,6 +138,13 @@ internal sealed class ErrorAttributor
                 if (takes.Contains("ArgumentStringHandler")) _takesArguments.Add(method.Identifier.Text);
                 if (takes.Contains("Configure") || takes.Contains("CombinatorialConfigure")) _takesConfigure.Add(method.Identifier.Text);
             }
+        }
+        var classes = _files.Values.SelectMany(m => m.Root.DescendantNodes().OfType<ClassDeclarationSyntax>()).ToList();
+        for (var found = -1; found != _buildClasses.Count;)
+        {
+            found = _buildClasses.Count;
+            _buildClasses.UnionWith(classes.Where(c => c.BaseList?.Types.Any(t => FileModel.SimpleName(t.Type) is { } of && (of is "NukeBuild" or nameof(TampBuild) || _buildClasses.Contains(of))) == true)
+                .Select(c => c.Identifier.Text).ToList());
         }
         _project = project is null ? null : ProjectMarker(project);
         _projectNames = _project is null ? [] : ruleNames(_project.RuleId).Names;
@@ -175,7 +188,7 @@ internal sealed class ErrorAttributor
 
         // 1. In place: the innermost claim the error starts in.
         var node = file.Root.FindNode(span, getInnermostNodeForTie: true);
-        var region = file.Regions.Where(r => r.Contains(span.Start) && (r.Only is null || IsAbout(e, node, r.Only, r.Names))).OrderBy(r => r.Span.Length).ThenBy(r => r.Line).FirstOrDefault();
+        var region = file.Regions.Where(r => r.Contains(span.Start) && (r.Claims?.Invoke(new ErrorSite(e, node, r.Marker, _buildClasses)) ?? (r.Only is null || IsAbout(e, node, r.Only, r.Names)))).OrderBy(r => r.Span.Length).ThenBy(r => r.Line).FirstOrDefault();
         if (region is not null) return new FlaggedBy(FlaggedVia.Marker, region.RuleId, path, region.Line);
 
         // 3. At the build project. (Tried before 2 only because a using directive has no expression to look at.)
@@ -378,6 +391,12 @@ internal sealed class ErrorAttributor
         /// <summary>Only the errors the rule has by what the compiler says (<see cref="RuleScope.ByMessage"/>); null when it is every error there.</summary>
         public RuleScope? Only { get; init; }
 
+        /// <summary>Only the errors that the marker's rule is about; null when it is every error there.</summary>
+        public Claim? Claims { get; init; }
+
+        /// <summary>The marker's text, from after the rule's id.</summary>
+        public string Marker { get; init; } = "";
+
         /// <summary>The names the marker starts with.</summary>
         public IReadOnlyCollection<string> Names { get; init; } = [];
 
@@ -433,9 +452,16 @@ internal sealed class ErrorAttributor
                         continue;
                     }
                     var names = scope.Names;
+                    var text = trivia.ToString()[(match.Index + match.Length)..].Split('\n')[0];
+                    if (scope.Claims is null && anchor is not (UsingDirectiveSyntax or BaseTypeDeclarationSyntax or BaseNamespaceDeclarationSyntax))
+                    {
+                        // A tool with no counterpart, or a rule of somebody's own: what the marker names.
+                        model.Regions.AddRange(Named(anchor, NamesIn(text)).Select(span => new Region(span, [], id, line)));
+                        continue;
+                    }
                     var nested = Own(anchor).Where(n => Nested(anchor, n)).Select(n => n.Span).ToList();
-                    foreach (var span in Claimed(anchor, names))
-                        model.Regions.Add(new Region(span, nested, id, line));
+                    foreach (var (span, whole) in Claimed(anchor, names))
+                        model.Regions.Add(new Region(span, nested, id, line) { Claims = whole ? null : scope.Claims, Marker = text });
                     foreach (var name in Declared(anchor, names))
                         model.Declarations.Add(((TypePath(anchor.Parent!), name), new FlaggedBy(FlaggedVia.Declaration, id, source.Path, line)));
                 }
@@ -575,27 +601,23 @@ internal sealed class ErrorAttributor
                 && (inherited.Contains(name.Text) || name.Text is "TypeId" or "Match" or "IsDefaultAttribute");
         }
 
-        // What a marker on this node claims by containment (before the nested statements are taken out).
-        private static IEnumerable<TextSpan> Claimed(SyntaxNode anchor, IReadOnlyCollection<string> names)
+        // Where a marker on this node claims (before the nested statements are taken out), and whether it has every error there:
+        // the code is then one name, the rule's. Anywhere else it has only what its rule is about (MarkerClaims).
+        private static IEnumerable<(TextSpan Span, bool Whole)> Claimed(SyntaxNode anchor, IReadOnlyCollection<string> names)
         {
             switch (anchor)
             {
                 case BaseTypeDeclarationSyntax type:
                     return type.AttributeLists.SelectMany(l => l.Attributes)
-                        .Where(a => names.Contains(Syntax.AttributeName(a))).Select(a => a.Span)
-                        .Concat((type.BaseList?.Types ?? default).Where(t => SimpleName(t.Type) is { } n && (names.Contains(n) || (n.EndsWith("Attribute", StringComparison.Ordinal) && names.Contains(n[..^"Attribute".Length])))).Select(t => t.Span))
+                        .Where(a => names.Contains(Syntax.AttributeName(a))).Select(a => (a.Span, false))
+                        .Concat((type.BaseList?.Types ?? default).Where(t => SimpleName(t.Type) is { } n && (names.Contains(n) || (n.EndsWith("Attribute", StringComparison.Ordinal) && names.Contains(n[..^"Attribute".Length])))).Select(t => (t.Span, true)))
                         // `where T : INukeBuild` left in place under a marker (a directive around it).
                         .Concat(Syntax.ConstraintClauses(type).SelectMany(c => c.Constraints).OfType<TypeConstraintSyntax>()
-                            .Where(c => SimpleName(c.Type) is { } n && names.Contains(n)).Select(c => c.Span));
+                            .Where(c => SimpleName(c.Type) is { } n && names.Contains(n)).Select(c => (c.Span, true)));
                 case BaseNamespaceDeclarationSyntax:
                     return [];
-                case MemberDeclarationSyntax:
-                    // A marker that is there for a call in the member (`.OnlyWhen(...)` in a target's chain) has
-                    // that call, not the rest of the chain.
-                    var calls = Own(anchor).OfType<InvocationExpressionSyntax>().Where(i => Called(i) is { } called && names.Contains(called.Identifier.Text)).ToList();
-                    return calls.Count > 0 ? calls.Select(Call) : [anchor.Span];
                 default:
-                    return [anchor.Span];
+                    return [(anchor.Span, anchor is UsingDirectiveSyntax)];
             }
         }
 
@@ -606,16 +628,6 @@ internal sealed class ErrorAttributor
             SimpleNameSyntax name => name,
             _ => null,
         };
-
-        // A call, from its name to its closing parenthesis. In a fluent chain the receiver is the calls before
-        // it, which are not this marker's; a plain receiver (`Log` in `Log.Information(..)`) is part of the call.
-        private static TextSpan Call(InvocationExpressionSyntax invocation)
-        {
-            var start = invocation.Expression is MemberAccessExpressionSyntax access
-                ? access.Expression.DescendantNodesAndSelf().OfType<InvocationExpressionSyntax>().Any() ? access.Name.SpanStart : access.SpanStart
-                : Called(invocation)!.SpanStart;
-            return TextSpan.FromBounds(start, invocation.Span.End);
-        }
 
         // The members a marker flags at their declaration: only when the marker is about the declaration, which
         // shows in its head (an attribute, the declared type or the member's own name is one the rule names).
