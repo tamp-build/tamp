@@ -311,7 +311,7 @@ public sealed partial class ComponentsTests
             + string.Concat(Enumerable.Range(0, Levels).Select(i => $"    ITargetDefinition H{i}(ITargetDefinition d) => H{i + 1}(H{i + 1}(d));\n"))
             + $"    ITargetDefinition H{Levels}(ITargetDefinition d) => d.Executes(() => DotNetBuild());\n    Target Q => _ => H0(_).Executes(() => {{ }});\n}}\n";
 
-        var (output, _) = await Task.Run(() => Run(source)).WaitAsync(TimeSpan.FromMinutes(2));
+        var (output, _) = await Task.Run(() => Run(source, new MigrationOptions(TampVersion: "1.21.2"))).WaitAsync(TimeSpan.FromMinutes(2));
 
         HasMarker(output, "target_dsl.executes-order");
     }

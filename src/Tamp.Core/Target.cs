@@ -260,7 +260,8 @@ public interface ITargetDefinition
     ITargetDefinition FailureMode(FailureMode mode);
     ITargetDefinition Retry(int count, Backoff backoff, params int[] retryableExitCodes);
 
-    // The work
+    // The work. Bodies from several Executes calls run in declaration order, whichever overloads they use, and the
+    // commands a body returns finish before the next body starts (#280).
 
     /// <summary>
     /// Run a void-returning block — for non-command work (file I/O, log lines, computing
@@ -302,7 +303,7 @@ public interface ITargetDefinition
     /// <summary>
     /// Run an enumerable of <see cref="CommandPlan"/>s in order. Use this overload when a
     /// single target needs to invoke multiple commands sequentially (typical: Restore +
-    /// Build + Test). Each plan runs in its own process; failure of one stops the chain.
+    /// Build + Test). Each plan runs in its own process; failure of one stops the chain, later bodies included.
     /// </summary>
     ITargetDefinition Executes(Func<IEnumerable<CommandPlan>> planFactory);
 
@@ -386,6 +387,7 @@ internal sealed class TargetDefinition : ITargetDefinition
     private readonly List<Func<IEnumerable<CommandPlan>>> _planFactories = [];
     private readonly List<Func<Task>> _asyncActions = [];
     private readonly List<Func<Task<IEnumerable<CommandPlan>>>> _asyncPlanFactories = [];
+    private readonly List<TargetBodyKind> _bodyOrder = [];
 
     private Phase _phase;
     private PhaseDescriptor? _phaseDescriptor;
@@ -722,36 +724,42 @@ internal sealed class TargetDefinition : ITargetDefinition
     public ITargetDefinition Executes(Action action)
     {
         _actions.Add(action);
+        _bodyOrder.Add(TargetBodyKind.Action);
         return this;
     }
 
     public ITargetDefinition Executes(Func<CommandPlan> planFactory)
     {
         _planFactories.Add(() => [planFactory()]);
+        _bodyOrder.Add(TargetBodyKind.Plans);
         return this;
     }
 
     public ITargetDefinition Executes(Func<IEnumerable<CommandPlan>> planFactory)
     {
         _planFactories.Add(planFactory);
+        _bodyOrder.Add(TargetBodyKind.Plans);
         return this;
     }
 
     public ITargetDefinition Executes(Func<Task> asyncAction)
     {
         _asyncActions.Add(asyncAction);
+        _bodyOrder.Add(TargetBodyKind.AsyncAction);
         return this;
     }
 
     public ITargetDefinition Executes(Func<Task<CommandPlan>> asyncPlanFactory)
     {
         _asyncPlanFactories.Add(async () => new[] { await asyncPlanFactory().ConfigureAwait(false) });
+        _bodyOrder.Add(TargetBodyKind.AsyncPlans);
         return this;
     }
 
     public ITargetDefinition Executes(Func<Task<IEnumerable<CommandPlan>>> asyncPlanFactory)
     {
         _asyncPlanFactories.Add(asyncPlanFactory);
+        _bodyOrder.Add(TargetBodyKind.AsyncPlans);
         return this;
     }
 
@@ -799,6 +807,7 @@ internal sealed class TargetDefinition : ITargetDefinition
         PlanFactories = _planFactories.ToArray(),
         AsyncActions = _asyncActions.ToArray(),
         AsyncPlanFactories = _asyncPlanFactories.ToArray(),
+        BodyOrder = _bodyOrder.ToArray(),
     };
 }
 
@@ -865,4 +874,41 @@ public sealed record TargetSpec
     /// overloads. Awaited synchronously then dispatched like the sync PlanFactories.</summary>
     public IReadOnlyList<Func<Task<IEnumerable<CommandPlan>>>> AsyncPlanFactories { get; init; }
         = Array.Empty<Func<Task<IEnumerable<CommandPlan>>>>();
+
+    /// <summary>
+    /// The kind of each <c>Executes</c> body in declaration order (#280): the n-th entry of a kind is the n-th item of
+    /// that kind's list above. Empty on a spec that was not built by the fluent chain.
+    /// </summary>
+    internal IReadOnlyList<TargetBodyKind> BodyOrder { get; init; } = Array.Empty<TargetBodyKind>();
+
+    /// <summary>
+    /// The bodies in the order they run. Invoking one runs its code, or builds its commands for the caller to run
+    /// before it moves on. Async bodies are awaited here with <c>GetAwaiter().GetResult()</c>, so the caller sees the
+    /// original exception and not an <see cref="AggregateException"/> (TAM-181).
+    /// </summary>
+    /// <remarks>
+    /// A spec written by hand, or copied with one of its lists replaced, has no order that covers every body. Nothing
+    /// is dropped: code runs first and then the commands, as it did for every target before #280.
+    /// </remarks>
+    internal IReadOnlyList<TargetBody> BodiesInOrder()
+    {
+        TargetBody[] bodies =
+        [
+            .. Actions.Select(a => new TargetBody(TargetBodyKind.Action, () => { a(); return []; })),
+            .. AsyncActions.Select(a => new TargetBody(TargetBodyKind.AsyncAction, () => { a().GetAwaiter().GetResult(); return []; })),
+            .. PlanFactories.Select(f => new TargetBody(TargetBodyKind.Plans, f)),
+            .. AsyncPlanFactories.Select(f => new TargetBody(TargetBodyKind.AsyncPlans, () => f().GetAwaiter().GetResult())),
+        ];
+        // The same number of each kind, or the order is not about these bodies.
+        if (!BodyOrder.Order().SequenceEqual(bodies.Select(b => b.Kind))) return bodies;
+
+        var next = bodies.GroupBy(b => b.Kind).ToDictionary(g => g.Key, g => new Queue<TargetBody>(g));
+        return BodyOrder.Select(kind => next[kind].Dequeue()).ToArray();
+    }
 }
+
+/// <summary>The four kinds of <c>Executes</c> body, in the order a spec without a declaration order runs them.</summary>
+internal enum TargetBodyKind { Action, AsyncAction, Plans, AsyncPlans }
+
+/// <summary>One <c>Executes</c> body. <paramref name="Run"/> does its work and gives the commands to run after it.</summary>
+internal sealed record TargetBody(TargetBodyKind Kind, Func<IEnumerable<CommandPlan>> Run);

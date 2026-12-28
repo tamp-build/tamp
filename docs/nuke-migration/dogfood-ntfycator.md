@@ -135,7 +135,7 @@ What is good enough:
 What is not:
 
 1. **A clean `--verify` can mean a build that cannot start.** `.DependsOn(((ICompile)this).Compile)` and `.DependsOn(From<ICompile>().Compile)` are ordinary ways to name a component's target in NUKE. They are recorded as applied and break every run. This is the opposite of "flagged, never guessed", and it is specific to components builds.
-2. **Two more conversions change behaviour without a marker**: the order of chained `Executes`, and `Produces` with an absolute path.
+2. **Two more conversions change behaviour without a marker**: the order of chained `Executes`, and `Produces` with an absolute path. (Neither does from 1.22.0 on: Tamp runs the bodies as written and accepts such a path, [#280](https://github.com/tamp-build/tamp/issues/280).)
 3. **Some advice is wrong or missing**: which package a `PackageDownload` becomes, the `ReportGenerator.Run` call, and that parameter and secret names change.
 
 Conditions for dropping the label:

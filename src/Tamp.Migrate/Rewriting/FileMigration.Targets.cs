@@ -303,16 +303,17 @@ internal sealed partial class FileMigration
 
     // ---------------------------------------------------------------- what a target runs, and what it produces
 
-    // Tamp runs a target's bodies by kind, not as written: code, then async code, then the commands that bodies
-    // return, then the ones async bodies return (Executor.RunTarget; tamp-build/tamp#280).
+    // Before 1.22.0 Tamp ran a target's bodies by kind, not as written: code, then async code, then the commands that
+    // bodies return, then the ones async bodies return (tamp-build/tamp#280).
     private enum Body { Code, AsyncCode, Commands, AsyncCommands }
 
     private List<ToolFamily> _families = [];
 
     // One marker for a target whose bodies run in another order than NUKE's, which is the order they are written in.
+    // Only for a build pinned to a Tamp that does so.
     private void ExecutesOrder()
     {
-        if (Rules("invocation").FirstOrDefault(r => r.Handler == "executes-order") is not { } rule) return;
+        if (Rules("invocation").FirstOrDefault(r => r.Handler == "executes-order") is not { Since: { } since } rule || !IsForOlderTamp(since)) return;
         foreach (var target in Root.DescendantNodes().OfType<MemberDeclarationSyntax>().Where(m => m is not (TypeDeclarationSyntax or BaseNamespaceDeclarationSyntax)))
         {
             var bodies = AddedBodies(target).OrderBy(b => b.At).ToList();
