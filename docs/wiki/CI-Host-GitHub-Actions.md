@@ -66,7 +66,9 @@ gh.MaskValue(secretValue);
 
 `AppendStepSummary` writes to the `GITHUB_STEP_SUMMARY` file — its content shows on the Actions run page, after the job log. Useful for producing a structured "what happened" summary alongside the human-readable log.
 
-`MaskValue` emits `::add-mask::<value>`. After this command, GitHub will redact the value from subsequent log lines server-side. Note that secrets registered with the executor's `RedactionTable` are already redacted client-side before reaching GH; `MaskValue` is for cases where a value reaches GH outside Tamp's writer (rare).
+`MaskValue` emits `::add-mask::<value>`. After this command, the runner redacts the value from subsequent log lines. A value with several lines gets one command per line, without the lines of fewer than six characters: a mask for `{` would hide every brace in the log. Every longer line is masked, also an ordinary phrase such as `kind: Config` ([why it matters](Logging-And-Verbosity#secret-redaction)).
+
+You don't have to call this for a `[Secret]` member: when a run starts, it masks the value of every one that has a value, however it got it. `MaskValue` is for a value that a target computes or fetches while it runs.
 
 ## Recipes
 

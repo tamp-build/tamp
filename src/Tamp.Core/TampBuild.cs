@@ -348,35 +348,37 @@ public abstract partial class TampBuild
     /// </summary>
     /// <remarks>
     /// <list type="bullet">
-    ///   <item><b>GitHub Actions</b> — emits <c>::add-mask::&lt;value&gt;</c>.
+    ///   <item><b>GitHub Actions</b> — <see cref="GitHubActionsHost.MaskValue"/>.
     ///         Subsequent occurrences in stdout / stderr are replaced
     ///         with <c>***</c> by the runner.</item>
-    ///   <item><b>Azure DevOps</b> — emits
-    ///         <c>##vso[task.setvariable variable=...;issecret=true]&lt;value&gt;</c>
+    ///   <item><b>Azure DevOps</b> — <see cref="AzureDevOpsHost.SetSecretVariable"/>,
     ///         which registers the value with the Azure Pipelines
-    ///         secret store + masking.</item>
+    ///         secret store + masking. A value with line breaks inside is only
+    ///         masked: the agent fails the step on such a secret variable.</item>
     ///   <item><b>TeamCity / Jenkins / GitLab / Travis / others</b> —
     ///         no portable equivalent; relies on Tamp's in-process
     ///         redaction only.</item>
     ///   <item><b>Local</b> — no-op; nothing reads the instruction.</item>
     /// </list>
     /// </remarks>
-    private static void RegisterSecretForCiMasking(Secret secret)
+    /// <param name="secret">The secret.</param>
+    /// <param name="setVariable">On Azure DevOps, also set the variable <c>TAMP_SECRET_&lt;name&gt;</c>.</param>
+    private static void RegisterSecretForCiMasking(Secret secret, bool setVariable)
     {
-        var host = HostProfileBuilder.Build();
-        if (host.Ci is null) return;
-
         var value = secret.Reveal();
-        switch (host.Ci)
+        switch (HostProfileBuilder.Build().Ci)
         {
             case CiVendor.GitHubActions:
-                Console.WriteLine($"::add-mask::{value}");
+                new GitHubActionsHost().MaskValue(value);
+                break;
+            case CiVendor.AzureDevOps when !setVariable || SecretForms.IsMultiLine(value.TrimEnd('\r', '\n')):
+                new AzureDevOpsHost().MaskValue(value);
                 break;
             case CiVendor.AzureDevOps:
                 // The variable name is just the secret's label; the
                 // important bit is issecret=true which registers the
                 // value with the pipeline's masking store.
-                Console.WriteLine($"##vso[task.setvariable variable=TAMP_SECRET_{secret.Name};issecret=true]{value}");
+                new AzureDevOpsHost().SetSecretVariable($"TAMP_SECRET_{secret.Name}", value);
                 break;
             // Other vendors: no portable instruction. Rely on in-process redaction.
         }
@@ -390,12 +392,17 @@ public abstract partial class TampBuild
         NdjsonEventSink? eventSink = null;
         NdjsonEventSink? stdoutEventSink = null;   // --reporter=json: canonical stream to stdout
         TextWriter? savedConsoleOut = null;        // real stdout, restored in the finally
+        var redaction = new RedactionTable();      // of the whole build; the executor uses it, too
+        using var redactionScope = redaction.Activate();
         try
         {
             // #72: `--verify-redaction` proves the --capture-logs secret-redaction path on-disk and
             // runs nothing else. Needs no build graph, so handle it first — it always works.
             if (IsVerifyRedactionInvocation(args))
                 return RunRedactionSelfTest(Console.Out);
+
+            // From here on, what is known of the secrets is hidden, also when the build cannot even be created.
+            foreach (var secret in SecretBinder.InEnvironment(typeof(T), Environment.GetEnvironmentVariable)) redaction.Register(secret);
 
             build = new T();
 
@@ -411,15 +418,42 @@ public abstract partial class TampBuild
             // Parameter binding happens before target discovery so that any
             // [Parameter] reads inside a target's authoring lambda see the
             // resolved values.
-            ParameterBinder.Bind(build, args, Environment.GetEnvironmentVariable,
-                tolerateInjectionFailures: listOnly);
+            try
+            {
+                ParameterBinder.Bind(build, args, Environment.GetEnvironmentVariable,
+                    tolerateInjectionFailures: listOnly);
+            }
+            catch (Exception)
+            {
+                // The message quotes the value that did not fit, which can also be a secret from the OS store or one the
+                // build script assigned. (Binding secrets first in every run would read properties before their time.)
+                try { SecretBinder.Bind(build, Environment.GetEnvironmentVariable); }
+                catch (Exception) { /* the first failure is the one to report */ }
+                foreach (var secret in SecretBinder.Values(build)) redaction.Register(secret);
+                throw;
+            }
 
             // Secret binding: env-var leg (TAM-78). The onResolved callback
             // emits CI-vendor masking instructions (e.g. ::add-mask:: on
             // GitHub Actions) so subsequent log lines don't leak the value.
             // The interactive prompt comes later (RequiredSecrets), when a
             // target is reached whose .Requires() needs a missing secret.
-            SecretBinder.Bind(build, Environment.GetEnvironmentVariable, RegisterSecretForCiMasking);
+            var masked = new HashSet<string>(StringComparer.Ordinal);
+            SecretBinder.Bind(build, Environment.GetEnvironmentVariable, secret =>
+            {
+                RegisterSecretForCiMasking(secret, setVariable: true);
+                masked.Add(secret.Reveal());
+            });
+
+            // Whether or not a command lists it, and however it got its value.
+            foreach (var secret in SecretBinder.Values(build))
+            {
+                redaction.Register(secret);
+                if (masked.Add(secret.Reveal())) RegisterSecretForCiMasking(secret, setVariable: false);
+                if (!listOnly && SecretForms.VisibleLinesToWarnAbout(secret.Reveal()) is > 0 and var visible)
+                    Console.Error.WriteLine($"tamp: warning: secret '{secret.Name}' has {visible} line{(visible == 1 ? "" : "s")} of fewer than " +
+                        $"{SecretForms.MinLineLength} characters. Where such a line appears without the rest, it is not hidden.");
+            }
 
             var targets = CollectTargets(build);
 
@@ -427,7 +461,7 @@ public abstract partial class TampBuild
             // default-target / unknown-flag machinery so it always works, even alongside a typo.
             if (IsHelpInvocation(args))
             {
-                PrintHelp(targets);
+                PrintHelp(targets, redaction);
                 return 0;
             }
 
@@ -527,11 +561,11 @@ public abstract partial class TampBuild
             {
                 if (format == OutputFormat.Json)
                 {
-                    PrintTargetCatalogJson(targets, build, showAll);
+                    PrintTargetCatalogJson(targets, build, showAll, redaction);
                 }
                 else
                 {
-                    PrintTargetList(targets, tree: listMode is ListMode.Tree, showAll);
+                    PrintTargetList(targets, tree: listMode is ListMode.Tree, showAll, redaction);
                 }
                 return 0;
             }
@@ -681,7 +715,13 @@ public abstract partial class TampBuild
         }
         catch (InvalidOperationException ex)
         {
-            Console.Error.WriteLine($"tamp: {ex.Message}");
+            Console.Error.WriteLine($"tamp: {redaction.Redact(ex.Message)}");
+            return 1;
+        }
+        // Any other exception ends the process, and .NET then prints all of it. Not one that quotes a secret.
+        catch (Exception ex) when (ex.ToString() is var text && redaction.Redact(text) != text)
+        {
+            Console.Error.WriteLine($"tamp: {redaction.Redact(ex.ToString())}");
             return 1;
         }
         finally
@@ -938,7 +978,7 @@ public abstract partial class TampBuild
     }
 
     /// <summary>Print usage — recognized flags plus callable targets — and run nothing (#70).</summary>
-    private static void PrintHelp(IReadOnlyDictionary<string, TargetSpec> targets)
+    private static void PrintHelp(IReadOnlyDictionary<string, TargetSpec> targets, RedactionTable redaction)
     {
         PrintBanner(Console.Out);
         var w = Console.Out;
@@ -965,7 +1005,7 @@ public abstract partial class TampBuild
         w.WriteLine();
         w.WriteLine("Any other `--name value` binds a [Parameter] declared on the build.");
         w.WriteLine();
-        PrintTargetList(targets, tree: false, showAll: false);
+        PrintTargetList(targets, tree: false, showAll: false, redaction);
     }
 
     /// <summary>Parse the build invocation: zero-or-more target names plus mode flags.</summary>
@@ -1133,7 +1173,7 @@ public abstract partial class TampBuild
             $"Unknown --verbosity value '{value}'. Use quiet, minimal, normal, verbose, or diagnostic."),
     };
 
-    private static void PrintTargetList(IReadOnlyDictionary<string, TargetSpec> targets, bool tree, bool showAll)
+    private static void PrintTargetList(IReadOnlyDictionary<string, TargetSpec> targets, bool tree, bool showAll, RedactionTable redaction)
     {
         if (targets.Count == 0)
         {
@@ -1159,7 +1199,7 @@ public abstract partial class TampBuild
         foreach (var t in sorted)
         {
             var phase = t.Phase == Phase.None ? string.Empty : $" [{t.Phase}]";
-            var desc = string.IsNullOrEmpty(t.Description) ? string.Empty : $"  — {t.Description}";
+            var desc = string.IsNullOrEmpty(t.Description) ? string.Empty : $"  — {redaction.Redact(t.Description)}";
             var marker = (showAll && t.IsInternal) ? " (internal)" : string.Empty;
             Console.WriteLine($"{t.Name}{phase}{marker}{desc}");
             if (tree && t.Dependencies.Count > 0)

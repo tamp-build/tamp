@@ -8,6 +8,41 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
 
 ## [Unreleased]
 
+### Security
+
+- **On GitHub Actions and Azure DevOps, a secret with several lines was printed in the CI log.** At the start of a run, Tamp tells the CI server to mask the value of a `[Secret]`. It wrote the value as it is into a command that ends at the end of the line. So the first line of a private key, a service-account JSON or a kubeconfig was masked, and every other line was printed as plain text. This happened with every version since 1.0.1, without any call in the build script. It also happened in `GitHubActionsHost.MaskValue` and `AzureDevOpsHost.SetSecretVariable`, in every version. Now the lines are masked one by one, and none is printed.
+
+  - **If a `[Secret]` with several lines was set in a CI run, treat it as known to everyone who can read the logs: replace it, and delete the old logs.** Values with one line were not printed by this, not even with a line break at the end.
+  - A value with one line that contains text such as `%0A` or, on Azure DevOps, `%3B` was masked in the wrong form, so the CI server did not hide it. This works now.
+  - A `[Secret]` that the build script assigns or computes itself is now masked on the CI server, too.
+  - **Azure DevOps:** a secret with several lines no longer sets the variable `TAMP_SECRET_<name>`, which held only its first line. `SetSecretVariable` with such a value now usually fails the step, because the agent refuses it ("Secrets cannot contain multiple lines"). Before, the variable silently got the first line.
+
+- **A `[Secret]` was hidden only after a command had listed it in `Secrets`, and not everywhere.** Now the value of every `[Secret]` member that has one when the run starts is hidden in all of the places below, and so is one that is typed at the prompt. **If your build uses a secret in its own code** (an HTTP call, `Reveal()` in an argument), check old logs, event files, and the folders `.tamp/logs` and `.tamp/cache` (the file `input-hashes.json`) for the value. Delete them, and replace the secret if you find it. These could contain it:
+
+  - the message of an exception that a target throws, for example one that quotes a request: in the event stream (`--events`, `--reporter=json`), in what `[BuildReporter]` reporters send, in trace spans and in `ExecutionRecords`, even when the console showed it hidden;
+  - a command that uses the value without listing the secret: in the log, the events, `--dry-run` and `--capture-logs`;
+  - the path and the working directory of a command: in trace spans and metrics. The path of a command that agent enforcement blocks: also in `ExecutionRecords`;
+  - the reason why `--from` stops at a missing artifact, and the condition that skips a target: in `ExecutionRecords`, the condition also in trace spans;
+  - the output of a command that a target starts itself with `ProcessRunner.Execute` or `Run`, without a writer of its own, also in a dry run;
+  - the message about a parameter that does not bind, the exception that ends a build before it starts or a `--dry-run`, and an exception from a reporter;
+  - the default of a parameter, and the description, the tags and the `Produces` of a target: in `--list`, `--list --format json`, `--help` and `list_targets` of `tamp mcp`;
+  - what a target passes to `BuildEvents.Diagnostic`, `Artifact`, `Conformance` and `ServiceReady`;
+  - the text an `InputHash` returns, in the events and in `.tamp/cache/input-hashes.json`. If it contains a secret, a SHA-256 hash of it is written now, so a new value still counts as a change;
+  - the answers of `tamp mcp`, when it runs on a CI server and a build fails early, or writes the masking commands to standard error.
+
+- **A secret with a double quote in it was printed by `--dry-run`**, even if the command listed it. The quote is printed as `\"`, and `SetProperty` writes it as `%22`; Tamp looked only for the value as it is. These forms are now hidden, and so is the one `DotNetCoverage.Collect` writes. If you have such a secret and printed commands with it, replace it.
+
+- **What you may notice, and what is still not hidden:**
+
+  - You see `<Secret:name>` in more places. If the value of a `[Secret]` is a common word, as in a test setup, that word is hidden wherever it appears.
+  - **Every line of a secret with several lines counts as secret.** With a kubeconfig or a `.env` file as `[Secret]`, ordinary lines such as `kind: Config`, `users:` or `NODE_ENV=production` are hidden everywhere in the log, by Tamp and by the CI server. Put only the token or the password into a `[Secret]` where you can.
+  - Lines of fewer than six characters are not hidden where they stand alone, because a mask for `{` would hide every brace in the log. The run now prints a warning on standard error if these lines hold more than eight letters or digits together, or if no line of the secret is long enough to be hidden.
+  - **On Windows, a secret with non-ASCII characters such as `é` can still reach the log in clear** when the console is not set to UTF-8: Tamp does not recognise it in the output of a tool that prints UTF-8, and the mask command for the CI server contains `?` or another byte instead of the character. Run `chcp 65001` in the same script before the build, or use a secret with ASCII characters only.
+  - The hash that is written for an `InputHash` text with a secret in it lets someone find a short or guessable secret by trying values. Do not build an input hash from a secret, and do not publish `.tamp/cache/input-hashes.json` or put it in a cache that others can read.
+  - A `[Secret]` that gets its value while a target runs is not hidden until a command lists it. This and the other limits are in the [documentation](docs/wiki/Logging-And-Verbosity.md#secret-redaction).
+  - An exception that quotes a secret and would have crashed the build process now ends it with exit code 1 and a message.
+  - A secret that is only spaces is no longer registered: it replaced the spaces in the log.
+
 ### Fixed
 
 - **`[Solution]` loads the same solution on every machine** ([#385](https://github.com/tamp-build/tamp/issues/385)). With several solutions in the root and no path on the attribute, Tamp takes the first one. That was the first the file system listed, which on Linux is in no particular order: a build could load `Client.sln` on Windows and `Server.sln` on a Linux runner.

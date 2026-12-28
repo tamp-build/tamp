@@ -264,6 +264,35 @@ public sealed class McpToolsTests
         }
     }
 
+    /// <summary>On CI a build starts by telling the CI server the values to mask, on the output an error quotes.</summary>
+    [Theory]
+    [InlineData("::add-mask::purple-elephant")]
+    [InlineData("##vso[task.setsecret]purple-elephant")]
+    [InlineData("##vso[task.setvariable variable=TAMP_SECRET_x;issecret=true]purple-elephant")]
+    public void An_Error_Does_Not_Quote_The_Values_To_Mask(string command)
+    {
+        foreach (var answer in ReadTools(1, $"before\r\n{command}\r\nafter", ""))
+        {
+            using var error = JsonDocument.Parse(answer);
+            Assert.Equal("before\r\nafter", error.RootElement.GetProperty("stdout").GetString());
+        }
+    }
+
+    /// <summary>The same for the other output, in the answers of run_target and of get_result after it (a build can end with -1, too).</summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(BuildProjectInvoker.NotRun)]
+    public void RunTarget_And_GetResult_Do_Not_Quote_The_Values_To_Mask(int exitCode)
+    {
+        var tools = new TampMcpTools(new FakeInvoker { Handler = _ => (exitCode, "", "before\n::add-mask::purple-elephant\nafter\n") });
+
+        foreach (var answer in new[] { tools.RunTarget("Push"), tools.GetResult("Push") })
+        {
+            Assert.Contains("before\\nafter", answer, StringComparison.Ordinal);
+            Assert.DoesNotContain("purple-elephant", answer, StringComparison.Ordinal);
+        }
+    }
+
     /// <summary>What a build that fails before its first event printed is the only trace of it.</summary>
     [Fact]
     public void RunTarget_Has_The_Output_Of_A_Build_That_Reported_Nothing()
