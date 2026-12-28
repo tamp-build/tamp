@@ -110,11 +110,16 @@ public static class ParameterBinder
         }
         catch (Exception ex)
         {
+            var from = HoldsSecret(member.MemberType) ? "" : $" from value '{text}'";
             throw new InvalidOperationException(
-                $"Failed to bind parameter '{member.Name}' (type {NameOf(member.MemberType)}) from value '{text}': {ex.Message}",
+                $"Failed to bind parameter '{member.Name}' (type {NameOf(member.MemberType)}){from}: {ex.Message}",
                 ex);
         }
     }
+
+    // `Secret`, `Secret[]`, `List<Secret>`: no value of these is repeated in a message.
+    private static bool HoldsSecret(Type type)
+        => type == typeof(Secret) || (type.GetElementType() is { } item && HoldsSecret(item)) || type.GetGenericArguments().Any(HoldsSecret);
 
     /// <summary>The type of the items when a parameter of <paramref name="type"/> takes a list, else null.</summary>
     private static Type? ListItem(Type type)
