@@ -146,4 +146,36 @@ public sealed class ProcessRunnerTests
     {
         Assert.Throws<ArgumentNullException>(() => ProcessRunner.Execute(null!));
     }
+
+    [Theory]
+    [InlineData("tab\"by cat")]
+    [InlineData("tab\"by\ncat")]
+    public void Print_Redacts_The_Secrets_Of_The_Plan(string value)
+    {
+        var plan = new CommandPlan
+        {
+            Executable = "tool",
+            Arguments = [$"--k={value}"],
+            Environment = new Dictionary<string, string> { ["K"] = value },
+            Secrets = [new Secret("S", value)],
+        };
+        var sw = new StringWriter();
+        ProcessRunner.Print(plan, "T", null, sw);
+        Assert.Contains("--k=<Secret:S>", sw.ToString());
+        Assert.Contains("K=<Secret:S>", sw.ToString());
+        Assert.DoesNotContain("cat", sw.ToString());
+    }
+
+    [Fact]
+    public void Print_Looks_For_The_Secrets_Of_The_Writer_And_Of_The_Plan_Together()
+    {
+        var table = new RedactionTable();
+        table.Register(new Secret("Long", "purple-elephant-sings"));
+        var sw = new StringWriter();
+        var writer = new RedactingTextWriter(sw, table);
+
+        ProcessRunner.Print(new CommandPlan { Executable = "tool", Arguments = ["purple-elephant-sings"], Secrets = [new Secret("Short", "purple-elephant")] }, "T", null, writer);
+
+        Assert.Contains("$ tool <Secret:Long>", sw.ToString());
+    }
 }

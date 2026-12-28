@@ -149,4 +149,71 @@ public sealed class RedactingTextWriterTests
         w.Write("x secret\r\n");
         Assert.Equal("x <Secret:A>\r\n", sink.ToString());
     }
+
+    [Fact]
+    public void A_Value_With_A_Line_Break_At_The_End_Does_Not_Join_Two_Lines()
+    {
+        var (w, sink, _) = Setup(("A", "from-a-file\n"));
+        w.Write("key: from-a-file\nnext\n");
+        Assert.Equal(["key: <Secret:A>", "next", ""], sink.ToString().Split(Environment.NewLine));
+    }
+
+    [Fact]
+    public void A_Multi_Line_Value_Written_At_Once_Leaves_None_Of_Its_Lines()
+    {
+        var (w, sink, _) = Setup(("A", "first-line\nab\ncd"));
+        w.WriteLine("key: first-line\nab\ncd.");
+        w.Write("again first-line\nab\ncd");
+        w.Write("\n");
+        Assert.Equal(["key: <Secret:A>.", "again <Secret:A>", ""], sink.ToString().Split(Environment.NewLine));
+    }
+
+    public static TheoryData<string, string, string> MultiLineWrites()
+    {
+        var data = new TheoryData<string, string, string>();
+        foreach (var way in new[] { "one Write", "one WriteLine", "line by line", "char by char" })
+            foreach (var valueEnd in new[] { "\r\n", "\n" })
+                foreach (var writerEnd in new[] { "\r\n", "\n" })
+                    data.Add(way, valueEnd, writerEnd);
+        return data;
+    }
+
+    /// <summary>The secret has CR LF line ends; what is written has these or LF, as a tool may have changed them.</summary>
+    [Theory]
+    [MemberData(nameof(MultiLineWrites))]
+    public void A_Multi_Line_Secret_Is_Redacted_And_No_Line_End_Is_Doubled_Or_Lost(string way, string valueEnd, string writerEnd)
+    {
+        var (w, sink, _) = Setup(("A", "first-line\r\nsecond-line\r\nthird-line"));
+        sink.NewLine = writerEnd;
+        string[] lines = ["before", "first-line", "second-line", "third-line", "after"];
+        var text = string.Join(valueEnd, lines);
+
+        switch (way)
+        {
+            case "one Write": w.Write(text + valueEnd); break;
+            case "one WriteLine": w.WriteLine(text); break;
+            case "line by line": foreach (var line in lines) w.Write(line + valueEnd); break;
+            default: foreach (var c in text + valueEnd) w.Write(c); break;
+        }
+
+        // Written at once, the value is one name; in parts, each line is one.
+        string[] expected = way.StartsWith("one", StringComparison.Ordinal)
+            ? ["before", "<Secret:A>", "after"]
+            : ["before", "<Secret:A>", "<Secret:A>", "<Secret:A>", "after"];
+        // A writer that ends lines in LF keeps the CR it is given.
+        var end = writerEnd == "\r\n" ? "\r\n" : valueEnd;
+        var last = way == "one WriteLine" ? writerEnd : end;
+        Assert.Equal(string.Join(end, expected) + last, sink.ToString());
+    }
+
+    [Theory]
+    [InlineData("\r\n")]
+    [InlineData("\n")]
+    public void A_Secret_That_Ends_In_A_Windows_Line_End_Keeps_It(string writerEnd)
+    {
+        var (w, sink, _) = Setup(("A", "first-line\r\nsecond-line\r\n"));
+        sink.NewLine = writerEnd;
+        w.Write("key: first-line\r\nsecond-line\r\nnext\r\n");
+        Assert.Equal("key: <Secret:A>\r\nnext\r\n", sink.ToString());
+    }
 }

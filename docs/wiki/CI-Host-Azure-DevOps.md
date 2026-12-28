@@ -64,6 +64,10 @@ ado.UploadArtifact("/path/to/out", "packages");  // a file or a directory, under
 
 `SetSecretVariable` adds `;issecret=true` to the `task.setvariable` command. Subsequent steps that reference `$(Token)` will receive the value, but it's redacted from logs by ADO itself.
 
+The agent does not accept a secret variable with line breaks inside (on Windows, only CR LF counts as one). It fails the step with "Secrets cannot contain multiple lines", unless the pipeline sets the variable `SYSTEM_UNSAFEALLOWMULTILINESECRET`. `SetSecretVariable` masks every value in the log before it sets the variable, a value of several lines also line by line. Lines of fewer than six characters are not masked on their own; every longer line is, also an ordinary phrase such as `kind: Config` ([why it matters](Logging-And-Verbosity#secret-redaction)). Store a multi-line secret as a secure file, or encode it as base64.
+
+You don't have to call this for a `[Secret]` member: when a run starts, it masks the value of every one that has a value, however it got it. The variable `TAMP_SECRET_<name>` is set only for a value of one line that comes from the environment. A member that a target sets later is not masked; call `SetSecretVariable` for it.
+
 ## Recipes
 
 ### Override the build number from git

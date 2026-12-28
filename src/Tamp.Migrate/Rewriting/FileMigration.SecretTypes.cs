@@ -18,13 +18,14 @@ internal sealed partial class FileMigration
     private static TypeSyntax WithoutNullable(TypeSyntax type) => type is NullableTypeSyntax nullable ? nullable.ElementType : type;
 
     // What the marker on the field says beside what it says for a string.
-    private string SecretOfType(TypeSyntax type, SyntaxList<AttributeListSyntax> attributes, IEnumerable<(string Name, ExpressionSyntax? Default)> members)
+    private string SecretOfType(TypeSyntax type, SyntaxList<AttributeListSyntax> attributes, IEnumerable<(string Name, bool HasDefault)> members)
     {
         var text = new System.Text.StringBuilder();
-        foreach (var (name, initial) in members)
+        foreach (var (name, hasDefault) in members)
         {
             text.Append(System.Globalization.CultureInfo.InvariantCulture, $" NUKE had {name} as {type}: {FromSecret(type, name, attributes)} Without a value, {name} is null.");
-            if (initial is not null) text.Append(System.Globalization.CultureInfo.InvariantCulture, $" Its default, {InOneLine(initial)}, is no Secret: take it out here, and use it where {name} is null.");
+            // Not what it is: that can be the secret itself, and this text also goes to the report and the console.
+            if (hasDefault) text.Append(System.Globalization.CultureInfo.InvariantCulture, $" Its default is no Secret: take it out here, and use it where {name} is null.");
         }
         return text.ToString();
     }

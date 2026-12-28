@@ -52,15 +52,28 @@ internal sealed class TampMcpTools
 
     /// <summary>
     /// <paramref name="output"/> when it is short, else its first and last part: an exception's message is at the top,
-    /// what a build says before it gives up at the bottom. Null when there is nothing in it.
+    /// what a build says before it gives up at the bottom. Null when there is nothing in it. Without
+    /// the masking commands (<see cref="WithoutMaskingCommands"/>).
     /// </summary>
     internal static string? Excerpt(string output)
     {
-        var text = output.Trim();
+        var text = WithoutMaskingCommands(output);
         if (text.Length <= ExcerptLength) return text.Length == 0 ? null : text;
         const int half = ExcerptLength / 2;
         return $"{text[..half]}\n[... {text.Length - ExcerptLength} characters left out ...]\n{text[^half..]}";
     }
+
+    /// <summary>
+    /// What a build printed, without the commands with which a build on CI tells the CI server which values to mask: they
+    /// contain those values.
+    /// </summary>
+    private static string WithoutMaskingCommands(string output)
+        => string.Join('\n', output.Split('\n').Where(line => !IsMaskingCommand(line))).Trim();
+
+    private static bool IsMaskingCommand(string line)
+        => line.Contains("::add-mask::", StringComparison.Ordinal)
+            || line.Contains("##vso[task.setsecret]", StringComparison.Ordinal)
+            || line.Contains(";issecret=true]", StringComparison.Ordinal);
 
     /// <summary>
     /// The object with a list of named <paramref name="items"/> in what a build printed; null when there is none. It starts
@@ -152,7 +165,7 @@ internal sealed class TampMcpTools
             reason = build?.Reason,
             blockedByCapability = blocked,
             targets = finished,
-            stderr = string.IsNullOrWhiteSpace(stderr) ? null : stderr.Trim(),
+            stderr = WithoutMaskingCommands(stderr) is { Length: > 0 } said ? said : null,
             // Normally the event stream, which is read from the file. A build that failed before its first event may have said why here.
             stdout = exit != 0 && _lastRunEvents.Count == 0 ? Excerpt(stdout) : null,
         }, Json);
@@ -173,7 +186,7 @@ internal sealed class TampMcpTools
         if (_lastRun is not { } run || (run.Target != target && !_lastRunEvents.Any(e => e.TargetId == target)))
             return Error($"no result for '{target}' — run_target first");
         return run.ExitCode == BuildProjectInvoker.NotRun
-            ? Error($"no result for '{target}': the build was not run by the last run_target. {run.Stderr}")
+            ? Error($"no result for '{target}': the build was not run by the last run_target. {Excerpt(run.Stderr)}")
             : JsonSerializer.Serialize(new
             {
                 error = $"no result for '{target}': the last run_target ended with exit code {run.ExitCode} and left none. stderr has what it said.",

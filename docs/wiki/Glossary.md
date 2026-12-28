@@ -64,7 +64,7 @@ Terminology used across the Tamp project. Cross-referenced with the page that ex
 
 **TargetGraph** — frozen graph constructed from the target collection. Validates references, detects cycles, computes execution orders for one or more invoked targets, expands trigger fan-out until stable.
 
-**RedactionTable** — per-build-invocation registry mapping secret values to placeholder tokens. Updated as each `CommandPlan` is dispatched; consulted on every write through the executor's writer.
+**RedactionTable** — per-build-invocation registry mapping secret values to placeholder tokens. Holds the values of the `[Secret]` members from the start of a run; updated as each `CommandPlan` is dispatched; consulted on every write through the executor's writer.
 
 **RedactingTextWriter** — `TextWriter` wrapper that scrubs every line through a `RedactionTable` before passing to the inner writer. Per-line buffered so values split across writes redact correctly.
 
