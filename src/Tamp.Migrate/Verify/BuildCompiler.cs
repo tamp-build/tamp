@@ -363,6 +363,7 @@ internal sealed class DotnetBuildCompiler(string? scratchRoot = null, Func<strin
         };
         foreach (var a in arguments) psi.ArgumentList.Add(a);
         foreach (var name in InheritedMSBuildVariables) psi.Environment.Remove(name);
+        psi.Environment["DOTNET_CLI_UI_LANGUAGE"] = "en"; // what the compiler says is read: which member is missing from which type
 
         using var process = Process.Start(psi)!;
         process.StandardInput.Close();

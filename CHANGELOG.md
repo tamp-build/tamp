@@ -10,6 +10,14 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
 
 ### Fixed
 
+- **`tamp migrate nuke --verify` no longer passes an error that no marker speaks of** ([#364](https://github.com/tamp-build/tamp/issues/364)). A marker above a statement or a member claimed every compiler error in it, whatever the marker was about. `Log.Information("{A}", Missing.Name)` has a marker for `Log`, so the missing `Missing` was counted as flagged and `--verify` exited with `0`.
+
+  - **Some builds that got exit code `0` now get `4`.** Each of them has an error that no marker says anything about, and the report lists it. Nothing in the migrated code is different; the error was there before.
+  - A marker now claims the errors that its own rule leaves behind: the call, name, member or attribute it is about, an argument that Tamp's method takes in another form, and a value whose type is another one now. [ADR 0021](docs/adr/0021-nuke-to-tamp-migration.md) has the details.
+  - A marker you wrote yourself, with an id that the mapping doesn't have, claims the names that its text starts with (`Shared.Announce, Other: ...`). One that names nothing claims nothing.
+  - A name of NUKE's in the arguments of a call that has a marker, as in `files.ForEach(EnsureCleanDirectory)`, now has a marker of its own. The marker for `ForEach` says what to do with `.ForEach(DeleteDirectory)`.
+  - The build is compiled with English compiler messages, whatever the language of the machine, because some of this goes by what they say.
+
 - **`[Solution]` loads the same solution on every machine** ([#385](https://github.com/tamp-build/tamp/issues/385)). With several solutions in the root and no path on the attribute, Tamp takes the first one. That was the first the file system listed, which on Linux is in no particular order: a build could load `Client.sln` on Windows and `Server.sln` on a Linux runner.
 
   - The first is now the first by file name, with letter case ignored, and a `.slnx` still comes before a `.sln`. That is the order Windows lists them in on an NTFS drive. **A build on Linux or macOS can load another solution than before**: to be sure of one, give the path, `[Solution("Server.sln")]`.

@@ -69,7 +69,7 @@ tamp migrate nuke --verify          # exit code 4: unflagged errors remain
 
 The total matches. The split differs by seven errors, all of which the hand count called flagged and `--verify` does not, and the difference is the point of the tool.
 
-**Four that the hand count put under a marker.** The hand count asked whether an error sat anywhere inside a member that carries a marker. `Pack` and `Publish` are targets with a marker above them for one call in their fluent chain (`target_dsl.only-when`, `target_dsl.requires`), and that test let those markers take every error in the body of `Executes` with them. `--verify` gives such a marker the call it is about and nothing else, so these four are on the list:
+**Four that the hand count put under a marker.** The hand count asked whether an error sat anywhere inside a member that carries a marker. `Pack` and `Publish` are targets with a marker above them for one call in their fluent chain (`target_dsl.only-when`, `target_dsl.requires`), and that test let those markers take every error in the body of `Executes` with them. `--verify` gives such a marker the call it is about and nothing else (since [#364](https://github.com/tamp-build/tamp/issues/364) not what the call is given, either), so these four are on the list:
 
 | Error | Where | Why nothing flags it |
 |---|---|---|
