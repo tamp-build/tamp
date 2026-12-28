@@ -112,7 +112,10 @@ different.
 
 6. **GitHub Release** for the tag, body extracted from that version's `CHANGELOG.md` section by
    [`.github/scripts/changelog-section.sh`](.github/scripts/changelog-section.sh), with the `.nupkg` files attached.
-   Idempotent — it edits an existing Release, so re-runs and backfills are safe.
+   Idempotent — it edits an existing Release, so re-runs and backfills are safe. GitHub takes at most 125,000
+   characters, so a longer section is cut at the end of a line by
+   [`.github/scripts/release-body.sh`](.github/scripts/release-body.sh) and ends with a link to `CHANGELOG.md` at the
+   tag ([#418](https://github.com/tamp-build/tamp/issues/418)).
 
 7. **Announce the version on issues** via
    [`.github/scripts/announce-release.sh`](.github/scripts/announce-release.sh). An issue is commented when **both**
