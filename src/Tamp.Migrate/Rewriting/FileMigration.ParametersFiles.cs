@@ -28,7 +28,7 @@ internal sealed partial class FileMigration
                 if (Names(a, name, out _) is { } names) _build.ParameterKeys.Add(names.NukeKey);
     }
 
-    private void ParametersFile(AttributeSyntax a, MemberDeclarationSyntax? member, MappingRule rule, bool needsText)
+    private void ParametersFile(AttributeSyntax a, MemberDeclarationSyntax? member, MappingRule rule)
     {
         if (_build.ParametersFiles.Count == 0) return;
         var isSolution = NukesName(a) == "Solution";
@@ -40,7 +40,7 @@ internal sealed partial class FileMigration
             var files = _build.ParametersFiles.Where(f => f.Names.Contains(names.NukeKey)).Select(f => f.Path).ToList();
             if (files.Count == 0) continue;
             var said = $"{name}: {rule.Marker!.Replace("{files}", string.Join(" and ", files), StringComparison.Ordinal)}{Hidden(names)}";
-            Mark(a, rule.Id, Outcome.Assisted, said + (isSolution ? $" Not written in: {WhyNoPath(a, member!, names)}." : Instead(a, member!, names, files, needsText)));
+            Mark(a, rule.Id, Outcome.Assisted, said + (isSolution ? $" Not written in: {WhyNoPath(a, member!, names)}." : Instead(a, member!, names, files)));
         }
     }
 
@@ -105,7 +105,7 @@ internal sealed partial class FileMigration
     }
 
     // Where the value goes, with the names that Tamp reads and what has to be done first for them to work.
-    private string Instead(AttributeSyntax a, MemberDeclarationSyntax member, ParameterNames names, List<string> files, bool needsText)
+    private string Instead(AttributeSyntax a, MemberDeclarationSyntax member, ParameterNames names, List<string> files)
     {
         var profiles = string.Join(" or ", files.Where(f => f != DefaultParameters).Select(ProfileOf));
         var pass = SwitchOfTamp(names.TampSwitch) is null ? $"with --{names.TampSwitch} or the environment variable {names.TampVariable}"
@@ -115,7 +115,8 @@ internal sealed partial class FileMigration
         if (ExtendedName(a) is not null) text += " That needs [Parameter] in place of the build's own attribute first (injection.own-attribute).";
         else if (Unbound(member) is not null) text += " That needs the parameter on the build class first (injection.parameter-unbound).";
         else if (names.Differ) text += " These are the names as the code has them (injection.parameter-name).";
-        if (needsText) text += " The switch and the variable work once it takes text (injection.parameter-type).";
+        // The file can have a list for it, and NUKE took the variable as one item too.
+        if (member is FieldDeclarationSyntax { Declaration.Type: ArrayTypeSyntax } or PropertyDeclarationSyntax { Type: ArrayTypeSyntax }) text += " It is a list: the switch takes several words, an item each, and the variable is one item.";
         return text;
     }
 }

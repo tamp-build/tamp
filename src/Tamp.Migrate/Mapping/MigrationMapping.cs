@@ -59,7 +59,7 @@ public sealed record MappingRule(
     /// <summary><c>match.arguments</c>: an attribute matches only when it sets one of these properties. Empty = any.</summary>
     public IReadOnlyList<string> Arguments { get; init; } = [];
 
-    /// <summary><c>match.types</c>: for the rule about parameters, the types (full names) that NUKE made from text and Tamp doesn't.</summary>
+    /// <summary><c>match.types</c>: for the rule about secrets, the types (full names) that NUKE made from text with a TypeConverter: a Secret in place of one says how to do that.</summary>
     public IReadOnlyList<string> Types { get; init; } = [];
 
     /// <summary><c>match.members</c>: what a class that extends one of <see cref="Names"/> has from it.</summary>

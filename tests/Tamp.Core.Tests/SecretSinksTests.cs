@@ -102,6 +102,15 @@ public sealed class SecretSinksTests : IDisposable
         [Parameter("how many", EnvironmentVariable = "TAMP_TEST_NUMBER")]
         public readonly int Number = 1;
 
+        [Parameter("which", EnvironmentVariable = "TAMP_TEST_NUMBERS")]
+        public readonly int[] Numbers = [];
+
+        [Parameter("how long", EnvironmentVariable = "TAMP_TEST_LIMIT")]
+        public readonly TimeSpan? Limit = null;
+
+        [Parameter("no type to bind", EnvironmentVariable = "TAMP_TEST_FILE")]
+        public readonly FileInfo? File = null;
+
         [Secret("probe", EnvironmentVariable = Variable, UseKeychain = false)]
         private readonly Secret Probe = null!;
 
@@ -274,6 +283,65 @@ public sealed class SecretSinksTests : IDisposable
 
         Assert.Contains("<Secret:assigned>", _error.ToString(), StringComparison.Ordinal);
         Assert.DoesNotContain("green-giraffe-hums", Everything(), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("Number", "--number", Value)]
+    [InlineData("Numbers", "--numbers", "1", "x" + Value + "x")]
+    [InlineData("Numbers", "--numbers=" + Value)]
+    [InlineData("Limit", "--limit", "x" + Value + "x")]
+    [InlineData("File", "--file", "C:/" + Value + "/x")]
+    [InlineData("Number", "--number", "green-giraffe-hums")]
+    [InlineData("Numbers", "--numbers", "1", "green-giraffe-hums")]
+    public void A_Value_From_The_Command_Line_That_Does_Not_Bind_Is_Reported_Without_A_Secret(string parameter, params string[] args)
+    {
+        Assert.Equal(1, Run(["Announce", .. args]));
+
+        Assert.Contains($"'{parameter}'", _error.ToString(), StringComparison.Ordinal);
+        Assert.Contains("<Secret:", _error.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain(Value, Everything(), StringComparison.Ordinal);
+        Assert.DoesNotContain("green-giraffe-hums", Everything(), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("TAMP_TEST_NUMBERS")]
+    [InlineData("TAMP_TEST_LIMIT")]
+    [InlineData("TAMP_TEST_FILE")]
+    public void A_Value_From_The_Environment_That_Does_Not_Bind_Is_Reported_Without_A_Secret(string variable)
+    {
+        SetEnvironment(variable, $"x{Value}x");
+
+        Assert.Equal(1, Run("Announce"));
+
+        Assert.Contains("x<Secret:probe>x", _error.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain(Value, Everything(), StringComparison.Ordinal);
+    }
+
+    private sealed class BothBuild : TampBuild
+    {
+        [Parameter] [Secret("both", EnvironmentVariable = "TAMP_TEST_NOT_SET", UseKeychain = false)]
+        public readonly Secret? Token = null;
+
+        [Parameter] public readonly Secret[]? Tokens = null;
+
+        [Parameter] public readonly List<Secret>? TokenList = null;
+
+        public Target Nothing => _ => _.Executes(() => { });
+    }
+
+    [Theory]
+    [InlineData("'Token' (type Secret): No conversion", "--token", "red-robin-rests")]
+    [InlineData("'Token' (type Secret): No conversion", "--token=red-robin-rests")]
+    [InlineData("'Token' (type Secret): No conversion", "--token", "red-robin-rests", "--list")]
+    [InlineData("'Token' (type Secret): --token has no value after it.", "--token")]
+    [InlineData("'Tokens' (type Secret[]): No conversion", "--tokens", "red-robin-rests")]
+    [InlineData("'TokenList' (type List<Secret>): No conversion", "--token-list", "red-robin-rests")]
+    public void A_Parameter_Of_Type_Secret_Is_Reported_Without_Its_Value(string message, params string[] args)
+    {
+        Assert.Equal(1, TampBuild.Execute<BothBuild>(["Nothing", .. args]));
+
+        Assert.Contains(message, _error.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("red-robin-rests", Everything(), StringComparison.Ordinal);
     }
 
     [Fact]
