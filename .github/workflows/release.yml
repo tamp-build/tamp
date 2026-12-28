@@ -356,19 +356,26 @@ jobs:
               "$version" "$GITHUB_REPOSITORY" > "$notes"
           fi
 
+          # GitHub refuses a body over 125000 characters, and the packages are on nuget.org by now. A
+          # longer section is cut at the end of a line and ends with a link to the whole of it. The
+          # announcements below still read the whole section, for the issues it names. (tamp#418)
+          body=release-body.md
+          bash .github/scripts/release-body.sh "$notes" \
+            "https://github.com/$GITHUB_REPOSITORY/blob/$TAG/CHANGELOG.md" > "$body"
+
           {
             echo ""
             echo "---"
             echo ""
             echo "Packages for this release are on [nuget.org](https://www.nuget.org/profiles/Tamp), and the attached \`.nupkg\` files are the exact artifacts that were pushed."
-          } >> "$notes"
+          } >> "$body"
 
           # Idempotent: re-running a release (or backfilling) edits the existing Release rather
           # than failing on a duplicate.
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release edit "$TAG" --notes-file "$notes" --title "$version"
+            gh release edit "$TAG" --notes-file "$body" --title "$version"
           else
-            gh release create "$TAG" --notes-file "$notes" --title "$version" --verify-tag
+            gh release create "$TAG" --notes-file "$body" --title "$version" --verify-tag
           fi
 
           shopt -s nullglob
