@@ -48,18 +48,17 @@ public sealed partial class MigratorTests
         Assert.DoesNotContain(WithParameterFiles($"    {member}\n").Report.Sites, s => s.RuleId == SwitchRuleId);
 
     [Theory]
-    [InlineData("bool", "List", true, false)]
-    [InlineData("int?", "Skip", false, false)]
-    [InlineData("string[]", "List", true, true)]
-    [InlineData("string[]", "Format", true, true)]
-    public void Its_Marker_Says_When_The_Type_Stops_The_Build(string type, string name, bool verify, bool text)
+    [InlineData("bool", "List", true, "; the text is \"true\" when nothing follows the switch.")]
+    [InlineData("int?", "Skip", false, ", and so does the switch with nothing after it.")]
+    [InlineData("Uri", "List", true, ", and so does the switch with nothing after it.")]
+    [InlineData("int[]", "List", true, ".")]
+    [InlineData("string[]", "Format", true, ".")]
+    public void Its_Marker_Says_When_The_Type_Stops_The_Build(string type, string name, bool verify, string alone)
     {
         var result = WithParameterFiles($"    [Parameter] readonly {type} {name};\n");
         var marker = One(result, SwitchRuleId);
-        Assert.Contains($"a text that Tamp can't make a {type.TrimEnd('?')} of stops the build", marker, StringComparison.Ordinal);
+        Assert.Contains($"a text that Tamp can't make a {type.TrimEnd('?')} of stops the build, also where only Tamp's switch was meant{alone}{(verify ? " tamp migrate" : "")}", marker, StringComparison.Ordinal);
         Assert.Equal(verify, marker.Contains("--verify", StringComparison.Ordinal));
-        Assert.Equal(text, marker.Contains("(injection.parameter-type)", StringComparison.Ordinal));
-        if (text) Assert.Contains($"(Name = \"{name.ToLowerInvariant()}-value\", EnvironmentVariable = \"{name.ToUpperInvariant()}\")", One(result, ParameterType), StringComparison.Ordinal);
     }
 
     // The person who took the marker away has decided.

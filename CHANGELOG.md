@@ -118,12 +118,6 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
   - The report lists the other names in these files (`boilerplate.parameters-file`), such as `Skip` and `Verbosity`, with what Tamp has for each. It says to move the values before you delete `.nuke/`. Except for the path of the solution, no value is read or shown.
   - `--verify` still exits with `0`. **If you migrated a build with an earlier version**, check these files before you delete them: a second run says that they have values, but doesn't add the markers.
 
-- **`tamp migrate nuke` marks a `[Parameter]` whose type Tamp can't make from text** ([#366](https://github.com/tamp-build/tamp/issues/366)). NUKE converted a value with the type's `TypeConverter`. Tamp takes strings, bools, numbers, `DateTime` and enums. A migrated build with another type compiled, `--verify` exited with `0`, and the build stopped with "No conversion from string to .." as soon as somebody gave the parameter a value.
-
-  - Such a parameter now has a marker (`injection.parameter-type`) that says what to write. That goes for `AbsolutePath`, `Uri`, `Guid`, `TimeSpan`, `Version` and a few more of .NET's types, for a class of the build's own with a `[TypeConverter]`, and for arrays (`string[]`).
-  - `--verify` still exits with `0` for it. **If you migrated a build with an earlier version**, look for parameters of these types: they fail only when they are used, which can be in CI alone.
-  - A type from another project that the build references is not looked at.
-
 - **`tamp mcp` on Windows: a build that is stopped gets its whole grace period on a busy machine too** ([#358](https://github.com/tamp-build/tamp/issues/358)). When a `run_target` was cancelled, or the client went away, `tamp mcp` had 5 seconds to send Ctrl+C to the build, through a second process. If that process took longer to start, the build was killed at once and its cleanup targets did not run.
 
   - The grace period now begins when Ctrl+C has been sent. Sending it may take as long as the grace period does (15 seconds by default). Only after that is the build killed without it. So on Windows a stop can take up to twice as long as before, if the build does not react.
@@ -560,6 +554,14 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
   - `SarifMerge` dropped the property bag of a log itself, outside its runs. It is now in the result. Of a property that several logs have, the first log's value is kept, and `tags` are united. **In `sast.sarif`**, which goes to DefectDojo, such properties now appear if a scanner writes them.
 
 ### Added
+
+- **A `[Parameter]` can be a path, a list, or any type that can be made from text** ([#366](https://github.com/tamp-build/tamp/issues/366)). Until now only strings, bools, numbers, `DateTime` and enums worked. A build with a parameter of another type compiled and ran, and stopped with "No conversion from string to .." as soon as somebody gave it a value. Builds migrated from NUKE were affected most: NUKE takes all of these.
+
+  - **`AbsolutePath`**. A relative path starts at the directory the build was started in.
+  - **Arrays**, such as `string[]`, `int[]` and `AbsolutePath[]`. `--feeds a b` gives two items: a list takes every word up to the next `--flag`, so write targets before it (`tamp Compile --feeds a b`). The environment variable gives one item, and is not split.
+  - **`Uri`, `Guid`, `TimeSpan`, `DateTimeOffset`, `DateOnly`, `TimeOnly`, `Version`, `CultureInfo`** and every other type with a `TypeConverter`, also a class of your own. A type with a public static `Parse(string)` works too.
+  - For a type that still can't be used, such as `List<string>` or `FileInfo`, the error now says what to declare instead.
+  - Nothing changes for parameters that worked before. `tamp migrate nuke` leaves parameters of these types as they are. If you changed one to a `string` for Tamp, you can change it back.
 
 - **`Tamp.Core` has a README on nuget.org** ([#225](https://github.com/tamp-build/tamp/issues/225), [#405](https://github.com/tamp-build/tamp/pull/405) by [Murphyvon](https://github.com/Murphyvon)). The package page showed nothing below the description. It now has a short first build for .NET 10 and .NET 11, and says that a folder outside a Git repository needs a `.tamp` directory. Tamp's other packages that #225 lists still have no README.
 

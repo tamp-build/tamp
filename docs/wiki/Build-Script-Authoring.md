@@ -338,7 +338,7 @@ Typo protection: `--skip XYZ` where `XYZ` isn't a known target name errors with 
 | `--verbose` | Shortcut for `--verbosity verbose`. |
 | `--diagnostic` | Shortcut for `--verbosity diagnostic`. |
 
-Anything else in `--name value` form is treated as a `[Parameter]` binding.
+Anything else in `--name value` form is treated as a `[Parameter]` binding. One that is an array takes [every word up to the next flag](Parameter-And-Secret-Injection#lists), so write targets before it.
 
 ## Where next
 
