@@ -15,10 +15,10 @@ TruffleHog.Git(tool, s => …)         // scan local or remote git repo
 TruffleHog.GitHub(tool, s => …)      // scan repos / orgs (PAT typed as Secret)
 TruffleHog.Filesystem(tool, s => …)  // scan paths on disk
 TruffleHog.Docker(tool, s => …)      // scan docker images
-TruffleHog.Raw(tool, …)              // escape hatch — s3, gcs, slack, jira, …
+TruffleHog.Raw(tool, …)              // escape hatch — s3, gcs, gitlab, jenkins, …
 ```
 
-Common flags (all sources): `--json`, `--only-verified`, `--no-verification`, `--filter-entropy`, `--filter-unverified`, `--include-detectors` / `--exclude-detectors` (comma-list), `--concurrency`, `--fail`, `--log-level`, `--no-update`, `--print-avg-detector-time`, `--results`, `--output`, `--archive-max-size`, `--archive-max-depth`, `--archive-timeout`, `--allow-verification-overlap`.
+Common flags (all sources): `--json`, `--only-verified`, `--no-verification`, `--filter-entropy`, `--filter-unverified`, `--include-detectors` / `--exclude-detectors` (comma-list), `--concurrency`, `--fail`, `--log-level`, `--no-update`, `--print-avg-detector-time`, `--results`, `--archive-max-size`, `--archive-max-depth`, `--archive-timeout`, `--allow-verification-overlap`.
 
 ## CI gate pattern
 
@@ -47,12 +47,13 @@ Target SecretScan => _ => _.Executes(() =>
     TruffleHog.GitHub(TruffleHogTool, s => s
         .AddRepo($"https://github.com/{Repo}")
         .SetToken(GitHubToken)
-        .SetCommitSince(LastReleaseDate)
         .SetOnlyVerified()
         .SetJson()
         .SetFail()
         .SetNoUpdate()));
 ```
+
+`trufflehog github` cannot filter commits by date. To scan a range of commits, use `TruffleHog.Git` with `SetSinceCommit` and `SetBranch` (which takes a commit SHA too). From `Tamp.TruffleHog.V3` 0.6.0, the `SetCommitSince` this page used to show throws when the plan is built, and `SetHead` is an obsolete name for `SetBranch`: both emitted flags TruffleHog does not have.
 
 ## See also
 

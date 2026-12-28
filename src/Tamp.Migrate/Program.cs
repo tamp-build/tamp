@@ -85,7 +85,7 @@ internal static class Program
             }
         }
 
-        Console.WriteLine($"tamp-migrate {ToolVersion.Current} (preview): assisted, not automatic. Review every change with git diff.");
+        Console.WriteLine($"tamp-migrate {ToolVersion.Current}: assisted, not automatic. Review every change with git diff.");
 
         // The physical path: the compiler reports files that way, so a root reached through a symbolic link (or
         // macOS's /var) has to be spelled the same or --verify would find no error in the build's own files.
@@ -336,7 +336,7 @@ internal static class Program
 
     private static int Version()
     {
-        Console.WriteLine($"tamp-migrate {ToolVersion.Current} (preview)");
+        Console.WriteLine($"tamp-migrate {ToolVersion.Current}");
         return MigrateExitCodes.Success;
     }
 
@@ -378,7 +378,7 @@ internal static class Program
     {
         w.WriteLine("tamp migrate nuke [--root <dir>] [--build-dir <dir>] [--dry-run] [--verify] [--verify-timeout <s>] [--allow-dirty] [--package-major <N>] [--tamp-version <v>]");
         w.WriteLine();
-        w.WriteLine("  Preview. Rewrites a NUKE build to Tamp in place: its C# files, its build project, NUKE's <Using>");
+        w.WriteLine("  Assisted, not automatic. Rewrites a NUKE build to Tamp in place: its C# files, its build project, NUKE's <Using>");
         w.WriteLine("  items in a Directory.Build.props or .targets in the build directory, and the tamp init bootstrap");
         w.WriteLine("  (tamp.sh, tamp.cmd, the dotnet-tamp entry in .config/dotnet-tools.json). NUKE's package versions in a");
         w.WriteLine("  Directory.Packages.props in the build directory become Tamp's. A Directory.Build or Directory.Packages");

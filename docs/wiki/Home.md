@@ -31,7 +31,7 @@ This wiki is the developer-facing reference. The [main README](https://github.co
   - **Notifications**: Tamp.Telegram (Slack + Discord siblings planned).
   - **Source control / VCS**: Tamp.GitHubCli.V2, Tamp.GitHubAttest (Sigstore-backed GitHub Artifact Attestations).
   - **Reusable build components**: [Tamp.Components](Build-Components) — target shapes as interface mixins, with `Tamp.Components.NetCli.V10` / `.V11` supplying the `dotnet` bodies.
-  - **Migration**: Tamp.Migrate — the NUKE → Tamp rewriter behind `tamp migrate nuke` (preview).
+  - **Migration**: Tamp.Migrate — the NUKE → Tamp rewriter behind `tamp migrate nuke`.
   - **Foundation**: Tamp.Http (base for satellite HTTP-API wrappers), Tamp.Sarif + Tamp.Sbom (typed contracts), Tamp.Templates.AspNet.
 
 ## Analyzers
@@ -66,7 +66,7 @@ This wiki is the developer-facing reference. The [main README](https://github.co
 
 ## Migration
 
-- **[Migrating from NUKE](Migrating-From-NUKE)** — concept-by-concept mapping, plus `tamp migrate nuke` (preview, 1.19.0+): the `Tamp.Migrate` rewriter that converts the build class and build project in place and markers every site it will not touch. An agent finishes the rest with the [playbook](https://github.com/tamp-build/tamp/blob/main/docs/nuke-migration/agent-playbook.md).
+- **[Migrating from NUKE](Migrating-From-NUKE)** — concept-by-concept mapping, plus `tamp migrate nuke` (1.19.0+, out of preview since 1.22.0): the `Tamp.Migrate` rewriter that converts the build class and build project in place and markers every site it will not touch. An agent finishes the rest with the [playbook](https://github.com/tamp-build/tamp/blob/main/docs/nuke-migration/agent-playbook.md).
 - **[Migrating from Cake](Migrating-From-Cake)** — Cake script + addins → Tamp `Build.cs` + modules.
 
 ## Reference
