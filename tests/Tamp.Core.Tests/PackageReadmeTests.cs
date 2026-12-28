@@ -15,9 +15,11 @@ public sealed class PackageReadmeTests
         var project = TampBuild.RootDirectory / "src" / "Tamp.Core";
         var configuration = typeof(TampBuild).Assembly.GetCustomAttribute<AssemblyConfigurationAttribute>()!.Configuration;
         // The test runs on both frameworks in parallel. Isolate the nuspec as well as the package.
+        // `dotnet test --framework net11.0` builds Tamp.Core for that framework only, and a full package needs the
+        // assemblies of both. The readme does not depend on them, so this package leaves them and their dependencies out.
         var pack = ChildRun.Of("dotnet",
             ["pack", "Tamp.Core.csproj", "--no-build", "-c", configuration, "-o", output.Path,
-             $"-p:NuspecOutputPath={output.Path}"], project);
+             $"-p:NuspecOutputPath={output.Path}", "-p:IncludeBuildOutput=false", "-p:SuppressDependenciesWhenPacking=true"], project);
         Assert.True(pack.ExitCode == 0, pack.Report);
 
         using var package = ZipFile.OpenRead(Assert.Single(Directory.GetFiles(output.Path, "*.nupkg")));
