@@ -101,8 +101,10 @@ public sealed class InitCommandTests : IDisposable
     {
         string[] args = pinned is null ? [_root] : ["--tamp-version", pinned, _root];
 
-        Assert.Equal(InitCommand.ExitOk, InitCommand.Run(args, _stdout, _stderr, new Tamp.Cli.Scaffold.NuGetFlatContainerVersionFeed("not a url")));
+        var exit = InitCommand.Run(args, _stdout, _stderr, new Tamp.Cli.Scaffold.NuGetFlatContainerVersionFeed("not a url"));
 
+        // It once ended with 64 on Windows CI, and the log had nothing of what it said (#415).
+        Assert.True(exit == InitCommand.ExitOk, $"exit code {exit}, directory there: {Directory.Exists(_root)}\nstdout:\n{_stdout}\nstderr:\n{_stderr}");
         Assert.Contains(says, _stdout.ToString());
     }
 
