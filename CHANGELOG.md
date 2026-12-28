@@ -526,6 +526,8 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
 
 ### Added
 
+- **`Tamp.Core` has a README on nuget.org** ([#225](https://github.com/tamp-build/tamp/issues/225), [#405](https://github.com/tamp-build/tamp/pull/405) by [Murphyvon](https://github.com/Murphyvon)). The package page showed nothing below the description. It now has a short first build for .NET 10 and .NET 11, and says that a folder outside a Git repository needs a `.tamp` directory. Tamp's other packages that #225 lists still have no README.
+
 - **Docs: an agent playbook for finishing a NUKE migration, and a second dogfood** ([#200](https://github.com/tamp-build/tamp/issues/200), [#201](https://github.com/tamp-build/tamp/issues/201), part of [#58](https://github.com/tamp-build/tamp/issues/58)). The [playbook](docs/nuke-migration/agent-playbook.md) is what to do after `tamp migrate nuke`: what to record from NUKE first, the order to resolve markers in, what to run, and when to stop and ask. The [write-up](docs/nuke-migration/dogfood-ntfycator.md) follows a `Nuke.Components` build to green and says what is missing before the preview label can come off.
 
 - **`tamp mcp` has two read tools for a NUKE migration: `compile_diagnostics` and `migration_status`** ([#199](https://github.com/tamp-build/tamp/issues/199), part of [#58](https://github.com/tamp-build/tamp/issues/58)). An agent can now resolve a marker, compile, and check parity in a loop. Neither tool changes a source file. The JSON is documented in [`docs/agent-first.md`](docs/agent-first.md#the-nuke-migration-loop).
