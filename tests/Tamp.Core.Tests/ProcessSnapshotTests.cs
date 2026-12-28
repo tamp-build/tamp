@@ -22,6 +22,9 @@ public sealed class ProcessSnapshotTests
             var pid = int.Parse(parent.StandardOutput.ReadLine()!, CultureInfo.InvariantCulture);
             using var child = Process.GetProcessById(pid);
             Assert.True(ProcessSnapshot.IsRunning(pid), "a child that is alive counts as running");
+            // Until it is the sleep, the parent is still a shell, and that one collects a child that ends just after the echo (#411).
+            Assert.True(BuildCancellationTests.WaitUntil(() => ProcessSnapshot.CommandLine(parent.Id)?.StartsWith("sleep ", StringComparison.Ordinal) == true, HangWatch.Guard),
+                $"the shell should become a sleep, but is: {ProcessSnapshot.CommandLine(parent.Id)}");
 
             child.Kill();
 

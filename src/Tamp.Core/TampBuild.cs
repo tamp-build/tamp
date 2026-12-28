@@ -532,7 +532,8 @@ public abstract partial class TampBuild
             // #70: the declared [Parameter] cli-keys let ParseInvocation tell a real --param from a
             // typo, so unknown flags fail closed instead of silently running the default graph.
             var parameterKeys = ParameterBinder.CliKeys(build.GetType());
-            var (mode, targetNames, listMode, showAll, verbosity, skipTargets, skipDeps, format, reporterKind) = ParseInvocation(args, targets, parameterKeys);
+            var (mode, targetNames, listMode, showAll, verbosity, skipTargets, skipDeps, format, reporterKind) =
+                ParseInvocation(args, targets, parameterKeys, ParameterBinder.ListKeys(build.GetType()));
 
             // Validate --skip <name> values map to actual targets — typos
             // would otherwise silently no-op (the skip set would just never
@@ -1003,7 +1004,8 @@ public abstract partial class TampBuild
         w.WriteLine("  --verbosity <level>      quiet | minimal | normal | verbose | diagnostic.");
         w.WriteLine("  --help, -h               Show this help.");
         w.WriteLine();
-        w.WriteLine("Any other `--name value` binds a [Parameter] declared on the build.");
+        w.WriteLine("Any other `--name value` binds a [Parameter] declared on the build. One that is a list");
+        w.WriteLine("(an array) takes every word up to the next switch: write targets before it.");
         w.WriteLine();
         PrintTargetList(targets, tree: false, showAll: false, redaction);
     }
@@ -1017,7 +1019,8 @@ public abstract partial class TampBuild
     /// or <c>Ci</c> if present.
     /// </remarks>
     internal static (ExecutionMode, IReadOnlyList<string>, ListMode, bool ShowAll, LogLevel Verbosity, IReadOnlySet<string> SkipTargets, bool SkipDeps, OutputFormat Format, ReporterKind Reporter) ParseInvocation(
-        string[] args, IReadOnlyDictionary<string, TargetSpec> targets, IReadOnlySet<string>? parameterKeys = null)
+        string[] args, IReadOnlyDictionary<string, TargetSpec> targets, IReadOnlySet<string>? parameterKeys = null,
+        IReadOnlySet<string>? listKeys = null)
     {
         parameterKeys ??= new HashSet<string>(StringComparer.Ordinal);
         var mode = ExecutionMode.Run;
@@ -1031,6 +1034,8 @@ public abstract partial class TampBuild
         var reporterKind = ReporterKind.Text;
         var skipNextValue = false;
         var unknownFlags = new List<string>();   // #70: fail closed on typos / misspelled flags
+        (string Switch, string Item)? targetInList = null;
+        var slice = false;                       // --from / --downstream names what to run
 
         for (var i = 0; i < args.Length; i++)
         {
@@ -1085,6 +1090,7 @@ public abstract partial class TampBuild
                     case "from":
                     case "downstream":
                     case "enforce":
+                        slice |= key is "from" or "downstream";
                         if (inlineValue is null && i + 1 < args.Length
                             && !args[i + 1].StartsWith("--", StringComparison.Ordinal))
                             i++;
@@ -1117,7 +1123,15 @@ public abstract partial class TampBuild
                         // the default graph and, worse, a misspelled safety flag (--enforce) fail
                         // open. If the next arg is a value (not a flag), consume it either way so a
                         // typo's value isn't mistaken for a target name.
-                        if (parameterKeys.Contains(key))
+                        if (listKeys?.Contains(key) == true)
+                        {
+                            // A list takes every word up to the next switch, as ParameterBinder reads it (#366).
+                            var items = inlineValue is not null ? []
+                                : args.Skip(i + 1).TakeWhile(a => !a.StartsWith("--", StringComparison.Ordinal)).ToList();
+                            i += items.Count;
+                            if (items.Skip(1).FirstOrDefault(targets.ContainsKey) is { } target) targetInList ??= (raw, target);
+                        }
+                        else if (parameterKeys.Contains(key))
                         {
                             if (inlineValue is null && i + 1 < args.Length
                                 && !args[i + 1].StartsWith("--", StringComparison.Ordinal))
@@ -1143,6 +1157,12 @@ public abstract partial class TampBuild
             throw new InvalidOperationException(
                 $"Unknown argument{(unknownFlags.Count == 1 ? "" : "s")}: {string.Join(", ", unknownFlags)}. "
                 + "Run with --help to see valid flags and targets.");
+
+        // `--feeds a Compile` would run the default target, with Compile for a feed. After any other parameter it is a target.
+        if (targetInList is { } taken && targetNames.Count == 0 && !slice && listMode is ListMode.None)
+            throw new InvalidOperationException(
+                $"'{taken.Item}' is a target, and here it is an item of {taken.Switch}, which takes every word up to the next switch. "
+                + $"To run it, write it before {taken.Switch}. If it is an item, name the target to run before {taken.Switch} too.");
 
         if (targetNames.Count == 0 && listMode is ListMode.None)
         {
