@@ -79,6 +79,10 @@ jobs:
         if: runner.os == 'Linux'
         run: bash .github/scripts/merge-coverage.tests.sh
 
+      - name: Test the release-body script
+        if: runner.os == 'Linux'
+        run: bash .github/scripts/release-body.tests.sh
+
       - name: Restore
         run: dotnet restore Tamp.slnx
 
