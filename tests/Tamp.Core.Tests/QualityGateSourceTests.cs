@@ -13,12 +13,21 @@ public sealed class QualityGateSourceTests
     [Theory]
     [InlineData("https://sonarcloud.io", "tamp-build_tamp", "sonarcloud:tamp-build_tamp")]
     [InlineData("https://SonarCloud.io/", "tamp-build_tamp", "sonarcloud:tamp-build_tamp")]
-    [InlineData("https://eu.sonarcloud.io", "k", "sonarcloud:k")]
-    [InlineData("https://sonar.example.com:9000/sonar", "k", "sonarqube:sonar.example.com:k")]
-    [InlineData("https://notsonarcloud.io", "k", "sonarqube:notsonarcloud.io:k")]
+    [InlineData("https://sonar.example.com/sonar/", "k", "sonarqube:sonar.example.com:k")]
+    [InlineData("http://sonar.example.com:9000", "k", "sonarqube:sonar.example.com:9000:k")]
+    [InlineData("https://someuser:pw@sonar.example.com", "k", "sonarqube:sonar.example.com:k")]
+    [InlineData("https://sonarcloud.io.example.com", "k", "sonarqube:sonarcloud.io.example.com:k")]
     [InlineData("not a url", "k", "sonarqube:k")]
     public void The_Source_Names_The_Server_And_The_Project(string sonarUrl, string projectKey, string expected)
         => Assert.Equal(expected, QualityGateSource.For(sonarUrl, projectKey));
+
+    [Fact]
+    public void A_Source_Is_Cut_To_What_Findings_Can_Store()
+    {
+        var source = QualityGateSource.For("https://sonarcloud.io", new string('k', 400));
+
+        Assert.Equal("sonarcloud:" + new string('k', 245), source);
+    }
 
     [Fact]
     public void A_Body_Without_A_Source_Gets_One_And_Keeps_The_Rest()

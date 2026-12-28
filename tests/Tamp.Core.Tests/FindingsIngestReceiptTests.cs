@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Tamp.Tests;
 using Xunit;
 
@@ -56,7 +57,8 @@ public sealed class FindingsIngestReceiptTests(FindingsIngestReceiptTests.Ingest
         var gate = requests.SingleOrDefault(r => r.Path == "/ingest/quality-gate");
         Assert.True(gate is not null, run.Report);
         var body = Json(gate.Body);
-        Assert.True(body.TryGetProperty("source", out var source) && source.GetString() == "sonarqube:localhost:p", $"{gate.Body}: {run.Report}");
+        // The fake Sonar server is http://localhost:<port>, and the project key given to the tool is "p".
+        Assert.True(body.TryGetProperty("source", out var source) && Regex.IsMatch(source.GetString() ?? "", @"^sonarqube:localhost:\d+:p$"), $"{gate.Body}: {run.Report}");
         Assert.True(body.GetProperty("status").GetString() == "pass", $"{gate.Body}: {run.Report}");
     }
 
