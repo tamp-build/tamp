@@ -498,8 +498,9 @@ async Task<int> QualityAsync()
             receipts.AddIfAccepted(fc, new { scanner = "SonarQube", status = "Succeeded", startedAt = started, completedAt = DateTimeOffset.UtcNow, findingsCount = sonarFindings.Count, toolName = "SonarCloud", toolVersion = "cloud", notes = $"server={sonarUrl}; projectKey={projectKey}; branch={sonarBranch}; findings={sonarFindings.Count}" });
 
             var gate = snap.ToGateVerdict();
-            var (gc, gr) = await PostStringAsync("/ingest/quality-gate", QualityEmit.QualityGateBody(env, gate), "application/json");
-            if (gc is 200 or 201) Console.WriteLine($"QUAL-GATE→ status={gate.Status} → {Trunc(gr)}");
+            var gateSource = QualityGateSource.For(sonarUrl, projectKey);
+            var (gc, gr) = await PostStringAsync("/ingest/quality-gate", QualityGateSource.AddTo(QualityEmit.QualityGateBody(env, gate), gateSource), "application/json");
+            if (gc is 200 or 201) Console.WriteLine($"QUAL-GATE→ status={gate.Status} source={gateSource} → {Trunc(gr)}");
             else { await Console.Error.WriteLineAsync($"QUAL-GATE✗ {gc} {Trunc(gr)}"); errors++; }
 
             // Analysis coverage: every file SonarCloud INDEXED was analyzed, findings or not. Crediting only the
