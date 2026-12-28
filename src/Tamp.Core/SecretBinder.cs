@@ -17,7 +17,7 @@ namespace Tamp;
 /// <list type="bullet">
 ///   <item><b>Bind (eager)</b> — resolves from the environment, then the
 ///         OS credential store. Cheap; happens once at startup. Sets the
-///         field and registers the value for redaction.</item>
+///         field; the run then registers every value for redaction.</item>
 ///   <item><b>Prompt (lazy)</b> — when a run reaches a target whose
 ///         <c>.Requires(...)</c> does not hold and names a secret that is
 ///         still unset, it asks for the value on the terminal. A secret
@@ -49,9 +49,8 @@ public static class SecretBinder
     /// </param>
     /// <param name="onResolved">
     /// Optional callback fired once per resolved secret. Used by the
-    /// runner to register the value with the redaction table and to
-    /// emit CI-vendor masking instructions (e.g. <c>::add-mask::</c> on
-    /// GitHub Actions). Pass <c>null</c> to skip.
+    /// runner to emit CI-vendor masking instructions (e.g.
+    /// <c>::add-mask::</c> on GitHub Actions). Pass <c>null</c> to skip.
     /// </param>
     /// <param name="osStore">Optional OS secret store (Keychain / libsecret / DPAPI) consulted when an env var isn't set; <c>null</c> uses the default resolution.</param>
     public static void Bind(
@@ -90,6 +89,34 @@ public static class SecretBinder
             var secret = member.Assign(build, value);
             onResolved?.Invoke(secret);
         }
+    }
+
+    /// <summary>
+    /// What the environment holds for the <c>[Secret]</c> members of <paramref name="type"/>. It needs no build object, so
+    /// these values can be hidden in the exception of a constructor, too.
+    /// </summary>
+    internal static IEnumerable<Secret> InEnvironment(Type type, Func<string, string?> getEnv)
+        => from member in EnumerateSecretMembers(type, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+           from key in ParameterBinder.EnvironmentKeys(member.Attribute.EnvironmentVariable, member.Name)
+           let value = getEnv(key)
+           where !string.IsNullOrEmpty(value)
+           select new Secret(member.Label, value);
+
+    /// <summary>
+    /// The value of every <c>[Secret]</c> member that has one: also of those the build script assigned itself, of
+    /// properties without a setter, and of private members of a base class. One that throws when it is read is left out.
+    /// </summary>
+    internal static IReadOnlyList<Secret> Values(TampBuild build)
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
+        var values = new List<Secret>();
+        for (var type = build.GetType(); type is not null && type != typeof(TampBuild); type = type.BaseType)
+            foreach (var member in EnumerateSecretMembers(type, flags, readOnlyToo: true))
+            {
+                try { if (member.GetValue(build) is { } secret) values.Add(secret); }
+                catch (Exception) { /* it can depend on something that is not there yet; the target that reads it says so */ }
+            }
+        return values;
     }
 
     /// <summary>
@@ -157,6 +184,7 @@ public static class SecretBinder
             if (string.IsNullOrEmpty(value)) continue;  // user dismissed; Requires() will fire.
 
             var secret = member.Assign(build, value);
+            RedactionTable.Ambient?.Register(secret);
             onResolved?.Invoke(secret);
         }
     }
@@ -180,7 +208,7 @@ public static class SecretBinder
         return string.IsNullOrWhiteSpace(value) ? null : value;
     }
 
-    private static IEnumerable<AnnotatedMember> EnumerateSecretMembers(Type type, BindingFlags flags)
+    private static IEnumerable<AnnotatedMember> EnumerateSecretMembers(Type type, BindingFlags flags, bool readOnlyToo = false)
     {
         foreach (var p in type.GetProperties(flags))
         {
@@ -189,7 +217,7 @@ public static class SecretBinder
             if (p.PropertyType != typeof(Secret) && p.PropertyType != typeof(Secret).MakeByRefType())
                 throw new InvalidOperationException(
                     $"[Secret] requires a member of type Tamp.Secret; '{p.Name}' is {p.PropertyType.Name}.");
-            if (!p.CanWrite) continue;
+            if (!p.CanWrite && !(readOnlyToo && p.CanRead)) continue;
             if (p.GetIndexParameters().Length > 0) continue;
             yield return new AnnotatedMember(
                 p.Name, attr,

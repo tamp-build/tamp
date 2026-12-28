@@ -50,8 +50,12 @@ public sealed partial class MigratorTests
         Assert.Contains(how, Secrets($"    [Parameter({argument})] [Secret] readonly string[] Pin;\n").Report.Sites.Single(s => s.RuleId == "injection.secret").Marker, StringComparison.Ordinal);
 
     [Fact]
-    public void A_Default_Has_To_Go() =>
-        Assert.Contains("Its default, 5, is no Secret: take it out here, and use it where Pin is null.", Assert.Single(Secrets("    [Parameter] [Secret] readonly int Pin = 5;\n").Report.Sites, s => s.Marker is not null).Marker, StringComparison.Ordinal);
+    public void A_Default_Has_To_Go_And_Is_Not_Repeated()
+    {
+        var marker = Assert.Single(Secrets("    [Parameter] [Secret] readonly int Pin = 90417;\n").Report.Sites, s => s.Marker is not null).Marker;
+        Assert.Contains("Its default is no Secret: take it out here, and use it where Pin is null.", marker, StringComparison.Ordinal);
+        Assert.DoesNotContain("90417", marker, StringComparison.Ordinal);
+    }
 
     [Theory]
     [InlineData("int X => Pin;")]
