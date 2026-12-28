@@ -131,7 +131,8 @@ internal static class MarkerClaims
         "injection.secret" => at => at.Error.Id == "CS0029" && at.Quoted is [_, "Tamp.Secret"] && at.Node.FirstAncestorOrSelf<EqualsValueClauseSyntax>() is { } set && Inner(set.Value) == Inner(at.Node),
         "injection.tool-invocation" => Any(Parameter(["Plan"], OfNukeTool), Argument(["Plan"], (_, to) => IsText(to)), OfType("CommandPlan")),
         "injection.solution-all-projects" or "injection.solution-get-project" or "injection.project" =>
-            Any(ValueOf("SolutionProject"), at => at.Error.Id is "CS7036" or "CS1501" && at.Name is { } name && AfterDot(name) && OfNukeProject.Contains(name.Identifier.Text)),
+            // "GetProject exists (by display name, ..)": NUKE's took a Guid too.
+            Any(ValueOf("SolutionProject"), rule.Id == "injection.solution-get-project" ? Argument(rule.Names, (_, to) => IsText(to)) : null, at => at.Error.Id is "CS7036" or "CS1501" && at.Name is { } name && AfterDot(name) && OfNukeProject.Contains(name.Identifier.Text)),
 
         "paths.copy" or "paths.move" or "paths.copy-to-directory" when Called(rule) is { } copies =>
             Any(Within(copies, ExistsPolicies), Parameter(copies, OfNukeCopy), Argument(copies, (_, to) => to is "bool" or "Tamp.AbsolutePath", fromLambda: true),
@@ -162,7 +163,7 @@ internal static class MarkerClaims
     internal static readonly IReadOnlyCollection<string> ArgumentsSaid = ["DependencyBehavior"];
 
     // A call of a NUKE tool. Left as it was: its name, the class it is of, and the tool's own types. Converted: the setters
-    // that the marker asks to confirm. A settings type: the setters Tamp's doesn't have.
+    // that the marker asks to confirm. A settings type: the setters Tamp's doesn't have, or has with other parameters.
     private static Claim Tool(ToolFamily family, MigrationMapping mapping)
     {
         var known = new HashSet<string>(family.Verbs.Keys, StringComparer.Ordinal) { family.NukeClass };
@@ -179,6 +180,7 @@ internal static class MarkerClaims
             at => at.Name is { } name && IsBare(name, at) && (types.Contains(name.Identifier.Text) || settings.Contains(name.Identifier.Text))
                 && Calls(name).Any(c => CalledName(c) is { } called && IsIts(at, called.Identifier.Text)),
             at => Lacks(at, settings) is not null && at.Says(Simple(at.Quoted[0])),
+            at => OnSettings(at, family),
             at => Confirmed(at, family));
     }
 
@@ -190,13 +192,25 @@ internal static class MarkerClaims
         if (Confirm.Match(at.Marker) is not { Success: true } confirm) return false;
         var setters = confirm.Groups["names"].Value.Split(", ")
             .Select(n => family.Settings.TryGetValue(n, out var setting) ? setting.To ?? setting.Template?.Split('(')[0] : null).OfType<string>().ToHashSet(StringComparer.Ordinal);
-        if (at.Name is { } name && IsCall(name) && setters.Contains(name.Identifier.Text)) return true; // `SetLoggers("a", "b")` became one AddLogger
-        // `SetVerbosity(verbosity: ..)`: NUKE's name for the parameter.
-        if (at.Error.Id == "CS1739" && at.Name is { Parent: NameColonSyntax { Parent: ArgumentSyntax { Parent.Parent: InvocationExpressionSyntax set } } } && CalledName(set) is { } assigned && setters.Contains(assigned.Identifier.Text)) return true;
-        if (DirectArgument(at.Node, setters) is not null && Conversion(at) is var (_, to)) return to == "Tamp.Secret" || (to == "string" && at.Quoted[0].Contains("string", StringComparison.Ordinal));
+        return Differs(at, family, call => CalledName(call) is { } setter && setters.Contains(setter.Identifier.Text));
+    }
+
+    // "DotNetBuildSettings here was NUKE's settings type; it now names Tamp's, whose setters differ. Check each setter used on it"
+    private static readonly Regex SettingsType = new(@"(?<type>\w+) here was NUKE's settings type", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(2));
+
+    private static bool OnSettings(ErrorSite at, ToolFamily family) =>
+        SettingsType.Match(at.Marker) is { Success: true } said && Differs(at, family, call => SettingsValue.IsSetterOn(call, said.Groups["type"].Value));
+
+    // One of these setters doesn't take what it is given: another number of arguments (CS1501, CS7036, at its name), another name
+    // for one (CS1739), or an argument itself of another type (CS1503, CS1660). Not what is wrong inside an argument.
+    private static bool Differs(ErrorSite at, ToolFamily family, Func<InvocationExpressionSyntax, bool> isIts)
+    {
+        if (at.Name is { } name && IsCall(name)) return name.FirstAncestorOrSelf<InvocationExpressionSyntax>() is { } call && CalledName(call) == name && isIts(call);
+        if (at.Error.Id == "CS1739") return at.Name is { Parent: NameColonSyntax { Parent: ArgumentSyntax { Parent.Parent: InvocationExpressionSyntax named } } } && isIts(named);
         // `DotNetVerbosity.minimal`, which Tamp has as `Minimal`.
-        return Lacks(at, [family.VerbPrefix + "Verbosity"]) is { } member && Verbosities.Contains(member)
-            && at.Node.Ancestors().OfType<InvocationExpressionSyntax>().FirstOrDefault() is { } call && CalledName(call) is { } setter && setters.Contains(setter.Identifier.Text);
+        var value = Lacks(at, [family.VerbPrefix + "Verbosity"]) is { } member && Verbosities.Contains(member) && at.Node.Parent is MemberAccessExpressionSyntax verbosity ? verbosity
+            : Conversion(at) is not null ? at.Node : null;
+        return value is not null && DirectArgument(value) is { Parent.Parent: InvocationExpressionSyntax given } && isIts(given);
     }
 
     // ------------------------------------------------------------------ names where they stand
@@ -395,13 +409,16 @@ internal static class MarkerClaims
         .OfType<InvocationExpressionSyntax>().Where(c => c.ArgumentList.Span.Contains(node.Span));
 
     // The argument, of one of these calls, that the node is the value of: `x`, `(x)`, `c ? x : y`, `() => x`, or the lambda.
-    private static ArgumentSyntax? DirectArgument(SyntaxNode node, IReadOnlyCollection<string> calls)
+    private static ArgumentSyntax? DirectArgument(SyntaxNode node, IReadOnlyCollection<string> calls) =>
+        DirectArgument(node) is { Parent.Parent: InvocationExpressionSyntax call } argument && CalledName(call) is { } called && calls.Contains(called.Identifier.Text) ? argument : null;
+
+    private static ArgumentSyntax? DirectArgument(SyntaxNode node)
     {
         var value = node;
         while (value.Parent is ParenthesizedExpressionSyntax or PostfixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.SuppressNullableWarningExpression }
             || (value.Parent is ConditionalExpressionSyntax choice && choice.Condition != value)) value = value.Parent!;
         if (value.Parent is LambdaExpressionSyntax lambda && lambda.Body == value) value = lambda;
-        return value is ExpressionSyntax && value.Parent is ArgumentSyntax { Parent.Parent: InvocationExpressionSyntax call } argument && CalledName(call) is { } called && calls.Contains(called.Identifier.Text) ? argument : null;
+        return value is ExpressionSyntax && value.Parent is ArgumentSyntax { Parent.Parent: InvocationExpressionSyntax } argument ? argument : null;
     }
 
     private static SyntaxNode Inner(SyntaxNode node) => node is ParenthesizedExpressionSyntax parenthesized ? Inner(parenthesized.Expression) : node;

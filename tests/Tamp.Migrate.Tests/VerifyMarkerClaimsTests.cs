@@ -153,6 +153,8 @@ public sealed class VerifyMarkerClaimsTests
     [InlineData("tool.dotnet", "'SetAssemblyVersion'", "DotNetBuildSettings X(DotNetBuildSettings s) { return s.SetAssemblyVersion(NoSuch.Thing); }")]
     [InlineData("tool.dotnet", "'minimal'", "void X() { DotNetBuild(s => s.SetProjectFile(NoSuch.Thing).SetVerbosity(DotNetVerbosity.minimal)); }")]
     [InlineData("tool.dotnet", "'string' to 'Tamp.Secret'", "void X() { DotNetNuGetPush(s => s.SetTargetPath(NoSuch.Thing).SetApiKey(\"key\")); }")]
+    [InlineData("tool.dotnet", "'<null>' to 'Tamp.NetCli.V10.DotNetVerbosity'", "void X() { DotNetBuild(s => s.SetProjectFile(NoSuch.Thing).SetVerbosity(null)); }")]
+    [InlineData("injection.solution-get-project", "'System.Guid' to 'string'", "object X(Solution s) => new object[] { s.GetProject(Guid.Empty), NoSuch.Thing };")]
     [InlineData("tool.docker", "'DockerBuild'", "void X() { Same<object>(DockerBuild(s => s) ?? NoSuch.Thing); }")]
     public void A_Marker_Claims_What_Its_Rule_Is_About_And_Not_Another_Error_Beside_It(string rule, string own, string members) => AssertClaims(rule, own, Migrate("    " + members));
 
@@ -184,6 +186,101 @@ public sealed class VerifyMarkerClaimsTests
         var unrelated = build.Errors.Where(IsUnrelated).ToList();
         Assert.NotEmpty(unrelated);
         Assert.All(unrelated, e => Assert.True(e.FlaggedBy is null, $"{e}\n{build.Text}"));
+    }
+
+    /// <summary>
+    /// "DotNetTestSettings here was NUKE's settings type .. whose setters differ. Check each setter used on it": a setter of it that
+    /// doesn't take what NUKE's did is what the marker is about, whatever the compiler calls that. The same mistake inside the argument isn't.
+    /// </summary>
+    [Theory]
+    [InlineData("CS1503", ".SetConfiguration(\"Release\")")] // Tamp's Configuration, for NUKE's string
+    [InlineData("CS1503", ".SetConfiguration(IsLocalBuild ? (\"Debug\") : \"Release\")")]
+    [InlineData("CS1503", ".SetVerbosity(\"quiet\")")]
+    [InlineData("CS1503", ".SetProperty(\"Key\", true)")] // an object
+    [InlineData("CS1503", ".SetNoRestore(null)")] // a bool?
+    [InlineData("CS1503", ".SetProject(new[] { \"a\" })")]
+    [InlineData("CS1660", ".SetProject(() => \"a\")")]
+    [InlineData("CS7036", ".SetNoRestore()")]
+    [InlineData("CS1501", ".AddLogger(\"trx\", \"html\")")]
+    [InlineData("CS1739", ".SetConfiguration(configuration: \"Release\")")]
+    [InlineData("CS0117", ".SetVerbosity(DotNetVerbosity.minimal)")]
+    [InlineData("CS1061", ".SetProjectFile(\"a.csproj\")")]
+    [InlineData("CS1503", ".SetFramework(\"net10.0\").SetConfiguration(\"Release\")")]
+    public void A_Settings_Types_Marker_Claims_A_Setter_That_Differs(string id, string setters)
+    {
+        const string New = "new DotNetTestSettings()";
+        foreach (var members in new[]
+        {
+            $"static DotNetTestSettings Common = {New}{setters};",
+            $"DotNetTestSettings Common => ({New}){setters};",
+            $"DotNetTestSettings Common(DotNetTestSettings s) => s{setters};",
+            $"DotNetTestSettings Common(DotNetTestSettings s) {{ return s{setters}; }}",
+            $"object Common() {{ var a = {New}{setters}; return a; }}",
+            $"DotNetTestSettings Common(DotNetTestSettings s) {{ var a = s; DotNetTestSettings b = a; return b{setters}; }}",
+            $"DotNetTestSettings Common(DotNetTestSettings s) {{ return Local(){setters}; DotNetTestSettings Local() => s; }}",
+            $"DotNetTestSettings A = {New}; DotNetTestSettings Common => A{setters}; DotNetTestSettings B() => this.A{setters}; DotNetTestSettings C => B(){setters};",
+            $"Func<DotNetTestSettings, DotNetTestSettings> Common = s => s{setters};",
+            $"Func<DotNetTestSettings, DotNetTestSettings> Common => (s) => s{setters};",
+        })
+        {
+            var build = Migrate("    static bool IsLocalBuild => true;\n    " + members);
+
+            Assert.True(build.Errors.Any(e => e.Id == id && e.FlaggedBy?.RuleId == "tool.dotnet"), $"no {id} is the marker's\n{build.Text}\n{string.Join("\n", build.Errors)}");
+            Assert.All(build.Errors, e => Assert.True(e.FlaggedBy is not null, $"{e}\n{build.Text}"));
+        }
+    }
+
+    [Theory]
+    [InlineData("static DotNetTestSettings X = new DotNetTestSettings().SetConfiguration(NoSuch.Thing);")]
+    [InlineData("static DotNetTestSettings X = new DotNetTestSettings().SetProject(Take(\"s\"));")]
+    [InlineData("static DotNetTestSettings X = new DotNetTestSettings().SetConfiguration(Take(\"s\"));")]
+    [InlineData("DotNetTestSettings X(DotNetTestSettings s) { Take(\"s\"); return s; }")]
+    // The setter of another object, whatever its name.
+    [InlineData("class Other { public Other SetCount(int value) => this; } object X(DotNetTestSettings s, Other o) => o.SetCount(\"s\");")]
+    [InlineData("class Other { public Other SetCount(int value) => this; } Other O; object X(DotNetTestSettings s) { var o = O; return o.SetCount(\"s\"); }")]
+    [InlineData("class Other { public Other SetCount(int value) => this; } Func<Other, DotNetTestSettings, object> X = (o, s) => o.SetCount(\"s\");")]
+    [InlineData("class Other { public Other SetCount(int value) => this; } object X(DotNetTestSettings s) { Func<Other, object> f = s => s.SetCount(\"s\"); return f; }")]
+    // What isn't a setter.
+    [InlineData("object X(DotNetTestSettings s) => s.Equals(Take(\"s\"));")]
+    public void A_Settings_Types_Marker_Does_Not_Claim_Another_Error_Beside_Its_Setters(string members)
+    {
+        var build = Migrate("    " + members);
+
+        Assert.Contains("DotNetTestSettings here was NUKE's settings type", build.Text, StringComparison.Ordinal);
+        var unrelated = Assert.Single(build.Errors, IsUnrelated);
+        Assert.True(unrelated.FlaggedBy is null, $"{unrelated}\n{build.Text}");
+    }
+
+    /// <summary>Every tool's, on code as the migration leaves it: the claim is no list of the .NET CLI's setters.</summary>
+    [Fact]
+    public void Every_Tools_Settings_Marker_Claims_The_Same()
+    {
+        Assert.True(Mapping.Tools.Count > 3);
+        Assert.All(Mapping.Tools, tool =>
+        {
+            var type = tool.Verbs.Keys.First() + "Settings";
+            var errors = VerifyMembers($$"""
+                    class {{type}} { public {{type}} SetPath(string value) => this; public {{type}} SetFlag(bool value) => this; }
+                    // TAMP-MIGRATE({{tool.Id}}): {{type}} here was NUKE's settings type; it now names Tamp's {{type}}, whose setters differ. Check each setter used on it.
+                    object X => new object[] { new {{type}}().SetPath(1), new {{type}}().SetFlag(), new {{type}}().SetPath("a", "b"), new {{type}}().SetPath(path: "a"), new {{type}}().SetGone(1), new {{type}}().SetPath(NoSuch.Thing), Take("s") };
+                """);
+
+            Assert.Equal(["CS1061", "CS1501", "CS1503", "CS1739", "CS7036"], errors.Where(e => e.FlaggedBy is not null).Select(e => e.Id).Order());
+            Assert.Equal(["CS0103", "CS1503"], errors.Where(e => e.FlaggedBy is null).Select(e => e.Id).Order());
+        });
+    }
+
+    /// <summary>Code that doesn't compile can name itself.</summary>
+    [Fact]
+    public void A_Local_That_Is_Its_Own_Value_Is_No_Settings()
+    {
+        var errors = VerifyMembers("""
+                // TAMP-MIGRATE(tool.dotnet): DotNetTestSettings here was NUKE's settings type; it now names Tamp's.
+                object X() { var a = b.SetPath(1); var b = a.SetPath(1); var c = c.SetPath(1); return c; }
+            """);
+
+        Assert.NotEmpty(errors);
+        Assert.All(errors, e => Assert.Null(e.FlaggedBy));
     }
 
     /// <summary>Rules whose marker needs more of the build than a member of its class.</summary>

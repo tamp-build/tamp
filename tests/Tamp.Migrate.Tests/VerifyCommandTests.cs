@@ -245,6 +245,34 @@ public sealed class VerifyCommandTests : IDisposable
         Assert.Contains(verify.Diagnostics, d => d.Id == id && d.FlaggedBy?.RuleId == marker);
     }
 
+    /// <summary>A settings object in a field, and each form of a settings lambda: the field's setter that takes another type now is what its marker is about.</summary>
+    [Theory]
+    [InlineData("\"Release\"", "CS1503", "tool.dotnet")]
+    [InlineData("NoSuch.Thing", "CS0103", null)]
+    public void A_Setter_That_Differs_On_A_Settings_Field_Is_Its_Markers(string value, string id, string? marker)
+    {
+        Write("using Nuke.Common.Tools.DotNet;\nusing static Nuke.Common.Tools.DotNet.DotNetTasks;\n" + Head + $$"""
+                static DotNetBuildSettings Common = new DotNetBuildSettings().SetConfiguration({{value}});
+                Target B => _ => _.Executes(() =>
+                {
+                    DotNetBuild(s => Common);
+                    DotNetBuild(_ => Common.SetNoRestore(true));
+                    DotNetBuild((s) => s);
+                    DotNetBuild(s => (s));
+                    DotNetBuild(s => { return s; });
+                    DotNetBuild(delegate (DotNetBuildSettings s) { return s; });
+                    DotNetBuild(s => s!);
+                });
+            }
+
+            """);
+
+        var (exit, verify, _) = Verify("--allow-dirty");
+
+        Assert.Equal(marker is null ? MigrateExitCodes.UnflaggedErrors : MigrateExitCodes.Success, exit);
+        Assert.Equal(marker, Assert.Single(verify.Diagnostics, d => d.Id == id && d.Line < 40 && (d.Message.Contains("Configuration", StringComparison.Ordinal) || d.Message.Contains("NoSuch", StringComparison.Ordinal))).FlaggedBy?.RuleId);
+    }
+
     // ------------------------------------------------------------------ compiles, and then (tamp-build/tamp#281)
 
     /// <summary>What <c>.DependsOn(IsLocalBuild ? Compile : Test)</c> is left as: marked, compiling, and refused by Tamp on every run.</summary>
