@@ -5,6 +5,11 @@ namespace Tamp;
 /// receiving a build parameter. Parameter values resolve from, in order:
 /// command-line argument, environment variable, the property's default.
 /// </summary>
+/// <remarks>
+/// The member can be of any type that can be made from text, such as <c>string</c>, <c>bool</c>, a number, an enum,
+/// <see cref="AbsolutePath"/> or <c>TimeSpan</c>, or an array of one: <c>--feeds a b</c> gives two items.
+/// <see cref="ParameterBinder"/> has the whole list. For a sensitive value use <see cref="SecretAttribute"/>.
+/// </remarks>
 [AttributeUsage(AttributeTargets.Property | AttributeTargets.Field)]
 public sealed class ParameterAttribute : Attribute
 {

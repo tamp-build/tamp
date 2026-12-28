@@ -126,12 +126,6 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
   - The report lists the other names in these files (`boilerplate.parameters-file`), such as `Skip` and `Verbosity`, with what Tamp has for each. It says to move the values before you delete `.nuke/`. Except for the path of the solution, no value is read or shown.
   - `--verify` still exits with `0`. **If you migrated a build with an earlier version**, check these files before you delete them: a second run says that they have values, but doesn't add the markers.
 
-- **`tamp migrate nuke` marks a `[Parameter]` whose type Tamp can't make from text** ([#366](https://github.com/tamp-build/tamp/issues/366)). NUKE converted a value with the type's `TypeConverter`. Tamp takes strings, bools, numbers, `DateTime` and enums. A migrated build with another type compiled, `--verify` exited with `0`, and the build stopped with "No conversion from string to .." as soon as somebody gave the parameter a value.
-
-  - Such a parameter now has a marker (`injection.parameter-type`) that says what to write. That goes for `AbsolutePath`, `Uri`, `Guid`, `TimeSpan`, `Version` and a few more of .NET's types, for a class of the build's own with a `[TypeConverter]`, and for arrays (`string[]`).
-  - `--verify` still exits with `0` for it. **If you migrated a build with an earlier version**, look for parameters of these types: they fail only when they are used, which can be in CI alone.
-  - A type from another project that the build references is not looked at.
-
 - **`tamp mcp` on Windows: a build that is stopped gets its whole grace period on a busy machine too** ([#358](https://github.com/tamp-build/tamp/issues/358)). When a `run_target` was cancelled, or the client went away, `tamp mcp` had 5 seconds to send Ctrl+C to the build, through a second process. If that process took longer to start, the build was killed at once and its cleanup targets did not run.
 
   - The grace period now begins when Ctrl+C has been sent. Sending it may take as long as the grace period does (15 seconds by default). Only after that is the build killed without it. So on Windows a stop can take up to twice as long as before, if the build does not react.
@@ -393,7 +387,7 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
   - `.When(...)`, `.Base()` and `.DependsOnContext<T>()` on a target; `ForEach` and `ForEachLazy` on a sequence; `BuildProjectDirectory` and its siblings.
   - `new Target X` in an interface that inherits an `X`. It compiles, and then Tamp stops every run with "Ambiguous component target".
   - A component member read through a value whose type the code doesn't state.
-  - A target whose bodies run in another order than NUKE's when one of them is added by a helper method.
+  - With a `--tamp-version` below 1.22.0, a target whose bodies run in another order than NUKE's when one of them is added by a helper method.
 
   A member of your own named like one of NUKE's (`FailedTargets`, for example) no longer gets a marker. An `#if` branch that isn't active is still not migrated, but a warning now gives its file and line. A run on a finished build says that it is already migrated instead of asking whether it is a NUKE 8+ build.
 
@@ -522,7 +516,7 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
 
   The error itself now names the target that has the problem and, for a component's target, what to write. What `Tamp.Core` accepts has not changed.
 
-- **`tamp migrate nuke` marks a target whose bodies Tamp runs in another order** ([#280](https://github.com/tamp-build/tamp/issues/280)). Tamp runs a target's plain code first, then its async code, then the commands its bodies return. So `.Executes(() => DotNetBuild(...)).Executes(() => { ... })` ran the code before the build after a migration, with nothing said. The marker says how to keep NUKE's order: one body, or two targets with a `DependsOn`. A `Produces` that is plainly outside the repository root is marked too, because Tamp records nothing for it. **If you have already migrated**, look for targets with more than one `Executes`.
+- **`tamp migrate nuke` marks a `Produces` that is plainly outside the repository root** ([#280](https://github.com/tamp-build/tamp/issues/280)), because Tamp records nothing for it. With a `--tamp-version` below 1.22.0 it also marks a target whose bodies that Tamp runs in another order than NUKE did (`target_dsl.executes-order`); from 1.22.0 on the order is NUKE's (see "Changed" below). **If you migrated a build with an earlier version**, look at the `Produces` calls yourself.
 - **`tamp migrate nuke`: markers that were wrong or missing** ([#282](https://github.com/tamp-build/tamp/issues/282)).
 
   - **A `[Parameter]` that Tamp doesn't bind is marked.** Tamp ignores one on an interface, a static one, one without a setter, and a private one in a base class: its switch is an unknown argument and its variable has no effect. The marker says to declare it on the build class.
@@ -569,6 +563,14 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
 
 ### Added
 
+- **A `[Parameter]` can be a path, a list, or any type that can be made from text** ([#366](https://github.com/tamp-build/tamp/issues/366)). Until now only strings, bools, numbers, `DateTime` and enums worked. A build with a parameter of another type compiled and ran, and stopped with "No conversion from string to .." as soon as somebody gave it a value. Builds migrated from NUKE were affected most: NUKE takes all of these.
+
+  - **`AbsolutePath`**. A relative path starts at the directory the build was started in.
+  - **Arrays**, such as `string[]`, `int[]` and `AbsolutePath[]`. `--feeds a b` gives two items: a list takes every word up to the next `--flag`, so write targets before it (`tamp Compile --feeds a b`). The environment variable gives one item, and is not split.
+  - **`Uri`, `Guid`, `TimeSpan`, `DateTimeOffset`, `DateOnly`, `TimeOnly`, `Version`, `CultureInfo`** and every other type with a `TypeConverter`, also a class of your own. A type with a public static `Parse(string)` works too.
+  - For a type that still can't be used, such as `List<string>` or `FileInfo`, the error now says what to declare instead.
+  - Nothing changes for parameters that worked before. `tamp migrate nuke` leaves parameters of these types as they are. If you changed one to a `string` for Tamp, you can change it back.
+
 - **`Tamp.Core` has a README on nuget.org** ([#225](https://github.com/tamp-build/tamp/issues/225), [#405](https://github.com/tamp-build/tamp/pull/405) by [Murphyvon](https://github.com/Murphyvon)). The package page showed nothing below the description. It now has a short first build for .NET 10 and .NET 11, and says that a folder outside a Git repository needs a `.tamp` directory. Tamp's other packages that #225 lists still have no README.
 
 - **Docs: an agent playbook for finishing a NUKE migration, and a second dogfood** ([#200](https://github.com/tamp-build/tamp/issues/200), [#201](https://github.com/tamp-build/tamp/issues/201), part of [#58](https://github.com/tamp-build/tamp/issues/58)). The [playbook](docs/nuke-migration/agent-playbook.md) is what to do after `tamp migrate nuke`: what to record from NUKE first, the order to resolve markers in, what to run, and when to stop and ask. The [write-up](docs/nuke-migration/dogfood-ntfycator.md) follows a `Nuke.Components` build to green and says what is missing before the preview label can come off.
@@ -607,6 +609,15 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
   On [NSwag's build](docs/nuke-migration/dogfood-nswag.md): 118 errors, 59 under a marker, 7 flagged at a declaration, 52 unflagged (45 of them in the CI-generation file). The hand count had the same 118.
 
 ### Changed
+
+- **The `Executes` bodies of a target now run in the order they are written** ([#280](https://github.com/tamp-build/tamp/issues/280)), as the documentation always said and as NUKE does. Before, all code ran first, then async code, then the commands that bodies return. So `.Executes(() => DotNet.Publish(...)).Executes(() => ZipOutput())` made the zip before there was any output. Now a body, and every command it returns, finishes before the next body starts. The same goes for `OnFailureOf` handlers.
+
+  **If your build has a target with more than one `Executes`, and one that returns a command or is async comes before one that is plain code, that target now runs in another order.** The same goes for a body that returns a command before an async one that is only code, and for an async body that returns a command before one that returns it directly. Targets with one `Executes`, or whose bodies are all of one kind, run as before.
+
+  - If you relied on the old order, for example with code that creates a folder for a command above it, move that `Executes` above the command.
+  - Code below a command no longer runs when the command fails or is blocked. It used to run first, so it always ran. Set `FailureMode.Continue` on the target if it must run after a failure, or put cleanup in a target with `AssuredAfterFailure()`.
+  - If you put `ProcessRunner.Run(...)` into a code body only to get the right order, you can return the command again, and `--dry-run` shows it.
+  - `--dry-run` lists commands in the new order as well. Its `[not shown]` line for an async body is now at the place of that body, not at the end of the target. Where an unmet `Requires` keeps one command from being built, the commands of the bodies after it are listed too.
 
 - **The migrated build project now carries its `boilerplate.build-project` marker as an XML comment** above its package references, where before the marker existed only in the report. `--verify` ties an unresolved `using` of a package NUKE brought in transitively to it, and it is reported on every run until the comment is deleted. Deleting it is how the marker is resolved; it is not written back.
 

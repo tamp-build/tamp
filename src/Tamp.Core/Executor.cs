@@ -650,31 +650,7 @@ public sealed class Executor
             // #283: report unmet requirements, never fail on them.
             var unmetHere = EnumerateUnmetRequirements(spec).ToList();
             unmet.AddRange(unmetHere.Select(r => $"{spec.Name}: {r}"));
-            try
-            {
-                foreach (var factory in spec.PlanFactories)
-                {
-                    foreach (var plan in factory())
-                    {
-                        _redactionTable.RegisterAll(plan);
-                        ProcessRunner.Print(plan, spec.Name, sourceModule: null, _redactedOutput);
-                        planCount++;
-                    }
-                }
-            }
-            catch (Exception ex) when (unmetHere.Count > 0)
-            {
-                // A run would have stopped at the requirement and never built this command from the missing value.
-                _log.WriteRaw($"[not shown] {spec.Name} — a command could not be built while a requirement is unmet ({ex.GetType().Name}: {ex.Message})");
-                _log.WriteRaw();
-            }
-            // #289: an async body awaits real work (an upload, a request) before it returns its command, so a dry run
-            // must not start it. Say that something is missing here instead.
-            if (spec.AsyncPlanFactories.Count is > 0 and var asyncBodies)
-            {
-                _log.WriteRaw($"[not shown] {spec.Name} — {asyncBodies} async {(asyncBodies == 1 ? "body" : "bodies")} that would return commands; a dry run does not run async code");
-                _log.WriteRaw();
-            }
+            planCount += PrintCommands(spec, requirementUnmet: unmetHere.Count > 0);
         }
         if (unmet.Count > 0)
         {
@@ -684,6 +660,41 @@ public sealed class Executor
         }
         _log.Flush();
         return new ExecutionResult { Mode = Mode, ExitCode = 0, TargetsTraversed = order.Count, CommandPlansPrinted = planCount };
+    }
+
+    /// <summary>What a dry run says of the commands a target's bodies return, in the order a run has them (#280). Returns how many it printed.</summary>
+    private int PrintCommands(TargetSpec spec, bool requirementUnmet)
+    {
+        var printed = 0;
+        var bodies = spec.BodiesInOrder();
+        for (var i = 0; i < bodies.Count; i++)
+        {
+            // #289: an async body awaits real work (an upload, a request) before it returns its command, so a dry run
+            // must not start it. Say that something is missing here instead, once for several in a row.
+            if (bodies[i].Kind == TargetBodyKind.AsyncPlans && (i == 0 || bodies[i - 1].Kind != TargetBodyKind.AsyncPlans))
+            {
+                var count = bodies.Skip(i).TakeWhile(b => b.Kind == TargetBodyKind.AsyncPlans).Count();
+                _log.WriteRaw($"[not shown] {spec.Name} — {count} async {(count == 1 ? "body" : "bodies")} that would return commands; a dry run does not run async code");
+                _log.WriteRaw();
+            }
+            if (bodies[i].Kind != TargetBodyKind.Plans) continue;
+            try
+            {
+                foreach (var plan in bodies[i].Run())
+                {
+                    _redactionTable.RegisterAll(plan);
+                    ProcessRunner.Print(plan, spec.Name, sourceModule: null, _redactedOutput);
+                    printed++;
+                }
+            }
+            catch (Exception ex) when (requirementUnmet)
+            {
+                // A run would have stopped at the requirement and never built this command from the missing value.
+                _log.WriteRaw($"[not shown] {spec.Name} — a command could not be built while a requirement is unmet ({ex.GetType().Name}: {ex.Message})");
+                _log.WriteRaw();
+            }
+        }
+        return printed;
     }
 
     private ExecutionResult RunActual(IReadOnlyList<TargetSpec> order, IReadOnlySet<string> rootSet)
@@ -936,27 +947,12 @@ public sealed class Executor
 
             try
             {
-                foreach (var action in spec.Actions)
-                    action();
-
-                // Async-action bridge (TAM-181): await Task-returning lambdas at the target
-                // boundary. .GetAwaiter().GetResult() rather than .Wait() so the caller sees
-                // the original exception type, not AggregateException.
-                foreach (var asyncAction in spec.AsyncActions)
-                    asyncAction().GetAwaiter().GetResult();
-
                 var exit = 0;
 
-                // Resolve async plan factories first (await once, then dispatch like sync).
-                // Splicing into the sync loop preserves the existing FailureMode / exit-code
-                // behavior; the only difference is the .GetAwaiter().GetResult() boundary.
-                var allFactories = spec.PlanFactories.Concat(
-                    spec.AsyncPlanFactories.Select<Func<Task<IEnumerable<CommandPlan>>>, Func<IEnumerable<CommandPlan>>>(
-                        af => () => af().GetAwaiter().GetResult()));
-
-                foreach (var factory in allFactories)
+                // #280: bodies run in declaration order, each one's commands before the next body starts.
+                foreach (var body in spec.BodiesInOrder())
                 {
-                    foreach (var plan in factory())
+                    foreach (var plan in body.Run())
                     {
                         // #20 capability gate at dispatch. A plan is side-effectful if it
                         // stamps SideEffectful or declares Secrets (secret reveal). Blocked
@@ -1334,14 +1330,9 @@ public sealed class Executor
                         break;
                     }
                     _log.WriteRaw($"==> {sub.Name} (failure handler for {failedTargetName})");
-                    foreach (var action in sub.Actions) action();
-                    foreach (var asyncAction in sub.AsyncActions) asyncAction().GetAwaiter().GetResult();
-                    var subAllFactories = sub.PlanFactories.Concat(
-                        sub.AsyncPlanFactories.Select<Func<Task<IEnumerable<CommandPlan>>>, Func<IEnumerable<CommandPlan>>>(
-                            af => () => af().GetAwaiter().GetResult()));
-                    foreach (var factory in subAllFactories)
+                    foreach (var body in sub.BodiesInOrder())
                     {
-                        foreach (var plan in factory())
+                        foreach (var plan in body.Run())
                         {
                             _redactionTable.RegisterAll(plan);
                             var subExit = ProcessRunner.Execute(plan, _redactedOutput, _redactedOutput);

@@ -16,7 +16,7 @@ internal sealed partial class FileMigration
     // NUKE's switch for the parameter, or one like it that Tamp doesn't have itself.
     private string FreeSwitch(ParameterNames names) => SwitchOfTamp(names.NukeSwitch) is null ? names.NukeSwitch : names.NukeSwitch + "-value";
 
-    private void TampsSwitch(AttributeSyntax a, MemberDeclarationSyntax? member, bool needsText)
+    private void TampsSwitch(AttributeSyntax a, MemberDeclarationSyntax? member)
     {
         if (SwitchRule is not { } rule || (_migrated && !IsMarked(a, rule.Id))) return;
         foreach (var name in DeclaredNames(member))
@@ -26,9 +26,9 @@ internal sealed partial class FileMigration
                 .Replace("{variable}", names.TampVariable, StringComparison.Ordinal).Replace("{free}", FreeSwitch(names), StringComparison.Ordinal);
             var type = member switch { FieldDeclarationSyntax f => f.Declaration.Type, PropertyDeclarationSyntax p => p.Type, _ => null };
             if (type?.ToString().TrimEnd('?') is { } written and not ("string" or "String" or "System.String"))
-                text += $" Until then, a text that Tamp can't make a {written} of stops the build, also where only Tamp's switch was meant; the text is \"true\" when nothing follows the switch."
+                text += $" Until then, a text that Tamp can't make a {written} of stops the build, also where only Tamp's switch was meant"
+                    + (type is ArrayTypeSyntax ? "." : written is "bool" ? "; the text is \"true\" when nothing follows the switch." : ", and so does the switch with nothing after it.")
                     + (names.TampSwitch is "list" or "plan" or "format" ? " tamp migrate --verify starts the build with this one." : "");
-            if (needsText) text += " Take the text under the new name (injection.parameter-type).";
             if (Unbound(member!) is not null) text += " All of this is once the parameter is on the build class (injection.parameter-unbound).";
             Mark(a, rule.Id, Outcome.Assisted, $"{name}: {text}");
         }

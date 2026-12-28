@@ -221,7 +221,23 @@ Three overloads of `Executes`:
 .Executes(() => new[] { DotNet.Restore(), DotNet.Build(...) })   // sequence of plans
 ```
 
-Multiple `Executes` calls accumulate; they run in declaration order.
+Each has an async form, for a body that awaits something.
+
+Multiple `Executes` calls accumulate; they run in declaration order. That holds for any mix of code, returned commands and async bodies: a body, and every command it returns, finishes before the next body starts.
+
+```csharp
+Target Coverage => _ => _
+    .DependsOn(nameof(Test))
+    .Executes(() => ReportGenerator.Run(...))                 // 1. returned, so Tamp runs it here
+    .Executes(() => ZipReport(Artifacts / "coverage"));       // 2. code: the report exists
+```
+
+- A command that fails stops the target: the bodies after it do not run. Under `FailureMode.Continue` they do run, and the target still fails. In a [failure handler](Failure-Handling#onfailureof--catch-handlers) they run too: a failed command there only skips the other commands of its own body.
+- A body that throws, and a command that is [blocked](Agent-Channel#capability-tiers), end the target or the handler under every `FailureMode`: nothing after it runs.
+- Within one body, the code runs first and then the commands it returns. A command that has to finish in the middle of a body is run there, with `ProcessRunner.Run(plan)`; `--dry-run` cannot show it.
+- `--dry-run` shows the commands that bodies return in the same order, and does not run code bodies. A command built from a value that an earlier code body sets is therefore shown without that value.
+
+> **Before 1.22.0** the order was by kind of body: all code, then all async code, then the returned commands, then those of async bodies ([#280](https://github.com/tamp-build/tamp/issues/280)).
 
 ## Default and Ci shortcuts
 
@@ -338,7 +354,7 @@ Typo protection: `--skip XYZ` where `XYZ` isn't a known target name errors with 
 | `--verbose` | Shortcut for `--verbosity verbose`. |
 | `--diagnostic` | Shortcut for `--verbosity diagnostic`. |
 
-Anything else in `--name value` form is treated as a `[Parameter]` binding.
+Anything else in `--name value` form is treated as a `[Parameter]` binding. One that is an array takes [every word up to the next flag](Parameter-And-Secret-Injection#lists), so write targets before it.
 
 ## Where next
 
