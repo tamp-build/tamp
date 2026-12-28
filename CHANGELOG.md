@@ -8,6 +8,22 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
 
 ## [Unreleased]
 
+## [1.22.0] - 2026-12-28 - NUKE migration out of preview, `Executes` in the order written, a `[Secret]` hidden in everything a run writes
+
+`tamp migrate nuke` is out of preview. The rest of this release is what it took to get there, the fixes that came out of the December audit of the whole code base, and three changes to read before you upgrade.
+
+**Read before upgrading:**
+
+- **The `Executes` bodies of a target run in the order written** ([#280](https://github.com/tamp-build/tamp/issues/280)). A target that mixes plain code with returned commands can run in another order than in 1.21. See **Changed**.
+- **A `[Secret]` is hidden in everything a run writes**, not only in the output of a command that lists it. Text that used to show a secret's value now shows `<Secret:name>`. See **Security**, which also says what is still not hidden.
+- **Security scans report more.** A scan that failed is no longer recorded as "completed, 0 findings", OpenGrep findings carry their rule's severity, suppressed findings are no longer counted as active, and a vulnerability nobody has assessed is no longer written as resolved. A gate that passed on 1.21 can fail on 1.22 for a finding that was always there.
+
+**New:**
+
+- **NUKE migration:** `tamp migrate nuke --verify` compiles the migrated build, starts it, and reports every compiler error that no marker accounts for. `tamp mcp` has `compile_diagnostics` and `migration_status`. The [agent playbook](docs/nuke-migration/agent-playbook.md) takes a build from the rewriter's output to green; it was written from two real builds ([NSwag](docs/nuke-migration/dogfood-nswag.md), [NtfyCator](docs/nuke-migration/dogfood-ntfycator.md)). A build that customises the targets of `Nuke.Components` still has those restated by hand.
+- **`[Parameter]`** can be a path, a list, or any type made from text ([#366](https://github.com/tamp-build/tamp/issues/366)).
+- **A machine with only the .NET 11 SDK** runs a build from `tamp init` or `tamp migrate nuke`, and a build on SDK 11 can drive an older SDK.
+
 ### Security
 
 - **On GitHub Actions and Azure DevOps, a secret with several lines was printed in the CI log.** At the start of a run, Tamp tells the CI server to mask the value of a `[Secret]`. It wrote the value as it is into a command that ends at the end of the line. So the first line of a private key, a service-account JSON or a kubeconfig was masked, and every other line was printed as plain text. This happened with every version since 1.0.1, without any call in the build script. It also happened in `GitHubActionsHost.MaskValue` and `AzureDevOpsHost.SetSecretVariable`, in every version. Now the lines are masked one by one, and none is printed.
@@ -42,6 +58,66 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
   - A `[Secret]` that gets its value while a target runs is not hidden until a command lists it. This and the other limits are in the [documentation](docs/wiki/Logging-And-Verbosity.md#secret-redaction).
   - An exception that quotes a secret and would have crashed the build process now ends it with exit code 1 and a message.
   - A secret that is only spaces is no longer registered: it replaced the spaces in the log.
+
+### Changed
+
+- **The `Executes` bodies of a target now run in the order they are written** ([#280](https://github.com/tamp-build/tamp/issues/280)), as the documentation always said and as NUKE does. Before, all code ran first, then async code, then the commands that bodies return. So `.Executes(() => DotNet.Publish(...)).Executes(() => ZipOutput())` made the zip before there was any output. Now a body, and every command it returns, finishes before the next body starts. The same goes for `OnFailureOf` handlers.
+
+  **If your build has a target with more than one `Executes`, and one that returns a command or is async comes before one that is plain code, that target now runs in another order.** The same goes for a body that returns a command before an async one that is only code, and for an async body that returns a command before one that returns it directly. Targets with one `Executes`, or whose bodies are all of one kind, run as before.
+
+  - If you relied on the old order, for example with code that creates a folder for a command above it, move that `Executes` above the command.
+  - Code below a command no longer runs when the command fails or is blocked. It used to run first, so it always ran. Set `FailureMode.Continue` on the target if it must run after a failure, or put cleanup in a target with `AssuredAfterFailure()`.
+  - If you put `ProcessRunner.Run(...)` into a code body only to get the right order, you can return the command again, and `--dry-run` shows it.
+  - `--dry-run` lists commands in the new order as well. Its `[not shown]` line for an async body is now at the place of that body, not at the end of the target. Where an unmet `Requires` keeps one command from being built, the commands of the bodies after it are listed too.
+
+- **The migrated build project now carries its `boilerplate.build-project` marker as an XML comment** above its package references, where before the marker existed only in the report. `--verify` ties an unresolved `using` of a package NUKE brought in transitively to it, and it is reported on every run until the comment is deleted. Deleting it is how the marker is resolved; it is not written back.
+
+### Added
+
+- **A `[Parameter]` can be a path, a list, or any type that can be made from text** ([#366](https://github.com/tamp-build/tamp/issues/366)). Until now only strings, bools, numbers, `DateTime` and enums worked. A build with a parameter of another type compiled and ran, and stopped with "No conversion from string to .." as soon as somebody gave it a value. Builds migrated from NUKE were affected most: NUKE takes all of these.
+
+  - **`AbsolutePath`**. A relative path starts at the directory the build was started in.
+  - **Arrays**, such as `string[]`, `int[]` and `AbsolutePath[]`. `--feeds a b` gives two items: a list takes every word up to the next `--flag`, so write targets before it (`tamp Compile --feeds a b`). The environment variable gives one item, and is not split.
+  - **`Uri`, `Guid`, `TimeSpan`, `DateTimeOffset`, `DateOnly`, `TimeOnly`, `Version`, `CultureInfo`** and every other type with a `TypeConverter`, also a class of your own. A type with a public static `Parse(string)` works too.
+  - For a type that still can't be used, such as `List<string>` or `FileInfo`, the error now says what to declare instead.
+  - Nothing changes for parameters that worked before. `tamp migrate nuke` leaves parameters of these types as they are. If you changed one to a `string` for Tamp, you can change it back.
+
+- **`Tamp.Core` has a README on nuget.org** ([#225](https://github.com/tamp-build/tamp/issues/225), [#405](https://github.com/tamp-build/tamp/pull/405) by [Murphyvon](https://github.com/Murphyvon)). The package page showed nothing below the description. It now has a short first build for .NET 10 and .NET 11, and says that a folder outside a Git repository needs a `.tamp` directory. Tamp's other packages that #225 lists still have no README.
+
+- **Docs: an agent playbook for finishing a NUKE migration, and a second dogfood** ([#200](https://github.com/tamp-build/tamp/issues/200), [#201](https://github.com/tamp-build/tamp/issues/201), part of [#58](https://github.com/tamp-build/tamp/issues/58)). The [playbook](docs/nuke-migration/agent-playbook.md) is what to do after `tamp migrate nuke`: what to record from NUKE first, the order to resolve markers in, what to run, and when to stop and ask. The [write-up](docs/nuke-migration/dogfood-ntfycator.md) follows a `Nuke.Components` build to green and says what is missing before the preview label can come off.
+
+- **`tamp mcp` has two read tools for a NUKE migration: `compile_diagnostics` and `migration_status`** ([#199](https://github.com/tamp-build/tamp/issues/199), part of [#58](https://github.com/tamp-build/tamp/issues/58)). An agent can now resolve a marker, compile, and check parity in a loop. Neither tool changes a source file. The JSON is documented in [`docs/agent-first.md`](docs/agent-first.md#the-nuke-migration-loop).
+
+  - **`compile_diagnostics`** runs `tamp migrate nuke --dry-run --verify` and returns the compiler errors, each with the marker that accounts for it or none. It writes `tamp-migration.json` / `.md` and the build's `bin/` and `obj/`. A build that could not be verified, a timeout included, says so and is not reported as a pass. When the check itself could not be made (the tool could not be fetched, or crashed), the status is `not-run`.
+  - **`migration_status`** returns the markers still in the source, the last verify result and whether the inputs it records are unchanged since, and the graph-parity diff: per target, what is missing in Tamp, extra in Tamp, or has different edges, and a changed default target. `match` means that no difference was found and nothing unrecognised was met; it is not proof of equivalence, so check against NUKE's own `--help` output. With anything unrecognised the status is `match-with-gaps`. It starts the build under the same check as the other tools.
+  - **The text of an error is returned only for a compiler error in a source file of the repository**, there and in `tamp-migration.json` / `.md`. Of any other error the id and the place are, with a fixed explanation for well-known NuGet, MSBuild and SDK errors. Run `dotnet build` to read the rest.
+  - **These checks are against accidents, not against a repository that sets out to deceive**: compiling a build project executes its MSBuild targets, analyzers and generators. [`docs/agent-first.md`](docs/agent-first.md#what-these-checks-are-for) says what each one does not cover.
+  - **`tamp migrate nuke` stops with exit code `6`** when `tamp-migration.json` can't be read, or when it or `tamp-migration.md` can't be replaced. Both are checked before anything is changed. If a write fails later all the same, of a report or of a build file, the exit code is `6` too, the reports are put back as they were, and the message names the build files that had already been changed.
+  - **An unfinished `tamp-migration.*.tmp` that a stopped run left behind** no longer counts as an uncommitted change, and a later run removes it.
+
+- **`tamp-migration.json` records the NUKE target graph** (`nukeGraph`, and a table in `tamp-migration.md`): every target with its `DependsOn`, `DependentFor`, `Before`, `After`, `Triggers` and `TriggeredBy` edges, and the default target, read from the source before the rewrite. It is the graph of the class given to `Execute<T>`, with the targets NUKE's `--help` lists, and the default target is the one in `.nuke/parameters.json` when that sets one. To know which files are the build's source, `tamp migrate nuke` now asks MSBuild to evaluate the NUKE build project (`dotnet msbuild -getItem:Compile`, which runs no target). Later runs on the migrated build keep it. A report written by an earlier version has none; run `tamp migrate nuke --dry-run` on the commit before the migration to get it.
+
+- **`tamp migrate nuke --verify` compiles the migrated build and reports the errors no marker accounts for** ([#198](https://github.com/tamp-build/tamp/issues/198), part of [#58](https://github.com/tamp-build/tamp/issues/58)). After the rewrite it runs `dotnet build` on the build project and adds a `verify` section to `tamp-migration.json` and `tamp-migration.md`: every compiler error, each tied to the `// TAMP-MIGRATE(rule-id)` marker that accounts for it, or to none. The count of errors with no marker behind them (**unflagged**) is the migration's contract metric, "flagged, never guessed".
+
+  An error is flagged in one of three ways, each drawn to under-claim, because a marker that claims too much hides a broken line:
+
+  - **In place:** it starts in the code a marker sits on. A marker above a statement has that statement, not the statements nested in it (the header of a `foreach`, not its body). A marker above a member has the member, not the block bodies of the lambdas in it: above a target, the fluent chain and not what `Executes(() => { … })` runs. Where the marker's rule names a call found in the member (`OnlyWhen`), it has that call and its arguments only. A marker above a type has the attributes and base-list entries its rule names, and nothing else of the type.
+  - **At a declaration:** the failing expression is, or hangs off, a member of the same type whose declaration carries a marker that is about the declaration (`GitRepository.Tags` under the marker on the `[GitRepository]` field). Only the start of the receiver chain counts, never an argument, and never a member of another class with the same name.
+  - **At the build project:** it is on a non-NUKE `using` that no longer resolves, and the build project carries its marker.
+
+  Nothing else is inferred: a name that cannot be found is not attributed to a kept `using`.
+
+  **Exit codes:** `0` only when the build was compiled, the error list is the whole list, and no error in it is unflagged. `4` when unflagged errors remain. `5` when the build could not be verified: it did not compile at all (no build project, a failed restore, the time limit), or the compiler stopped early and the part of the list it reported has no unflagged error in it. A build without errors is also started: `7` when it does not start, `5` when that could not be told ([#281](https://github.com/tamp-build/tamp/issues/281)). `tamp migrate` passes them through; it no longer mistakes them for a failed `dotnet tool execute`.
+
+  **Every compiler stage is counted.** `csc` stops at declaration errors and never binds method bodies, so a plain `dotnet build` of a freshly migrated build under-reports (65 of 118 errors on the NSwag dogfood). `--verify` hands the compile a small source generator that relays the compilation's full error list through the compiler's SARIF `ErrorLog`. A syntax error still stops the compiler before generators run; the report then says its list is partial (status `incomplete`, exit `5`, unless an unflagged error is already in it).
+
+  **A build with source generators of its own is compiled twice.** A generator cannot see what the other generators of the compile produce, so on its own the relay would report code that a generator completes (a `[GeneratedRegex]` partial method) as broken. The first pass has the compiler write the generated files out; the second hands them back to be compiled in. The report says which happened (`generatedSources`, `generatedSourcesIncluded`), and when the files could not be compiled in it says the counts are an upper bound.
+
+  **The compile does not replace the repository's own build hooks and leaves nothing behind.** The targets file is injected with `CustomAfterMicrosoftCommonTargets`; a value the repository sets for that property is read first and imported. The error log and the generator are set just before the compile, so an `ErrorLog` in `Directory.Build.targets` does not win. Nothing is written into the repository beyond the build's own `bin/` and `obj/`. The compile has 15 minutes (`--verify-timeout <seconds>`); past that the process tree is stopped and the result is exit `5`. A `--root` behind a symbolic link is resolved first, since the compiler reports physical paths.
+
+  **`--dry-run --verify` re-checks a build that is already migrated**: it rewrites nothing, compiles the build as it stands and reads the markers that are in the source now. `--verify` does not compile a NUKE build: a project that resolves a `Nuke.*` package, itself or through a props file, a property or another project, is refused with exit code `5`. The migration report is written before the compile starts and again after it, so a verify that fails leaves the report of the rewrite in place.
+
+  On [NSwag's build](docs/nuke-migration/dogfood-nswag.md): 118 errors, 59 under a marker, 7 flagged at a declaration, 52 unflagged (45 of them in the CI-generation file). The hand count had the same 118.
 
 ### Fixed
 
@@ -561,67 +637,6 @@ Pre-1.0 versions may break public API freely between minor versions; the `0.x` l
   - A location that points at a file with only an `index` was written back with an added `"uri": ""`. `Uri` still reads as an empty string there; the new `UriRaw` is null.
   - `SarifMerge` dropped the property bag of a log itself, outside its runs. It is now in the result. Of a property that several logs have, the first log's value is kept, and `tags` are united. **In `sast.sarif`**, which goes to DefectDojo, such properties now appear if a scanner writes them.
 
-### Added
-
-- **A `[Parameter]` can be a path, a list, or any type that can be made from text** ([#366](https://github.com/tamp-build/tamp/issues/366)). Until now only strings, bools, numbers, `DateTime` and enums worked. A build with a parameter of another type compiled and ran, and stopped with "No conversion from string to .." as soon as somebody gave it a value. Builds migrated from NUKE were affected most: NUKE takes all of these.
-
-  - **`AbsolutePath`**. A relative path starts at the directory the build was started in.
-  - **Arrays**, such as `string[]`, `int[]` and `AbsolutePath[]`. `--feeds a b` gives two items: a list takes every word up to the next `--flag`, so write targets before it (`tamp Compile --feeds a b`). The environment variable gives one item, and is not split.
-  - **`Uri`, `Guid`, `TimeSpan`, `DateTimeOffset`, `DateOnly`, `TimeOnly`, `Version`, `CultureInfo`** and every other type with a `TypeConverter`, also a class of your own. A type with a public static `Parse(string)` works too.
-  - For a type that still can't be used, such as `List<string>` or `FileInfo`, the error now says what to declare instead.
-  - Nothing changes for parameters that worked before. `tamp migrate nuke` leaves parameters of these types as they are. If you changed one to a `string` for Tamp, you can change it back.
-
-- **`Tamp.Core` has a README on nuget.org** ([#225](https://github.com/tamp-build/tamp/issues/225), [#405](https://github.com/tamp-build/tamp/pull/405) by [Murphyvon](https://github.com/Murphyvon)). The package page showed nothing below the description. It now has a short first build for .NET 10 and .NET 11, and says that a folder outside a Git repository needs a `.tamp` directory. Tamp's other packages that #225 lists still have no README.
-
-- **Docs: an agent playbook for finishing a NUKE migration, and a second dogfood** ([#200](https://github.com/tamp-build/tamp/issues/200), [#201](https://github.com/tamp-build/tamp/issues/201), part of [#58](https://github.com/tamp-build/tamp/issues/58)). The [playbook](docs/nuke-migration/agent-playbook.md) is what to do after `tamp migrate nuke`: what to record from NUKE first, the order to resolve markers in, what to run, and when to stop and ask. The [write-up](docs/nuke-migration/dogfood-ntfycator.md) follows a `Nuke.Components` build to green and says what is missing before the preview label can come off.
-
-- **`tamp mcp` has two read tools for a NUKE migration: `compile_diagnostics` and `migration_status`** ([#199](https://github.com/tamp-build/tamp/issues/199), part of [#58](https://github.com/tamp-build/tamp/issues/58)). An agent can now resolve a marker, compile, and check parity in a loop. Neither tool changes a source file. The JSON is documented in [`docs/agent-first.md`](docs/agent-first.md#the-nuke-migration-loop).
-
-  - **`compile_diagnostics`** runs `tamp migrate nuke --dry-run --verify` and returns the compiler errors, each with the marker that accounts for it or none. It writes `tamp-migration.json` / `.md` and the build's `bin/` and `obj/`. A build that could not be verified, a timeout included, says so and is not reported as a pass. When the check itself could not be made (the tool could not be fetched, or crashed), the status is `not-run`.
-  - **`migration_status`** returns the markers still in the source, the last verify result and whether the inputs it records are unchanged since, and the graph-parity diff: per target, what is missing in Tamp, extra in Tamp, or has different edges, and a changed default target. `match` means that no difference was found and nothing unrecognised was met; it is not proof of equivalence, so check against NUKE's own `--help` output. With anything unrecognised the status is `match-with-gaps`. It starts the build under the same check as the other tools.
-  - **The text of an error is returned only for a compiler error in a source file of the repository**, there and in `tamp-migration.json` / `.md`. Of any other error the id and the place are, with a fixed explanation for well-known NuGet, MSBuild and SDK errors. Run `dotnet build` to read the rest.
-  - **These checks are against accidents, not against a repository that sets out to deceive**: compiling a build project executes its MSBuild targets, analyzers and generators. [`docs/agent-first.md`](docs/agent-first.md#what-these-checks-are-for) says what each one does not cover.
-  - **`tamp migrate nuke` stops with exit code `6`** when `tamp-migration.json` can't be read, or when it or `tamp-migration.md` can't be replaced. Both are checked before anything is changed. If a write fails later all the same, of a report or of a build file, the exit code is `6` too, the reports are put back as they were, and the message names the build files that had already been changed.
-  - **An unfinished `tamp-migration.*.tmp` that a stopped run left behind** no longer counts as an uncommitted change, and a later run removes it.
-
-- **`tamp-migration.json` records the NUKE target graph** (`nukeGraph`, and a table in `tamp-migration.md`): every target with its `DependsOn`, `DependentFor`, `Before`, `After`, `Triggers` and `TriggeredBy` edges, and the default target, read from the source before the rewrite. It is the graph of the class given to `Execute<T>`, with the targets NUKE's `--help` lists, and the default target is the one in `.nuke/parameters.json` when that sets one. To know which files are the build's source, `tamp migrate nuke` now asks MSBuild to evaluate the NUKE build project (`dotnet msbuild -getItem:Compile`, which runs no target). Later runs on the migrated build keep it. A report written by an earlier version has none; run `tamp migrate nuke --dry-run` on the commit before the migration to get it.
-
-- **`tamp migrate nuke --verify` compiles the migrated build and reports the errors no marker accounts for** ([#198](https://github.com/tamp-build/tamp/issues/198), part of [#58](https://github.com/tamp-build/tamp/issues/58)). After the rewrite it runs `dotnet build` on the build project and adds a `verify` section to `tamp-migration.json` and `tamp-migration.md`: every compiler error, each tied to the `// TAMP-MIGRATE(rule-id)` marker that accounts for it, or to none. The count of errors with no marker behind them (**unflagged**) is the migration's contract metric, "flagged, never guessed".
-
-  An error is flagged in one of three ways, each drawn to under-claim, because a marker that claims too much hides a broken line:
-
-  - **In place:** it starts in the code a marker sits on. A marker above a statement has that statement, not the statements nested in it (the header of a `foreach`, not its body). A marker above a member has the member, not the block bodies of the lambdas in it: above a target, the fluent chain and not what `Executes(() => { … })` runs. Where the marker's rule names a call found in the member (`OnlyWhen`), it has that call and its arguments only. A marker above a type has the attributes and base-list entries its rule names, and nothing else of the type.
-  - **At a declaration:** the failing expression is, or hangs off, a member of the same type whose declaration carries a marker that is about the declaration (`GitRepository.Tags` under the marker on the `[GitRepository]` field). Only the start of the receiver chain counts, never an argument, and never a member of another class with the same name.
-  - **At the build project:** it is on a non-NUKE `using` that no longer resolves, and the build project carries its marker.
-
-  Nothing else is inferred: a name that cannot be found is not attributed to a kept `using`.
-
-  **Exit codes:** `0` only when the build was compiled, the error list is the whole list, and no error in it is unflagged. `4` when unflagged errors remain. `5` when the build could not be verified: it did not compile at all (no build project, a failed restore, the time limit), or the compiler stopped early and the part of the list it reported has no unflagged error in it. A build without errors is also started: `7` when it does not start, `5` when that could not be told ([#281](https://github.com/tamp-build/tamp/issues/281)). `tamp migrate` passes them through; it no longer mistakes them for a failed `dotnet tool execute`.
-
-  **Every compiler stage is counted.** `csc` stops at declaration errors and never binds method bodies, so a plain `dotnet build` of a freshly migrated build under-reports (65 of 118 errors on the NSwag dogfood). `--verify` hands the compile a small source generator that relays the compilation's full error list through the compiler's SARIF `ErrorLog`. A syntax error still stops the compiler before generators run; the report then says its list is partial (status `incomplete`, exit `5`, unless an unflagged error is already in it).
-
-  **A build with source generators of its own is compiled twice.** A generator cannot see what the other generators of the compile produce, so on its own the relay would report code that a generator completes (a `[GeneratedRegex]` partial method) as broken. The first pass has the compiler write the generated files out; the second hands them back to be compiled in. The report says which happened (`generatedSources`, `generatedSourcesIncluded`), and when the files could not be compiled in it says the counts are an upper bound.
-
-  **The compile does not replace the repository's own build hooks and leaves nothing behind.** The targets file is injected with `CustomAfterMicrosoftCommonTargets`; a value the repository sets for that property is read first and imported. The error log and the generator are set just before the compile, so an `ErrorLog` in `Directory.Build.targets` does not win. Nothing is written into the repository beyond the build's own `bin/` and `obj/`. The compile has 15 minutes (`--verify-timeout <seconds>`); past that the process tree is stopped and the result is exit `5`. A `--root` behind a symbolic link is resolved first, since the compiler reports physical paths.
-
-  **`--dry-run --verify` re-checks a build that is already migrated**: it rewrites nothing, compiles the build as it stands and reads the markers that are in the source now. `--verify` does not compile a NUKE build: a project that resolves a `Nuke.*` package, itself or through a props file, a property or another project, is refused with exit code `5`. The migration report is written before the compile starts and again after it, so a verify that fails leaves the report of the rewrite in place.
-
-  On [NSwag's build](docs/nuke-migration/dogfood-nswag.md): 118 errors, 59 under a marker, 7 flagged at a declaration, 52 unflagged (45 of them in the CI-generation file). The hand count had the same 118.
-
-### Changed
-
-- **The `Executes` bodies of a target now run in the order they are written** ([#280](https://github.com/tamp-build/tamp/issues/280)), as the documentation always said and as NUKE does. Before, all code ran first, then async code, then the commands that bodies return. So `.Executes(() => DotNet.Publish(...)).Executes(() => ZipOutput())` made the zip before there was any output. Now a body, and every command it returns, finishes before the next body starts. The same goes for `OnFailureOf` handlers.
-
-  **If your build has a target with more than one `Executes`, and one that returns a command or is async comes before one that is plain code, that target now runs in another order.** The same goes for a body that returns a command before an async one that is only code, and for an async body that returns a command before one that returns it directly. Targets with one `Executes`, or whose bodies are all of one kind, run as before.
-
-  - If you relied on the old order, for example with code that creates a folder for a command above it, move that `Executes` above the command.
-  - Code below a command no longer runs when the command fails or is blocked. It used to run first, so it always ran. Set `FailureMode.Continue` on the target if it must run after a failure, or put cleanup in a target with `AssuredAfterFailure()`.
-  - If you put `ProcessRunner.Run(...)` into a code body only to get the right order, you can return the command again, and `--dry-run` shows it.
-  - `--dry-run` lists commands in the new order as well. Its `[not shown]` line for an async body is now at the place of that body, not at the end of the target. Where an unmet `Requires` keeps one command from being built, the commands of the bodies after it are listed too.
-
-- **The migrated build project now carries its `boilerplate.build-project` marker as an XML comment** above its package references, where before the marker existed only in the report. `--verify` ties an unresolved `using` of a package NUKE brought in transitively to it, and it is reported on every run until the comment is deleted. Deleting it is how the marker is resolved; it is not written back.
-
-### Fixed
 
 - **`tamp migrate nuke` now reads usings declared inside a namespace** ([#211](https://github.com/tamp-build/tamp/issues/211)). A build file whose usings follow a file-scoped `namespace X;`, or sit inside `namespace X { }`, was barely migrated. The rewriter read the compilation unit's usings only, and namespace-level usings live on the namespace declaration, so no `using Nuke.*` was dropped, renamed or marked, `using Tamp;` was never added, no tool call was converted (`DotNetPack(...)` was not even marked), and the build project referenced `Tamp.Core` alone. Rules that match on a name still fired, so the run reported its applied sites and exited 0. Found by the second dogfood ([#201](https://github.com/tamp-build/tamp/issues/201)), where this one bug accounted for every unflagged compiler error of the build as cloned; two of the four shortlisted builds use this layout.
 

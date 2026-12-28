@@ -814,7 +814,7 @@ public sealed class McpMigrationToolsTests : IDisposable
 
     /// <summary>The tool started (its banner is there) or died of something: not a missing SDK, and not the build's fault.</summary>
     [Theory]
-    [InlineData(1, "tamp-migrate 1.22.0 (preview): assisted, not automatic.\n")]
+    [InlineData(1, "tamp-migrate 1.22.0: assisted, not automatic.\n")]
     [InlineData(-532462766, "")]
     [InlineData(134, "")]
     public void A_Tool_That_Crashed_Is_Said_To_Have_Crashed(int exit, string stdout)
@@ -914,7 +914,7 @@ public sealed class McpMigrationToolsTests : IDisposable
         Corpus("exact");
         var migrate = new FakeMigrate(this, TwoFlaggedOneUnflagged())
         {
-            Stdout = "tamp-migrate 1.22.0 (preview): stdout-sentinel\n::add-mask::hunter2\n",
+            Stdout = "tamp-migrate 1.22.0: stdout-sentinel\n::add-mask::hunter2\n",
             Stderr = "  unflagged: stderr-sentinel\n",
         };
 

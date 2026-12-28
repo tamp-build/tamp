@@ -9,6 +9,8 @@ The [NSwag dogfood](dogfood-nswag.md) measured the rewriter on a build that writ
 
 **Verdict: the components mapping should keep the preview label for now.** The build reached green and nothing the compiler rejects is unmarked any more. But the rewriter can still report a clean result for a build that cannot start. [Reasons and conditions](#verdict) are at the end.
 
+> **Update, 1.22.0:** the conditions were met and the label is off. See the note under [Verdict](#verdict).
+
 **Build:** [chA0s-Chris/NtfyCator](https://github.com/chA0s-Chris/NtfyCator) at `2daf376` (MIT), NUKE 9.0.4, one C# file of 142 lines. The class lists eight components: `IHazArtifacts`, `IHazSolution`, `IHazGitRepository`, `ICompile`, `ITest`, `IPack`, `IPublish` and `IReportCoverage`. It sets five settings hooks, overrides three component targets in three different ways, and calls DotNet and ReportGenerator tasks directly.
 
 **Tool:** `Tamp.Migrate` and the Tamp packages built from `main` at `84c974e`, on Windows with the .NET 11 SDK. Nothing was pushed to the project or published.
@@ -126,6 +128,8 @@ It also found mistakes, which are corrected in the published page:
 ## Verdict
 
 **Can the components mapping lose the preview label? Not yet.**
+
+> **Since 1.22.0 it has.** The four conditions below are met: #279 (the component's target is converted or marked), #280 (chained `Executes` run in the order written from 1.22.0, and `Produces` takes an absolute path under the root), #281 (`--verify` starts the build) and #282 (the advice in the markers). What follows is the verdict as it was written.
 
 What is good enough:
 

@@ -149,7 +149,7 @@ internal static class Program
         writer.WriteLine("USAGE:");
         Usage("init [--solution <path>] [--dry-run]", "scaffold Build.cs into the current dir");
         Usage("mcp", "start the MCP control-surface server (stdio)");
-        Usage("migrate nuke [--dry-run] [--verify]", "convert a NUKE build to Tamp (preview; downloads and runs Tamp.Migrate)");
+        Usage("migrate nuke [--dry-run] [--verify]", "convert a NUKE build to Tamp (assisted; downloads and runs Tamp.Migrate)");
         writer.WriteLine($"  {tamp} <target> [--dry-run | --plan | --list | --list-tree] [--<param> <value>]");
         writer.WriteLine($"  {tamp} --version | --help");
         writer.WriteLine();

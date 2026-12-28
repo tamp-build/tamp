@@ -4,7 +4,7 @@ Tamp is deliberately NUKE-shaped at the surface — the target authoring DSL syn
 
 ## Start with the tool
 
-`tamp migrate nuke` (preview, 1.19.0+) converts the build class and the build project in place and leaves a `TAMP-MIGRATE` marker at every site it will not touch. To finish from there:
+`tamp migrate nuke` (1.19.0+, out of preview since 1.22.0) converts the build class and the build project in place and leaves a `TAMP-MIGRATE` marker at every site it will not touch. To finish from there:
 
 - [Agent playbook](https://github.com/tamp-build/tamp/blob/main/docs/nuke-migration/agent-playbook.md): the order to work in, what to run, when to stop and ask. It reads just as well for a person.
 - [Mapping reference](https://github.com/tamp-build/tamp/blob/main/docs/nuke-migration/mapping-reference.md): what each marker's rule means.
