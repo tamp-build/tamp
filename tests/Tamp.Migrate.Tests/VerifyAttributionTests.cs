@@ -688,7 +688,6 @@ public sealed class VerifyAttributionTests
     [InlineData("injection.parameter-name")]
     [InlineData("injection.parameter-switch")]
     [InlineData("injection.parameter-unbound")]
-    [InlineData("injection.parameter-type")]
     [InlineData("injection.parameters-file")]
     [InlineData("injection.solution-file")]
     [InlineData("boilerplate.root-directory")]

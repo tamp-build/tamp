@@ -1,3 +1,5 @@
+using System.Collections;
+using System.ComponentModel;
 using System.Globalization;
 using System.Reflection;
 using System.Text;
@@ -10,10 +12,26 @@ namespace Tamp;
 /// that order of precedence.
 /// </summary>
 /// <remarks>
+/// <para>
+/// A value is made from text for <c>string</c>, <c>bool</c>, enums, the numeric types, <c>char</c>,
+/// <c>DateTime</c> and <see cref="AbsolutePath"/>; for any type with a <see cref="TypeConverter"/> that takes
+/// text (<c>Uri</c>, <c>Guid</c>, <c>TimeSpan</c>, <c>Version</c>, a class of the build's own); and for any
+/// type with a public static <c>Parse(string)</c>. Text is read with the invariant culture.
+/// </para>
+/// <para>
+/// A one-dimensional array of these is a list. <c>--feeds a b</c> gives two items: every word up to the next
+/// <c>--switch</c>. <c>--feeds=a</c> and the environment variable give one item, whatever is in it.
+/// </para>
+/// <para>
+/// Converters and <c>Parse</c> methods are found by reflection, as the members themselves are, so a build that
+/// is trimmed can lose them. Tamp doesn't support trimming a build (ADR 0011).
+/// </para>
+/// <para>
 /// Secret resolution is intentionally NOT in this binder. Secrets resolve
 /// lazily (only when a target that needs them is about to run) and through
 /// a separate path that includes CI/local secret stores. See ADR 0005
 /// (deferred) for the eventual contract.
+/// </para>
 /// </remarks>
 public static class ParameterBinder
 {
@@ -60,25 +78,55 @@ public static class ParameterBinder
             if (member.Attribute is null) continue;
             var attr = member.Attribute;
             var memberType = member.MemberType;
-            var rawValue = CliKeys(member).Where(cliValues.ContainsKey).Select(k => cliValues[k]).FirstOrDefault()
-                ?? EnvironmentKeys(attr.EnvironmentVariable, member.Name).Select(getEnv).FirstOrDefault(v => !string.IsNullOrEmpty(v));
+            var key = CliKeys(member).FirstOrDefault(cliValues.ContainsKey);
+            var rawValue = key is not null ? cliValues[key]
+                : EnvironmentKeys(attr.EnvironmentVariable, member.Name).Select(getEnv).FirstOrDefault(v => !string.IsNullOrEmpty(v));
 
             if (rawValue is null) continue;  // No CLI / env value; keep the property's default.
 
-            object? converted;
-            try
+            var words = key is null ? [rawValue] : WordsAfter(args, key);
+            if (ListItem(memberType) is { } itemType)
             {
-                converted = Convert(rawValue, memberType);
-            }
-            catch (Exception ex)
-            {
-                throw new InvalidOperationException(
-                    $"Failed to bind parameter '{member.Name}' (type {memberType.Name}) from value '{rawValue}': {ex.Message}",
-                    ex);
+                var list = Array.CreateInstance(itemType, words.Count);
+                for (var i = 0; i < words.Count; i++) list.SetValue(FromText(member, words[i], itemType), i);
+                member.SetValue(build, list);
+                continue;
             }
 
-            member.SetValue(build, converted);
+            // A switch with nothing after it is "true". That is right for a bool, usual for a string, and would be a path too.
+            if (words.Count == 0 && memberType != typeof(object) && !IsConvertible(memberType))
+                throw new InvalidOperationException(
+                    $"Failed to bind parameter '{member.Name}' (type {NameOf(memberType)}): --{key} has no value after it.");
+
+            member.SetValue(build, FromText(member, rawValue, memberType));
         }
+    }
+
+    private static object? FromText(AnnotatedMember member, string text, Type type)
+    {
+        try
+        {
+            return Convert(text, type);
+        }
+        catch (Exception ex)
+        {
+            throw new InvalidOperationException(
+                $"Failed to bind parameter '{member.Name}' (type {NameOf(member.MemberType)}) from value '{text}': {ex.Message}",
+                ex);
+        }
+    }
+
+    /// <summary>The type of the items when a parameter of <paramref name="type"/> takes a list, else null.</summary>
+    private static Type? ListItem(Type type)
+        => type.IsSZArray && type.GetElementType() is { IsArray: false } item ? item : null;
+
+    /// <summary>What follows the last <c>--key</c>, up to the next switch; the one value of <c>--key=value</c>.</summary>
+    private static IReadOnlyList<string> WordsAfter(string[] args, string key)
+    {
+        var last = Array.FindLastIndex(args, a => a == "--" + key || a.StartsWith("--" + key + "=", StringComparison.Ordinal));
+        return args[last].Length > key.Length + 2
+            ? [args[last][(key.Length + 3)..]]
+            : args.Skip(last + 1).TakeWhile(a => !a.StartsWith("--", StringComparison.Ordinal)).ToList();
     }
 
     private static void BindInjectedValues(TampBuild build, Type type, BindingFlags flags, bool tolerateFailures)
@@ -140,6 +188,13 @@ public static class ParameterBinder
         return keys;
     }
 
+    /// <summary>Those of <see cref="CliKeys(Type)"/> that take a list: every word up to the next switch.</summary>
+    internal static IReadOnlySet<string> ListKeys(Type buildType)
+        => EnumerateAnnotatedMembers(buildType, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+            .Where(m => ListItem(m.MemberType) is not null)
+            .SelectMany(CliKeys)
+            .ToHashSet(StringComparer.Ordinal);
+
     // Up to 1.21 a capital after an underscore got a separator of its own: `my_Value` was `--my_-value` and `MY__VALUE`
     // (#289). Those spellings still work, and win over the new ones: nobody uses one by accident.
     private static IEnumerable<string> CliKeys(AnnotatedMember member)
@@ -180,7 +235,8 @@ public static class ParameterBinder
     /// <summary>
     /// Parse <paramref name="args"/> into a flag→value map. Supports both
     /// <c>--name value</c> and <c>--name=value</c> forms; bare flags
-    /// (<c>--quiet</c>) become <c>name=true</c>.
+    /// (<c>--quiet</c>) become <c>name=true</c>. Of several words after one
+    /// flag this has the first: which flags take a list is up to the build.
     /// </summary>
     public static IReadOnlyDictionary<string, string> ParseCli(string[] args)
     {
@@ -222,7 +278,7 @@ public static class ParameterBinder
     {
         var underlying = Nullable.GetUnderlyingType(targetType) ?? targetType;
 
-        if (underlying == typeof(string)) return raw;
+        if (underlying == typeof(string) || underlying == typeof(object)) return raw;
 
         if (underlying == typeof(bool))
         {
@@ -233,19 +289,71 @@ public static class ParameterBinder
             throw new FormatException($"Cannot interpret '{raw}' as a boolean.");
         }
 
-        if (underlying.IsEnum)
+        // One with a converter of its own can have other names for its members.
+        if (underlying.IsEnum && !(underlying.IsDefined(typeof(TypeConverterAttribute), inherit: false) && !Enum.TryParse(underlying, raw, ignoreCase: true, out _)))
         {
             return Enum.Parse(underlying, raw, ignoreCase: true);
         }
 
         // Common scalar types via Convert.ChangeType (IConvertible).
-        if (typeof(IConvertible).IsAssignableFrom(underlying))
+        if (IsConvertible(underlying) && !underlying.IsEnum)
         {
             return System.Convert.ChangeType(raw, underlying, CultureInfo.InvariantCulture);
         }
 
+        if (underlying == typeof(AbsolutePath)) return AbsolutePath.Create(raw);
+
+        if (TextConverter(underlying) is { } convert)
+        {
+            return convert(raw) is { } value && underlying.IsInstanceOfType(value) ? value
+                : throw new FormatException($"'{raw}' gives no {NameOf(underlying)}.");
+        }
+
         throw new InvalidOperationException(
-            $"No conversion from string to {underlying.FullName} is registered.");
+            $"No conversion from string to {NameOf(underlying)} is registered. {Advice(underlying)}");
+    }
+
+    // .NET's own scalars. A class that implements IConvertible says nothing about making one from text.
+    private static bool IsConvertible(Type type)
+        => Type.GetTypeCode(Nullable.GetUnderlyingType(type) ?? type) is not (TypeCode.Object or TypeCode.DBNull or TypeCode.Empty);
+
+    // The type's TypeConverter, else its public static Parse.
+    private static Func<string, object?>? TextConverter(Type type)
+    {
+        var converter = TypeDescriptor.GetConverter(type);
+        if (converter.CanConvertFrom(typeof(string)))
+        {
+            // Those of .NET make the year 1 of an empty text (DateOnly, TimeOnly, DateTimeOffset).
+            var isDotNets = converter.GetType().Assembly == typeof(TypeDescriptor).Assembly;
+            return text => isDotNets && string.IsNullOrWhiteSpace(text) ? null : converter.ConvertFromInvariantString(text);
+        }
+
+        const BindingFlags flags = BindingFlags.Public | BindingFlags.Static | BindingFlags.DoNotWrapExceptions;
+        if (type.GetMethod("Parse", flags, [typeof(string), typeof(IFormatProvider)]) is { } invariant && type.IsAssignableFrom(invariant.ReturnType))
+            return text => invariant.Invoke(null, flags, null, [text, CultureInfo.InvariantCulture], null);
+        if (type.GetMethod("Parse", flags, [typeof(string)]) is { } parse && type.IsAssignableFrom(parse.ReturnType))
+            return text => parse.Invoke(null, flags, null, [text], null);
+        return null;
+    }
+
+    private static string Advice(Type type)
+    {
+        if (type == typeof(Secret)) return "Mark it [Secret] in place of [Parameter].";
+        if (!type.IsArray && typeof(IEnumerable).IsAssignableFrom(type) && type.GetGenericArguments() is [var item])
+            return $"For a list, declare it as an array: {NameOf(item)}[].";
+        var isTheBuilds = !type.IsArray && type.Namespace?.Split('.')[0] != "System";
+        return "Declare it as a string and convert that where it is used"
+            + (!isTheBuilds ? "." : ", or give the type a [TypeConverter] or a public static Parse(string).");
+    }
+
+    // `TimeSpan?`, `List<String>`, `String[]`; Type.Name has "Nullable`1" for the first.
+    private static string NameOf(Type type)
+    {
+        if (Nullable.GetUnderlyingType(type) is { } inner) return NameOf(inner) + "?";
+        if (type.IsArray) return $"{NameOf(type.GetElementType()!)}[{new string(',', type.GetArrayRank() - 1)}]";
+        return type.IsGenericType && type.Name.IndexOf('`') is > 0 and var tick
+            ? $"{type.Name[..tick]}<{string.Join(", ", type.GetGenericArguments().Select(NameOf))}>"
+            : type.Name;
     }
 
     /// <summary>

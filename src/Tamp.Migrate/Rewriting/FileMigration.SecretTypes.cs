@@ -47,17 +47,41 @@ internal sealed partial class FileMigration
     {
         var type = WithoutNullable(written);
         if (IsText(type) || type.ToString() is "object") return text;
-        if (Rules("attribute").FirstOrDefault(r => r.Handler == "parameter-type") is not { } known) return null;
+        if (Rules("attribute").FirstOrDefault(r => r.Handler == "secret-field") is not { } known) return null;
         var symbol = Typed.GetTypeInfo(type).Type;
         if (symbol is { SpecialType: >= SpecialType.System_SByte and <= SpecialType.System_UInt64 or SpecialType.System_Boolean }) return $"{type}.Parse({text})";
-        return Reads(type, known) switch
+        return Makes(type, known) switch
         {
-            ReadBy.Neither => null,
+            MadeBy.Nothing => null,
             // An enum. An Enumeration of the build's own too: its marker says to make it an enum.
-            ReadBy.Tamp when symbol is { SpecialType: SpecialType.None } => $"System.Enum.Parse<{type}>({text}, true)",
-            ReadBy.OnlyNuke when symbol is null or { TypeKind: TypeKind.Error } => $"{InScope("AbsolutePath")}.Create({text})",
+            MadeBy.DotNet when symbol is { SpecialType: SpecialType.None } => $"System.Enum.Parse<{type}>({text}, true)",
+            MadeBy.Converter when symbol is null or { TypeKind: TypeKind.Error } => $"{InScope("AbsolutePath")}.Create({text})",
             _ => $"({type}) System.ComponentModel.TypeDescriptor.GetConverter(typeof({type})).ConvertFromInvariantString({text})",
         };
+    }
+
+    // What makes a value of the type from text. Unknown: a type whose source isn't read (another project's, a package's).
+    private enum MadeBy { DotNet, Converter, Nothing, Unknown }
+
+    private MadeBy Makes(TypeSyntax written, MappingRule rule)
+    {
+        var type = Typed.GetTypeInfo(written).Type;
+        if (type is null or { TypeKind: TypeKind.Error })
+        {
+            var name = Syntax.WithoutGlobal(written.ToString());
+            if (_aliasTargets.TryGetValue(name, out var target)) name = target;
+            return rule.Types.Any(t => t == name || (t.EndsWith("." + name, StringComparison.Ordinal) && _imports.Contains(t[..^(name.Length + 1)]))) ? MadeBy.Converter : MadeBy.Unknown;
+        }
+        if (type.TypeKind == TypeKind.Enum || (type.SpecialType != SpecialType.None && type.AllInterfaces.Any(i => i.ToDisplayString() == "System.IConvertible"))) return MadeBy.DotNet;
+        if (type is not INamedTypeSymbol) return MadeBy.Nothing;
+        if (type.DeclaringSyntaxReferences.IsEmpty)
+            return rule.Types.Contains($"{type.ContainingNamespace.ToDisplayString()}.{type.MetadataName}") && type.ContainingType is null ? MadeBy.Converter : MadeBy.Nothing;
+
+        // Tamp's enum takes the place of the template's Configuration, and the marker on any other Enumeration says to make it an enum.
+        if (_build.OwnAttributes.IsTemplateConfiguration(type) || _build.OwnAttributes.BaseOf(type) is not null) return MadeBy.DotNet;
+        for (var at = type; at is { DeclaringSyntaxReferences.IsEmpty: false }; at = at.BaseType)
+            if (at.GetAttributes().Any(x => x.AttributeClass?.ToDisplayString() == "System.ComponentModel.TypeConverterAttribute")) return MadeBy.Converter;
+        return MadeBy.Nothing;
     }
 
     private void SecretUses()

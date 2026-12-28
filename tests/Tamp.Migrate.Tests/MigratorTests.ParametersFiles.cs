@@ -59,8 +59,6 @@ public sealed partial class MigratorTests
     }
 
     [Theory]
-    [InlineData("    [Parameter] readonly string[] Feeds;\n", "Feeds", "injection.parameter-type", "The switch and the variable work once it takes text (injection.parameter-type).")]
-    [InlineData("    [Parameter] readonly Nuke.Common.IO.AbsolutePath Feeds;\n", "Feeds", "injection.parameter-type", "The switch and the variable work once it takes text (injection.parameter-type).")]
     [InlineData("    [Parameter] readonly string NuGetSource;\n", "NuGetSource", "injection.parameter-name", "These are the names as the code has them (injection.parameter-name).")]
     [InlineData("}\ninterface IComp : INukeBuild\n{\n    [Parameter] string Feed => TryGetValue(() => Feed);\n", "Feed", "injection.parameter-unbound", "That needs the parameter on the build class first (injection.parameter-unbound).")]
     [InlineData("}\n[ParameterPrefix(\"My\")]\ninterface IComp : INukeBuild\n{\n    [Parameter] string Feed => TryGetValue(() => Feed);\n", "MyFeed", "injection.parameter-unbound", "That needs the parameter on the build class first (injection.parameter-unbound).")]
@@ -73,6 +71,13 @@ public sealed partial class MigratorTests
         Assert.Single(One(result, FileRule).Split("injection.").Skip(1));
         Assert.DoesNotContain(result.Report.Sites, s => s.RuleId == KeyRule);
     }
+
+    [Theory]
+    [InlineData("string[] Feeds;", true)]
+    [InlineData("string[] Feeds { get; set; }", true)]
+    [InlineData("Nuke.Common.IO.AbsolutePath Feeds;", false)]
+    public void Of_A_List_It_Says_How_To_Pass_Several(string member, bool list) =>
+        Assert.Equal(list, One(WithValue($"    [Parameter] {member}\n", "Feeds"), FileRule).EndsWith(" It is a list: the switch takes several words, an item each, and the variable is one item.", StringComparison.Ordinal));
 
     [Fact]
     public void A_Secret_Has_It_In_Its_Own_Marker()

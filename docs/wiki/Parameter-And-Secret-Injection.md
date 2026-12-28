@@ -56,11 +56,28 @@ string Environment = "dev";
 //      --environment prod  ❌ does NOT bind (the override replaces the default)
 ```
 
-Both space-separated (`--configuration Release`) and `=`-joined (`--configuration=Release`) forms work. Bare flags (`--quiet`) bind to `true`.
+Both space-separated (`--configuration Release`) and `=`-joined (`--configuration=Release`) forms work. Bare flags (`--quiet`) bind to `true`. When a flag is given twice, the last one counts.
 
 ### Type conversion
 
-`ParameterBinder` handles `string`, `bool`, `enum` (case-insensitive), nullable wrappers, and any `IConvertible` scalar (`int`, `long`, `double`, `decimal`, `DateTime`, etc.).
+A parameter can have any of these types. Value types can be nullable too. Text is always read with the invariant culture: `1.5`, not `1,5`.
+
+| Type | How the text is read |
+|---|---|
+| `string`, `object` | as it is |
+| `bool` | see below |
+| an enum | the name of a member, in any case |
+| `byte` to `decimal`, `char`, `DateTime` | `Convert.ChangeType` |
+| `AbsolutePath` | a relative path starts at the **working directory**, not at `RootDirectory` ([below](#paths)) |
+| `Uri`, `Guid`, `TimeSpan`, `DateTimeOffset`, `DateOnly`, `TimeOnly`, `Version`, `CultureInfo`, `Half`, `Int128`, and any other type with a `[TypeConverter]` that takes text, such as a class of your own | its `TypeConverter` |
+| a type with a public static `Parse(string)` or `Parse(string, IFormatProvider)` | that method, if there is no such converter |
+| an array of any of these: `string[]`, `int[]`, `AbsolutePath[]` | [a list](#lists) |
+
+`AbsolutePath`, arrays and everything read by a converter or `Parse` need Tamp.Core 1.22.0. Up to 1.21 a value for one of them stopped the build.
+
+Any other type keeps its default until someone gives it a value, and then the build stops with an error that says what to declare instead. For `List<string>` and `IEnumerable<string>` that is an array. For `FileInfo`, `Dictionary<,>` or `string[][]` it is a `string` that you convert yourself.
+
+A value that can't be read stops the build. The error names the parameter, its type and the text. So does an empty value (`--timeout=`) for anything but a string, a list of strings and a type whose own converter accepts it, and a flag with nothing after it (`--output`) for an `AbsolutePath` and any type read by a converter or `Parse`. An empty environment variable counts as not set.
 
 For `bool`:
 
@@ -69,6 +86,37 @@ For `bool`:
 | `true`, `True`, `1` | `true` |
 | `false`, `False`, `0` | `false` |
 | anything else | error |
+
+### Lists
+
+An array takes every word after its flag, up to the next `--flag`:
+
+```csharp
+[Parameter] string[] Feeds = [];
+```
+
+| Written as | `Feeds` |
+|---|---|
+| `--feeds a b` | `a`, `b` |
+| `--feeds "a b" c` | `a b`, `c` |
+| `--feeds=a` | `a` |
+| `--feeds` | empty |
+| `--feeds a --feeds b` | `b`: the last flag counts, as for any other parameter |
+| `FEEDS=a b` | `a b`, **one item** |
+| nothing | the default |
+
+- **Write targets before the list**: `tamp Compile --feeds a b`. In `tamp --feeds a Compile`, `Compile` is an item. When no target is named and one of the words after the first is the name of a target, the build stops and says so, rather than run the default target.
+- `--feeds=a` takes one item only, so a target can follow it: `tamp --feeds=a Compile`.
+- An environment variable is always one item, whatever is in it. Tamp splits at no character, because a path or a URL can contain any of them. To pass several, use the command line, or declare a `string` and split it.
+- The flag of a list can't share its name with [one of Tamp's own](Build-Script-Authoring), such as `--skip`: that one takes one word.
+
+### Paths
+
+```csharp
+[Parameter] AbsolutePath Output = RootDirectory / "artifacts";
+```
+
+`--output out` and `OUTPUT=out` are the folder `out` in the directory that the build was started in, as for any other command-line tool, and so that the paths a shell completes are right. `tamp` keeps that directory for the build. For a path from the root of the repository wherever the build is started, declare a `string` and write `RootDirectory / Output`.
 
 ### Override mappings
 
@@ -81,7 +129,7 @@ string Environment = "dev";
 
 ## `[Secret]` — sensitive values
 
-The decorated member's type must be `Secret`, not `string`. The `Secret` class:
+The decorated member's type must be `Secret`, not `string`, and not an array: give each value a `[Secret]` of its own. Never take one through a `[Parameter]`. The `Secret` class:
 
 - `ToString()` always returns `<Secret:Name>` — never the value. This is what string interpolation, structured loggers, and most debugger displays call by default, so accidental "leaks" to those surfaces appear as `<Secret:Name>` rather than cleartext.
 - The cleartext is reachable via `Reveal()`. **As of Tamp.Core 1.6.0 this method is `public`**, gated by the [TAMP004 Roslyn analyzer](Tamp-Analyzers#tamp004) which flags `Reveal()` calls outside an approved context (classes ending in `*Settings` / `*SettingsBase`, Tamp framework internals, test code).
