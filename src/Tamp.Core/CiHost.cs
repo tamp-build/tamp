@@ -10,11 +10,11 @@ namespace Tamp;
 /// Output goes directly to the supplied writer (default
 /// <see cref="Console.Out"/>) — these messages are produced for the
 /// CI server's log parser, not for the executor's logger, so they
-/// bypass the redaction layer. Build scripts that need to reference
-/// secret values in CI commands should register them with the
-/// executor's <see cref="RedactionTable"/> first; then any value
-/// that would leak via a wrapper's child-process stdout is scrubbed
-/// before it reaches the CI log.
+/// bypass the redaction layer: what a build script passes to these
+/// methods is written as it is. On GitHub Actions and Azure DevOps the
+/// CI server masks the value of every <c>[Secret]</c> member that has
+/// one when a run starts, because the run tells it to. A secret that
+/// gets its value later is not masked by the CI server.
 /// </remarks>
 public abstract class CiHost
 {
@@ -141,7 +141,17 @@ public sealed class GitHubActionsHost : CiHost
     }
 
     /// <summary>Tell GitHub Actions to mask <paramref name="value"/> in subsequent log output.</summary>
-    public void MaskValue(string value) => Writer.WriteLine($"::add-mask::{value}");
+    /// <remarks>
+    /// The runner masks each line of a value with several lines, however short. So Tamp sends such a value one line at a
+    /// time and leaves out lines of fewer than six characters: a mask for <c>{</c> would hide every brace in the log. A longer line
+    /// that is ordinary text (<c>kind: Config</c>) is masked wherever it appears.
+    /// </remarks>
+    public void MaskValue(string value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return;
+        foreach (var text in SecretForms.IsMultiLine(value) ? SecretForms.Lines(value) : [value])
+            Writer.WriteLine($"::add-mask::{Escape(text)}");
+    }
 
     private static string Escape(string s)
         => s.Replace("%", "%25").Replace("\n", "%0A").Replace("\r", "%0D");
@@ -195,8 +205,37 @@ public sealed class AzureDevOpsHost : CiHost
         => Writer.WriteLine($"##vso[task.setvariable variable={name}]{value}");
 
     /// <summary>Set a variable AND mark it as secret (redacted in logs by ADO itself).</summary>
+    /// <remarks>
+    /// Line breaks at the end of <paramref name="value"/> are dropped. The agent does not accept a secret variable with
+    /// line breaks inside (on Windows: CR LF): it fails the step with "Secrets cannot contain multiple lines", unless
+    /// the pipeline sets <c>SYSTEM_UNSAFEALLOWMULTILINESECRET</c>. Every value is masked in the log first, also one that
+    /// the agent then refuses: whole, and line by line. Lines of fewer than six characters are not masked on their own, and
+    /// a longer line that is ordinary text (<c>kind: Config</c>) is masked wherever it appears.
+    /// </remarks>
     public void SetSecretVariable(string name, string value)
-        => Writer.WriteLine($"##vso[task.setvariable variable={name};issecret=true]{value}");
+    {
+        value = value?.TrimEnd('\r', '\n') ?? "";
+        // By itself first: an agent that may not set the variable does not mask its value either.
+        MaskValue(value);
+        // The agent refuses the last command for such a value, and prints it as it was written.
+        if (SecretForms.IsMultiLine(value)) Writer.WriteLine($"##vso[task.setsecret]{Escape(Escape(value))}");
+        Writer.WriteLine($"##vso[task.setvariable variable={Escape(name)};issecret=true]{Escape(value)}");
+    }
+
+    /// <summary>
+    /// Mask <paramref name="value"/> in the log without setting a variable, each of its lines too: the agent masks only
+    /// the exact text it is given.
+    /// </summary>
+    internal void MaskValue(string value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return;
+        // The lines first: with system.debug the agent prints every command after it has carried it out.
+        if (SecretForms.IsMultiLine(value))
+            foreach (var line in SecretForms.Lines(value)) Writer.WriteLine($"##vso[task.setsecret]{Escape(line)}");
+        else if (SecretForms.Trimmed(value) is { } trimmed)
+            Writer.WriteLine($"##vso[task.setsecret]{Escape(trimmed)}");
+        Writer.WriteLine($"##vso[task.setsecret]{Escape(value)}");
+    }
 
     /// <summary>Override the build number for this run.</summary>
     public void UpdateBuildNumber(string newNumber)

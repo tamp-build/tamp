@@ -56,7 +56,7 @@ if (CiHost is GitHubActionsHost gh)
 
 ## Where output goes
 
-CI command lines are emitted directly to the configured `TextWriter` (default `Console.Out`) — they're produced for the vendor's log parser, not for human consumption, so they bypass the executor's redaction layer. Child-process stdout/stderr that flows through Tamp's logger is still redacted.
+CI command lines are emitted directly to the configured `TextWriter` (default `Console.Out`) — they're produced for the vendor's log parser, not for human consumption, so they bypass the executor's redaction layer. Child-process stdout/stderr that flows through Tamp's logger is still redacted. On GitHub Actions and Azure DevOps, a run also tells the CI server at the start to mask the value of every `[Secret]` member that has one. A value that a target computes or fetches later is not masked there until you do it (`MaskValue`, `SetSecretVariable`).
 
 If you need to emit a CI command containing a secret value (e.g., `MaskValue` to tell GitHub Actions to mask a value in subsequent log lines), pass the secret value directly — the framework intentionally lets that through so the CI vendor learns to mask. Subsequent output that happens to contain that value will then be masked by the vendor.
 

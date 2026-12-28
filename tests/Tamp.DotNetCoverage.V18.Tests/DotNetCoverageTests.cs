@@ -148,6 +148,27 @@ public sealed class DotNetCoverageTests
         Assert.DoesNotContain("cd", table.Redact(plan.Arguments[^1]));
     }
 
+    /// <summary>The redaction of Tamp.Core knows how Collect escapes a value, so the build's own secrets need not be listed.</summary>
+    [Theory]
+    [InlineData("ab\"by cat")]
+    [InlineData("ab\\\"by cat")]
+    [InlineData("ab\\\\\"by cat\\")]
+    [InlineData("\"by cat\"")]
+    [InlineData("ab\"by cat\nab\\\"by cat")]
+    public void Collect_Does_Not_Uncover_A_Secret_The_Command_Does_Not_List(string value)
+    {
+        var plan = DotNetCoverage.Collect(FakeTool(), new CommandPlan { Executable = "x", Arguments = ["--token=" + value] });
+        var table = new RedactionTable();
+        table.Register(new Secret("Token", value));
+        var printed = new StringWriter();
+        using (var writer = new RedactingTextWriter(printed, table)) ProcessRunner.Print(plan, "T", null, writer);
+
+        Assert.StartsWith("--token=<Secret:Token>", table.Redact(plan.Arguments[^1]));
+        Assert.DoesNotContain("cat", table.Redact(plan.Arguments[^1]));
+        Assert.Contains("--token=<Secret:Token>", printed.ToString());
+        Assert.DoesNotContain("cat", printed.ToString());
+    }
+
     [Fact]
     public void Collect_SessionId_And_Settings_Round_Trip()
     {

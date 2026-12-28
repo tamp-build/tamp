@@ -96,4 +96,52 @@ public sealed class RedactionTableTests
         var t = new RedactionTable();
         Assert.Throws<ArgumentNullException>(() => t.Register(null!));
     }
+
+    [Theory]
+    [InlineData("say \"cheese\"", "x \"say \\\"cheese\\\"\" y", "x \"<Secret:S>\" y")] // on a printed command line
+    [InlineData("say \"cheese\"", "-p:P=say %22cheese%22", "-p:P=<Secret:S>")]                // in an MSBuild property
+    [InlineData("from-a-file\n", "key=from-a-file.", "key=<Secret:S>.")]
+    [InlineData("ab\n", "key=ab.", "key=<Secret:S>.")]
+    public void The_Forms_Tamp_Writes_A_Value_In_Are_Redacted(string value, string text, string expected)
+    {
+        var t = new RedactionTable();
+        t.Register(new Secret("S", value));
+        Assert.Equal(expected, t.Redact(text));
+        Assert.Equal(1, t.Count);
+    }
+
+    [Theory]
+    [InlineData("\n")]
+    [InlineData("\r\n")]
+    public void Each_Line_Of_A_Multi_Line_Value_Is_Redacted(string lineBreak)
+    {
+        var t = new RedactionTable();
+        t.Register(new Secret("S", string.Join(lineBreak, "{", "  \"probe\": 1,", "last-line", "}")));
+        Assert.Equal("  <Secret:S>", t.Redact("  \"probe\": 1,"));
+        Assert.Equal("<Secret:S>", t.Redact("\\\"probe\\\": 1,"));
+        Assert.Equal("a <Secret:S> b", t.Redact("a last-line b"));
+        Assert.Equal("if (x) { }", t.Redact("if (x) { }")); // too short to tell from ordinary text
+    }
+
+    [Theory]
+    [InlineData("  spaced-value ", "<spaced-value>", "<<Secret:S>>")]
+    [InlineData(" ab ", "table", "table")] // without the spaces it is too short to tell from ordinary text
+    [InlineData("first-line\nab\nlast-line", "k: first-line\r\nab\r\nlast-line.", "k: <Secret:S>.")]
+    [InlineData("first-line\r\nab\r\nlast-line", "k: first-line\nab\nlast-line.", "k: <Secret:S>.")]
+    public void Outer_Spaces_And_The_Kind_Of_Line_Break_Do_Not_Matter(string value, string text, string expected)
+    {
+        var t = new RedactionTable();
+        t.Register(new Secret("S", value));
+        Assert.Equal(expected, t.Redact(text));
+    }
+
+    [Fact]
+    public void Combined_Tables_Prefer_The_Longest_Value_Of_All()
+    {
+        var one = new RedactionTable();
+        one.Register(new Secret("Short", "purple-elephant"));
+        var other = new RedactionTable();
+        other.Register(new Secret("Long", "purple-elephant-sings"));
+        Assert.Equal("<Secret:Long>", RedactionTable.Combine(one, null, other).Redact("purple-elephant-sings"));
+    }
 }

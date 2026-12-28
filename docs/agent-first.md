@@ -573,7 +573,8 @@ as command-line *arguments*, which never reach the child's captured stdout/stder
 proves nothing was emitted, not that redaction fired. To demonstrate (and regression-guard) it, run
 `--verify-redaction`: it writes a unique sentinel `Secret` through the exact capture writer to a real
 file and shows the value replaced by its placeholder on disk. **Caveat:** redaction matches the
-registered value *literally* — a tool that transforms a secret before emitting it (base64/url-encoding
+registered value *literally*, plus the forms Tamp itself writes (escaped quotes, `%22`, single lines of
+six or more characters of a multi-line value) — a tool that transforms a secret before emitting it (base64/url-encoding
 it into a header, hashing it) produces a different, unregistered string that is **not** redacted;
 register such derived forms as `Secret`s too.
 

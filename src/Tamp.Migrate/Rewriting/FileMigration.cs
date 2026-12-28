@@ -865,7 +865,7 @@ internal sealed partial class FileMigration
             // SecretBinder looks at the type of every [Secret] property that reflection finds on the build class, before it asks for a setter.
             var isSeen = member is PropertyDeclarationSyntax { Parent: not InterfaceDeclarationSyntax } && !member.Modifiers.Any(SyntaxKind.StaticKeyword) && Unbound(member)?.StartsWith("it is private", StringComparison.Ordinal) != true;
             var stops = isSeen && declared is not null && !IsTampsSecret(WithoutNullable(declared)) ? " Until then the build doesn't start: Tamp takes a [Secret] of type Secret only." : "";
-            var typed = declared is not null && !IsText(WithoutNullable(declared)) && !IsTampsSecret(WithoutNullable(declared)) ? SecretOfType(WithoutNullable(declared), member!.AttributeLists, DeclaredNames(member).Select(n => (n, (ExpressionSyntax?)null))) : "";
+            var typed = declared is not null && !IsText(WithoutNullable(declared)) && !IsTampsSecret(WithoutNullable(declared)) ? SecretOfType(WithoutNullable(declared), member!.AttributeLists, DeclaredNames(member).Select(n => (n, false))) : "";
             Mark(a, rule.Id, Outcome.Manual, $"Left as written, because it is not a field: declare it on the build class as `[Secret] readonly Secret X`.{stops} {rule.Marker!.Replace("The field is now a Secret: pass", "Then pass", StringComparison.Ordinal)}{typed}{names}");
             return;
         }
@@ -874,7 +874,7 @@ internal sealed partial class FileMigration
         var needsType = !IsTampsSecret(written);
         // `int?` says that it may be missing, which a reference says without it. On `string?` it is about the project's nullable context.
         var nullable = field.Declaration.Type is NullableTypeSyntax && Typed.GetTypeInfo(written).Type is not { IsValueType: true };
-        if (needsType && !IsText(written)) names = SecretOfType(written, field.AttributeLists, field.Declaration.Variables.Select(v => (v.Identifier.Text, v.Initializer?.Value))) + names;
+        if (needsType && !IsText(written)) names = SecretOfType(written, field.AttributeLists, field.Declaration.Variables.Select(v => (v.Identifier.Text, v.Initializer is not null))) + names;
         if (needsType || hasParameter)
         {
             KeepComments(field);

@@ -27,6 +27,9 @@ public sealed class CompositeBuildReporter : IBuildReporter
         _inner = inner ?? throw new System.ArgumentNullException(nameof(inner));
     }
 
+    /// <summary>Removes the secrets of the build from what a reporter's exception says. Set by the executor.</summary>
+    internal System.Func<string, string>? Redact { get; set; }
+
     /// <summary>The inner reporters this composite fans events out to, in registration order.</summary>
     public System.Collections.Generic.IReadOnlyList<IBuildReporter> InnerReporters => _inner;
 
@@ -63,7 +66,7 @@ public sealed class CompositeBuildReporter : IBuildReporter
             catch (System.Exception ex)
             {
                 System.Console.Error.WriteLine(
-                    $"[tamp] reporter '{reporter.GetType().FullName}' threw on {eventName}: {ex.GetType().Name}: {ex.Message}");
+                    $"[tamp] reporter '{reporter.GetType().FullName}' threw on {eventName}: {ex.GetType().Name}: {Redact?.Invoke(ex.Message) ?? ex.Message}");
             }
         }
     }

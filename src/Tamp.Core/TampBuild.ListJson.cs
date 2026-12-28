@@ -24,11 +24,12 @@ public abstract partial class TampBuild
     private static void PrintTargetCatalogJson(
         IReadOnlyDictionary<string, TargetSpec> targets,
         TampBuild build,
-        bool showAll)
+        bool showAll,
+        RedactionTable redaction)
     {
         var visibleTargets = (showAll ? targets.Values : targets.Values.Where(t => !t.IsInternal))
             .OrderBy(t => t.Name, StringComparer.Ordinal)
-            .Select(BuildTargetDto)
+            .Select(t => BuildTargetDto(t, redaction))
             .ToList();
 
         var defaults = targets.Values.Where(t => t.IsDefault).Select(t => t.Name).ToList();
@@ -43,7 +44,7 @@ public abstract partial class TampBuild
                 build.GetType().Assembly.Location ?? "<unknown>"),
             Defaults = defaults,
             Targets = visibleTargets,
-            Parameters = CollectParameters(build),
+            Parameters = CollectParameters(build, redaction),
         };
 
         Console.WriteLine(JsonSerializer.Serialize(catalog, s_catalogJsonOptions));
@@ -75,16 +76,19 @@ public abstract partial class TampBuild
         Console.WriteLine(JsonSerializer.Serialize(dto, s_catalogJsonOptions));
     }
 
-    private static TargetDto BuildTargetDto(TargetSpec t) => new()
+    // Redacted text by text: in the finished JSON a value can be escaped. Names stay as they are, so that they still match.
+    private static string? Clean(string? text, RedactionTable redaction) => text is null ? null : redaction.Redact(text);
+
+    private static TargetDto BuildTargetDto(TargetSpec t, RedactionTable redaction) => new()
     {
         Name = t.Name,
-        Description = t.Description,
+        Description = Clean(t.Description, redaction),
         Phase = t.Phase == Phase.None ? null : t.Phase.ToString(),
-        Tags = t.Tags,
+        Tags = t.Tags.Select(redaction.Redact).ToList(),
         TopLevel = !t.IsInternal,           // Internal opts OUT of TopLevel (1.1.0+)
         IsDefault = t.IsDefault,
         DependsOn = t.Dependencies,
-        Produces = t.ProducedGlobs,
+        Produces = t.ProducedGlobs.Select(redaction.Redact).ToList(),
         Capability = t.Capability.ToString(),
         OrderAfter = t.OrderAfter,
         OrderBefore = t.OrderBefore,
@@ -96,8 +100,8 @@ public abstract partial class TampBuild
         RequiresAdmin = t.RequiresAdmin,
         ToolRequirements = t.ToolRequirements.Select(tr => new ToolRequirementDto
         {
-            Tool = tr.Tool,
-            MinVersion = tr.MinVersion,
+            Tool = redaction.Redact(tr.Tool),
+            MinVersion = Clean(tr.MinVersion, redaction),
         }).ToList(),
         FailureMode = t.FailureMode.ToString(),
         Idempotent = t.Idempotent,
@@ -110,7 +114,7 @@ public abstract partial class TampBuild
     /// values are captured by reading the current bound value (parameter
     /// binding has already run by the time --list-with-catalog fires).
     /// </summary>
-    private static List<ParameterDto> CollectParameters(TampBuild build)
+    private static List<ParameterDto> CollectParameters(TampBuild build, RedactionTable redaction)
     {
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
         var result = new List<ParameterDto>();
@@ -150,8 +154,8 @@ public abstract partial class TampBuild
             {
                 Name = member.Name,
                 Type = memberType.Name,
-                Description = attr.Description,
-                Default = currentValue?.ToString(),
+                Description = Clean(attr.Description, redaction),
+                Default = Clean(currentValue?.ToString(), redaction),
                 EnvVar = envVar,
                 Required = false,    // Tamp's binder doesn't expose a required flag today
             });
