@@ -44,7 +44,30 @@ public sealed class FindingsIngestReceiptTests(FindingsIngestReceiptTests.Ingest
         Assert.True((run.ExitCode == 0) == (refused == "nothing"), run.Report);
     }
 
+    /// <summary>tamp-conformance#60: findings shows which Sonar server attested a verdict, so the tool must say.</summary>
+    [Fact]
+    public void Quality_Posts_The_Gate_Verdict_With_The_Server_And_Project_It_Came_From()
+    {
+        using var root = new TempDirectory();
+        Directory.CreateDirectory(root.File("sarif"));
+
+        var (run, requests) = Post("quality", root, _ => false);
+
+        var gate = requests.SingleOrDefault(r => r.Path == "/ingest/quality-gate");
+        Assert.True(gate is not null, run.Report);
+        var body = Json(gate.Body);
+        Assert.True(body.TryGetProperty("source", out var source) && source.GetString() == "sonarqube:localhost:p", $"{gate.Body}: {run.Report}");
+        Assert.True(body.GetProperty("status").GetString() == "pass", $"{gate.Body}: {run.Report}");
+    }
+
     private (ChildRun Run, IReadOnlyList<string>? Receipts) Run(string command, TempDirectory root, Func<Request, bool> refuse)
+    {
+        var (run, requests) = Post(command, root, refuse);
+        var body = requests.SingleOrDefault(r => r.Path == "/ingest/scan-runs")?.Body;
+        return (run, body is null ? null : [.. Json(body).GetProperty("receipts").EnumerateArray().Select(r => r.GetProperty("scanner").ToString())]);
+    }
+
+    private (ChildRun Run, IReadOnlyList<Request> Requests) Post(string command, TempDirectory root, Func<Request, bool> refuse)
     {
         using var server = new Server(refuse);
         var run = ChildRun.Of("dotnet", [tool.Assembly, command], root.Path, new Dictionary<string, string>
@@ -54,8 +77,7 @@ public sealed class FindingsIngestReceiptTests(FindingsIngestReceiptTests.Ingest
             ["REPO_ROOT"] = root.Path, ["EVIDENCE_DIR"] = root.Path, ["ROSLYN_SARIF_DIR"] = root.File("sarif"),
             ["SONAR_TOKEN"] = "test", ["SONAR_URL"] = server.Url, ["SONAR_PROJECT_KEY"] = "p", ["SONAR_BRANCH"] = "main",
         });
-        var body = server.Requests.SingleOrDefault(r => r.Path == "/ingest/scan-runs")?.Body;
-        return (run, body is null ? null : [.. Json(body).GetProperty("receipts").EnumerateArray().Select(r => r.GetProperty("scanner").ToString())]);
+        return (run, server.Requests);
     }
 
     private static string? Scanner(string body) => Json(body).GetProperty("scanner").GetString();
